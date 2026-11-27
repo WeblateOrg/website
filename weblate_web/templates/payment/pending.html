@@ -58,7 +58,7 @@
               <div class="form-line">
                 <div class="line-left">{% translate "Payment amount" %}</div>
                 <div class="line-right">
-                  {% if object.is_under_settlement_review %}
+                  {% if object.is_under_settlement_review and object.draft_invoice %}
                     {{ object.draft_invoice.total_amount|price_format:object.draft_invoice.get_currency_display }}
                     {% if object.draft_invoice.vat_rate %}
                       {% translate "(including VAT)" %}

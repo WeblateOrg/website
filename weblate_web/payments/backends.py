@@ -35,6 +35,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db import transaction
 from django.shortcuts import redirect
+from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.utils.http import http_date
 from django.utils.timezone import make_aware, now
@@ -44,7 +45,7 @@ from django.views.decorators.debug import sensitive_variables
 from weblate_web.categories import ServiceCategory, category_from_metadata
 from weblate_web.utils import get_site_url
 
-from .models import CustomerFollowUp, Payment
+from .models import CustomerFollowUp, Payment, ThePayNotification
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -397,6 +398,10 @@ class Backend:
         self.payment.save()
 
         return result
+
+    def complete_initiation(self, request: HttpRequest) -> bool:
+        """Complete a payment immediately after initiation."""
+        return self.complete(request)
 
     def complete(self, request: HttpRequest | None) -> bool:
         """
@@ -1078,6 +1083,7 @@ class ThePay2Card(Backend):
     recurring = True
     thepay_method_code = "card"
     supported_currencies: set[str] = {"EUR", "CZK", "GBP", "USD"}
+    checkout_verification_window = datetime.timedelta(minutes=30)
     recurring_states = frozenset({"paid", "error", "waiting_for_confirmation"})
     pending_payment_states = frozenset(
         {"waiting_for_payment", "waiting_for_confirmation", "preauthorized"}
@@ -1317,6 +1323,9 @@ class ThePay2Card(Backend):
         return redirect(pay_url)
 
     def collect(self, request: HttpRequest | None) -> bool | None:
+        if self.awaiting_checkout_verification or self.checkout_verification_timed_out:
+            return None
+
         # The inline completion uses the result of charging the requested value.
         if (
             self.payment.repeat
@@ -1333,8 +1342,58 @@ class ThePay2Card(Backend):
 
         return self._collect_payment_detail()
 
+    def complete_initiation(self, request: HttpRequest) -> bool:
+        if self.payment.repeat and not self.payment.is_under_settlement_review:
+            # Initiation has saved the validated charge response and the pending state.
+            state = self.payment.details["repeat_response"]["state"]
+            if state == "error" or (state == "paid" and self.payment.draft_invoice_id):
+                self.payment.details["thepay_checkout_verification"] = (
+                    now() + self.checkout_verification_window
+                ).isoformat()
+                self.payment.save(update_fields=["details"])
+                ThePayNotification.enqueue(self.payment.pk)
+                return False
+            return self._complete(self.collect_recurring_result)
+        return super().complete_initiation(request)
+
+    @property
+    def awaiting_checkout_verification(self) -> bool:
+        return (
+            self.payment.state == Payment.PENDING
+            and not self.payment.is_under_settlement_review
+            and bool(self.payment.details.get("thepay_checkout_verification"))
+        )
+
+    @property
+    def checkout_verification_deadline(self) -> datetime.datetime | None:
+        if not self.awaiting_checkout_verification:
+            return None
+        value = self.payment.details["thepay_checkout_verification"]
+        if isinstance(value, str) and (deadline := parse_datetime(value)) is not None:
+            return deadline
+        # Existing pending checkouts stored a boolean marker.
+        return self.payment.created + self.checkout_verification_window
+
+    @property
+    def checkout_verification_timed_out(self) -> bool:
+        review = self.payment.details.get("settlement_review") or {}
+        return review.get("reason") == "checkout_verification_timeout"
+
+    def expire_checkout_verification(self) -> None:
+        self.hold_settlement(
+            {"reason": "checkout_verification_timeout"},
+            content="ThePay did not confirm the checkout result within 30 minutes. Review the payment with ThePay before applying it or charging again.",
+        )
+        del self.payment.details["thepay_checkout_verification"]
+        self.payment.save(update_fields=["state", "details"])
+
     def complete_notification(self) -> bool:
-        return self._complete(self._collect_payment_detail)
+        result = self._complete(self._collect_payment_detail)
+        if not self.awaiting_checkout_verification and self.payment.details.pop(
+            "thepay_checkout_verification", None
+        ):
+            self.payment.save(update_fields=["details"])
+        return result
 
     def _collect_payment_detail(self) -> bool | None:
         response = self.request("get", f"payments/{self.payment.pk}")
@@ -1356,6 +1415,8 @@ class ThePay2Card(Backend):
             # Store card info
             if card_info := response.get("card"):
                 self.payment.card_info = card_info
+            else:
+                self.copy_saved_card_number()
             return True
 
         if state in self.refund_states:
@@ -1372,13 +1433,25 @@ class ThePay2Card(Backend):
                 self.payment.details["reject_reason"] = state
                 self.payment.state = Payment.REJECTED
         elif state in self.failed_payment_states:
-            if not self.payment.is_under_settlement_review:
+            timed_out = self.checkout_verification_timed_out
+            if not self.payment.is_under_settlement_review or timed_out:
                 if self.payment.repeat:
+                    if (
+                        state == "error"
+                        and (self.awaiting_checkout_verification or timed_out)
+                        and response.get("parent") is None
+                        and not self.payment.details.get(
+                            Payment.RECURRING_AUTHORIZATION_FAILURE
+                        )
+                    ):
+                        return None
                     self.record_recurring_failure(response)
                 else:
                     self.payment.details["reject_reason"] = self.payment_failure_reason(
                         response
                     )
+                if timed_out:
+                    self.clear_settlement_review()
                 return False
         elif state not in self.pending_payment_states and (
             not isinstance(previous_response, dict)
@@ -1422,11 +1495,24 @@ class ThePay2Card(Backend):
         state = response["state"]
         self.record_recurring_availability(response, failed=state == "error")
         if state == "paid":
+            self.copy_saved_card_number()
             return True
         if state == "error":
             self.record_recurring_failure(response)
             return False
         return None
+
+    def copy_saved_card_number(self) -> None:
+        parent = self.payment.repeat
+        card = parent.card_info if parent is not None else None
+        if (
+            not self.payment.card_info
+            and isinstance(card, dict)
+            and isinstance(number := card.get("number"), str)
+            and "*" in number
+            and re.fullmatch(r"[0-9*]{1,19}", number)
+        ):
+            self.payment.card_info = {"number": number}
 
     def record_recurring_availability(
         self, response: dict[str, Any], *, failed: bool
@@ -1464,6 +1550,8 @@ class ThePay2Card(Backend):
         """Check received money against the invoice, independently of live VAT data."""
         invoice = self.payment.draft_invoice
         if invoice is None:
+            if self.checkout_verification_timed_out:
+                self.clear_settlement_review()
             return True
 
         expected_amount = int(invoice.total_amount * 100)
@@ -1497,12 +1585,15 @@ class ThePay2Card(Backend):
             return False
 
         if self.payment.is_under_settlement_review:
-            del self.payment.details["settlement_review"]
-            self.payment.customer.followups.filter(
-                type=CustomerFollowUp.Type.MANUAL,
-                details__settlement_review_payment=str(self.payment.pk),
-            ).delete()
+            self.clear_settlement_review()
         return True
+
+    def clear_settlement_review(self) -> None:
+        del self.payment.details["settlement_review"]
+        self.payment.customer.followups.filter(
+            type=CustomerFollowUp.Type.MANUAL,
+            details__settlement_review_payment=str(self.payment.pk),
+        ).delete()
 
     def hold_settlement(
         self,
