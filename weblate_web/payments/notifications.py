@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import TYPE_CHECKING
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import sentry_sdk
 from django.conf import settings
@@ -37,6 +37,8 @@ from .models import Payment, ThePayNotification
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
+
+RETRY_DELAY = timedelta(minutes=1)
 
 
 def _thepay_backend(name: str) -> type[ThePay2Card] | None:
@@ -76,14 +78,7 @@ def enqueue_thepay_notification(
 
     try:
         with transaction.atomic(durable=True):
-            ThePayNotification.objects.update_or_create(
-                payment_id=pk,
-                defaults={
-                    "revision": uuid4(),
-                    "ready_at": timezone.now(),
-                    "legacy_language": legacy_language,
-                },
-            )
+            ThePayNotification.enqueue(pk, legacy_language=legacy_language)
     except DatabaseError as error:
         sentry_sdk.capture_exception(error)
         return HttpResponse(status=503)
@@ -125,9 +120,29 @@ def _process_thepay_notification(notification: ThePayNotification) -> None:
             or settings.LANGUAGE_CODE
         )
         with override(language):
-            backend.complete_notification()
+            _complete_notification(backend)
+        if (deadline := backend.checkout_verification_deadline) is not None:
+            current_time = timezone.now()
+            if current_time < deadline:
+                work.update(ready_at=min(current_time + RETRY_DELAY, deadline))
+                return
+            backend.expire_checkout_verification()
 
     work.delete()
+
+
+def _complete_notification(backend: ThePay2Card) -> None:
+    if not backend.awaiting_checkout_verification:
+        backend.complete_notification()
+        return
+
+    try:
+        with transaction.atomic():
+            backend.complete_notification()
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # Keep the payment lock after rollback so the worker can retry or escalate.
+        backend.payment.refresh_from_db()
+        sentry_sdk.capture_exception(error)
 
 
 def process_thepay_notifications() -> None:
@@ -142,4 +157,4 @@ def process_thepay_notifications() -> None:
             sentry_sdk.capture_exception(error)
             ThePayNotification.objects.filter(
                 pk=notification.pk, revision=notification.revision
-            ).update(ready_at=timezone.now() + timedelta(minutes=1))
+            ).update(ready_at=timezone.now() + RETRY_DELAY)
