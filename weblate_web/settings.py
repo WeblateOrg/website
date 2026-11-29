@@ -340,6 +340,10 @@ STORAGE_SSH_HOSTNAME = "u164666-sub5.your-storagebox.de"
 STORAGE_SSH_PORT = 23
 STORAGE_SSH_USER = "u164666-sub4"
 STORAGE_BOX = 153391
+# Enable only after verifying that tenants cannot access staging or replace their
+# root directory entries, and that the server implements no-follow hard links
+# and POSIX rename. Use the name of a private (0700) directory in the SFTP root.
+STORAGE_README_STAGING_DIRECTORY = ""
 HETZNER_API = ""
 
 NOTIFY_SUBSCRIPTION: list[str] = []

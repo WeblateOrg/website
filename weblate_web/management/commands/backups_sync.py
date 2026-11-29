@@ -17,12 +17,18 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from paramiko.sftp import SFTPError
+from paramiko.ssh_exception import SSHException
 
 from weblate_web.hetzner import (
+    check_readme_staging,
     delete_storage_subaccount,
     generate_ssh_url,
     generate_subaccount_data,
@@ -30,10 +36,15 @@ from weblate_web.hetzner import (
     get_service_backup_readme,
     get_storage_subaccounts,
     modify_storage_subaccount,
+    readme_sftp_client,
+    refresh_backup_readme,
     remove_directory,
     sftp_client,
 )
 from weblate_web.models import Service
+
+if TYPE_CHECKING:
+    from weblate_web.hetzner import StorageSFTPClient
 
 
 class Command(BaseCommand):
@@ -206,20 +217,41 @@ class Command(BaseCommand):
             self.stderr.write(f"  mtime: {service.backup_timestamp}")
 
     def update_readme(self, backup_services: dict[str, Service]) -> None:
-        with sftp_client() as ftp:
-            for service in backup_services.values():
-                filename = f"{service.backup_directory}/README.txt"
-                try:
-                    with ftp.open(filename, "r") as handle:
-                        content = handle.read().decode()
-                except OSError:
-                    content = ""
+        staging = settings.STORAGE_README_STAGING_DIRECTORY
+        if not staging or not backup_services:
+            return
+        # Unmatched repositories can still own a directory on the Storage Box.
+        if Service.objects.filter(backup_directory=staging).exists():
+            self.stderr.write(
+                "Skipping backup README refresh: staging is a tenant directory"
+            )
+            return
 
-                readme = get_service_backup_readme(service)
-                if readme != content:
-                    self.stdout.write(f"updating {filename} for {service.customer}")
-                    with ftp.open(filename, "w") as handle:
-                        handle.write(readme)
+        try:
+            with readme_sftp_client() as ftp:
+                check_readme_staging(ftp, staging)
+                for service in backup_services.values():
+                    self._update_service_readme(ftp, staging, service)
+        except (EOFError, OSError, SFTPError, SSHException, ValueError) as error:
+            self.stderr.write(f"Skipping backup README refresh: {error}")
+
+    def _update_service_readme(
+        self, ftp: StorageSFTPClient, staging: str, service: Service
+    ) -> None:
+        try:
+            updated = refresh_backup_readme(
+                ftp,
+                service.backup_directory,
+                staging,
+                get_service_backup_readme(service).encode(),
+            )
+        except (EOFError, OSError, SFTPError, SSHException, ValueError) as error:
+            self.stderr.write(
+                f"Backup README refresh failed for service {service.pk}: {error}"
+            )
+        else:
+            if updated:
+                self.stdout.write(f"Updated backup README for service {service.pk}")
 
     def handle(self, delete: bool, skip_scan: bool, **kwargs) -> None:
         backup_services: dict[str, Service] = {
@@ -235,7 +267,13 @@ class Command(BaseCommand):
         for extra in set(backup_services) - processed_repositories:
             self.stderr.write(f"unused: {extra}")
 
-        self.update_readme(backup_services)
+        self.update_readme(
+            {
+                repository: service
+                for repository, service in backup_services.items()
+                if repository in processed_repositories
+            }
+        )
 
         self.remove_disabled(backup_services)
 

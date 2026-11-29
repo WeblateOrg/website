@@ -4,20 +4,23 @@ import secrets
 import stat
 import string
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from itertools import chain
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
+from uuid import uuid4
 
 import requests
 import sentry_sdk
 from django.conf import settings
 from paramiko.client import SSHClient
+from paramiko.message import Message
+from paramiko.sftp import CMD_EXTENDED, CMD_INIT, CMD_VERSION, SFTPError
+from paramiko.sftp_client import SFTPClient
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
     from paramiko.sftp_attr import SFTPAttributes
-    from paramiko.sftp_client import SFTPClient
 
     from .models import Report, Service
 
@@ -69,8 +72,33 @@ class SubaccountDict(SubaccountInfoDict):
     storage_box: int
 
 
+class StorageSFTPClient(SFTPClient):
+    extensions: dict[bytes, bytes]
+
+    def _send_version(self) -> int:
+        # Paramiko discards the advertised extensions during negotiation.
+        request = Message()
+        request.add_int(3)
+        self._send_packet(CMD_INIT, request)  # type: ignore[attr-defined]
+        packet_type, payload = self._read_packet()  # type: ignore[attr-defined]
+        if packet_type != CMD_VERSION or len(payload) < 4:
+            raise SFTPError("Incompatible SFTP protocol")
+        response = Message(payload)
+        version = response.get_int()
+        self.extensions = {}
+        while response.get_remainder():
+            name = response.get_string()
+            self.extensions[name] = response.get_string()
+        return version
+
+    def hardlink(self, source: str, destination: str) -> None:
+        self._request(  # type: ignore[attr-defined]
+            CMD_EXTENDED, "hardlink@openssh.com", source, destination
+        )
+
+
 @contextmanager
-def sftp_client() -> Generator[SFTPClient]:
+def _storage_ssh_client() -> Generator[SSHClient]:
     with SSHClient() as client:
         client.load_system_host_keys()
         client.connect(
@@ -78,7 +106,106 @@ def sftp_client() -> Generator[SFTPClient]:
             port=settings.STORAGE_SSH_PORT,
             username=settings.STORAGE_SSH_USER,
         )
-        yield client.open_sftp()
+        yield client
+
+
+@contextmanager
+def sftp_client() -> Generator[SFTPClient]:
+    with _storage_ssh_client() as client, client.open_sftp() as ftp:
+        yield ftp
+
+
+@contextmanager
+def readme_sftp_client() -> Generator[StorageSFTPClient]:
+    with _storage_ssh_client() as client:
+        transport = client.get_transport()
+        if (
+            transport is None
+            or (ftp := StorageSFTPClient.from_transport(transport)) is None
+        ):
+            raise OSError("Could not open the Storage Box SFTP channel")
+        with ftp:
+            yield ftp
+
+
+def _is_storage_directory_name(name: str) -> bool:
+    return (
+        bool(name) and name not in {".", ".."} and "/" not in name and "\0" not in name
+    )
+
+
+def check_readme_staging(ftp: StorageSFTPClient, staging: str) -> None:
+    if not _is_storage_directory_name(staging):
+        raise ValueError(
+            "README staging must be a directory directly under the SFTP root"
+        )
+    for extension in (b"hardlink@openssh.com", b"posix-rename@openssh.com"):
+        if ftp.extensions.get(extension) != b"1":
+            raise ValueError(f"Storage Box does not advertise {extension.decode()}")
+    mode = ftp.lstat(staging).st_mode or 0
+    if not stat.S_ISDIR(mode) or stat.S_IMODE(mode) != 0o700:
+        raise ValueError("README staging must be a private directory with mode 0700")
+
+
+@contextmanager
+def _staged_readme_entry(ftp: SFTPClient, filename: str) -> Generator[None]:
+    try:
+        yield
+    finally:
+        with suppress(FileNotFoundError):
+            ftp.remove(filename)
+
+
+def _readme_matches(
+    ftp: StorageSFTPClient, filename: str, staging: str, readme: bytes
+) -> bool:
+    try:
+        mode = ftp.lstat(filename).st_mode or 0
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(mode):
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError("README entry is neither a regular file nor a symlink")
+
+    snapshot = f"{staging}/{uuid4()}"
+    try:
+        ftp.hardlink(filename, snapshot)
+    except FileNotFoundError:
+        return False
+    with _staged_readme_entry(ftp, snapshot):
+        # Check the pinned entry because the source can change before linking.
+        entry = ftp.lstat(snapshot)
+        if stat.S_ISLNK(entry.st_mode or 0):
+            return False
+        if not stat.S_ISREG(entry.st_mode or 0):
+            raise ValueError("Staged README entry is not a regular file")
+        if entry.st_size is None:
+            raise ValueError("The staged README size is unavailable")
+        if entry.st_size != len(readme):
+            return False
+        with ftp.open(snapshot, "rb") as handle:
+            return handle.read(len(readme) + 1) == readme
+
+
+def refresh_backup_readme(
+    ftp: StorageSFTPClient, dirname: str, staging: str, readme: bytes
+) -> bool:
+    if dirname == staging or not _is_storage_directory_name(dirname):
+        raise ValueError("Invalid backup directory for README refresh")
+    if not stat.S_ISDIR(ftp.lstat(dirname).st_mode or 0):
+        raise ValueError("Backup directory is not a directory")
+    filename = f"{dirname}/README.txt"
+    if _readme_matches(ftp, filename, staging, readme):
+        return False
+    replacement = f"{staging}/{uuid4()}"
+    handle = ftp.open(replacement, "wbx")
+    with _staged_readme_entry(ftp, replacement):
+        with handle:
+            handle.write(readme)
+            handle.chmod(0o644)
+        ftp.posix_rename(replacement, filename)
+    return True
 
 
 def get_directory_summary(
@@ -119,12 +246,14 @@ def remove_directory(ftp: SFTPClient, dirname: str) -> None:
 
 
 def get_service_backup_readme(service: Service) -> str:
+    site = " ".join(service.site_domain.splitlines())
+    customer = " ".join(service.customer.name.splitlines())
     return f"""Weblate Cloud Backup
 ====================
 
 Service: {service.pk}
-Site: {service.site_domain}
-Customer: {service.customer.name}
+Site: {site}
+Customer: {customer}
 """
 
 
