@@ -724,16 +724,32 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
 
     @transaction.atomic
     def form_valid(self, form):
-        # Checkout locks a payment before editing its customer. Lock all open
-        # payments here too, so neither path can change an invoice mid-payment.
-        payments = list(
-            Payment.objects.select_for_update(of=("self",))
-            .filter(
-                customer=self.object,
-                state__in=(Payment.NEW, Payment.PENDING, Payment.ACCEPTED),
+        # Payment backends lock invoices before payments. Follow that order
+        # while also locking drafts that do not have a payment yet.
+        open_payments = Payment.objects.filter(
+            customer=self.object,
+            state__in=(
+                Payment.NEW,
+                Payment.PENDING,
+                Payment.REJECTED,
+                Payment.ACCEPTED,
+            ),
+        )
+        invoice_ids = [
+            invoice_id
+            for draft_id, paid_id in open_payments.values_list(
+                "draft_invoice_id", "paid_invoice_id"
             )
+            for invoice_id in (draft_id, paid_id)
+            if invoice_id is not None
+        ]
+        invoices = list(
+            Invoice.objects.select_for_update()
+            .filter(customer=self.object)
+            .filter(Q(kind=InvoiceKind.DRAFT) | Q(pk__in=invoice_ids))
             .order_by("pk")
         )
+        payments = list(open_payments.select_for_update(of=("self",)).order_by("pk"))
         for payment in payments:
             if is_payment_customer_locked(payment) or (
                 payment.draft_invoice_id and payment.state != Payment.NEW
@@ -741,9 +757,9 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
                 raise Http404("Payment customer is not editable")
 
         response = super().form_valid(form)
-        for invoice in Invoice.objects.select_for_update().filter(
-            customer=self.object, kind=InvoiceKind.DRAFT
-        ):
+        for invoice in invoices:
+            if invoice.kind != InvoiceKind.DRAFT:
+                continue
             invoice.vat_rate = self.object.vat_rate
             invoice.save(update_fields=["vat_rate"])
             for payment in payments:
