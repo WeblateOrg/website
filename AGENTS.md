@@ -30,8 +30,13 @@ This file captures agent-specific guidance for working in the Weblate website co
   `<type>(<optional scope>): <description>`. Common types include `feat`,
   `fix`, `docs`, `refactor`, `test`, `ci`, and `chore`. Example:
   `fix(translations): handle empty component slug`. Include a concise commit
-  body describing the motivation. When the commit resolves an issue, add a
-  `Fixes #123` clause.
+  body describing the motivation. Use the tracker-specific reference in the
+  commit body for each resolved issue.
+  - For GitHub, use `Fixes #123`.
+  - For Sentry, use the short ID, as in `Fixes WEBLATE-3B89`. Omit the URL and
+    numeric issue ID.
+  - For HackerOne, use the report URL, as in
+    `Fixes https://hackerone.com/reports/123456`.
 - Include the GPL-3.0-or-later license header in new Python files.
 
 ## Testing and linting instructions
