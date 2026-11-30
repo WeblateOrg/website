@@ -717,11 +717,41 @@ class CustomerBaseView(DetailView):
 
 @method_decorator(login_required, name="dispatch")
 class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
-    # Unlike CustomerView, this is not bound to payment (allows editing all
-    # user customer contacts) and returns to /user
+    # Unlike CustomerView, this is not bound to one payment and returns to /user.
     template_name = "payment/customer.html"
     success_url = "/user/"
     form_class = CustomerForm
+
+    @transaction.atomic
+    def form_valid(self, form):
+        # Checkout locks a payment before editing its customer. Lock all open
+        # payments here too, so neither path can change an invoice mid-payment.
+        payments = list(
+            Payment.objects.select_for_update(of=("self",))
+            .filter(
+                customer=self.object,
+                state__in=(Payment.NEW, Payment.PENDING, Payment.ACCEPTED),
+            )
+            .order_by("pk")
+        )
+        for payment in payments:
+            if is_payment_customer_locked(payment) or (
+                payment.draft_invoice_id and payment.state != Payment.NEW
+            ):
+                raise Http404("Payment customer is not editable")
+
+        response = super().form_valid(form)
+        for invoice in Invoice.objects.select_for_update().filter(
+            customer=self.object, kind=InvoiceKind.DRAFT
+        ):
+            invoice.vat_rate = self.object.vat_rate
+            invoice.save(update_fields=["vat_rate"])
+            for payment in payments:
+                if payment.draft_invoice_id == invoice.pk:
+                    payment.amount = invoice.total_amount
+                    payment.requested_amount = invoice.total_amount
+                    payment.save(update_fields=["amount", "requested_amount"])
+        return response
 
 
 @method_decorator(login_required, name="dispatch")

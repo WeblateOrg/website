@@ -1408,6 +1408,68 @@ class PaymentCustomerAccessTest(UserTestCase):
         self.assertEqual(payment.amount, 100)
         self.assertTrue(payment.amount_fixed)
 
+    def test_account_customer_edit_recalculates_all_draft_payments(self) -> None:
+        owner = self.login()
+        customer = self.create_customer(owner)
+        customer.country = "US"
+        customer.save(update_fields=["country"])
+        drafts = [self.create_draft_payment(customer) for _ in range(2)]
+
+        with override("en"):
+            response = self.client.post(
+                reverse("edit-customer", kwargs={"pk": customer.pk}),
+                self.edit_data,
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response["Location"], "/user/")
+
+        for invoice, payment, _payment_url, _customer_url in drafts:
+            invoice.refresh_from_db()
+            payment.refresh_from_db()
+            self.assertEqual(invoice.vat_rate, 21)
+            self.assertEqual(payment.amount, 121)
+            self.assertEqual(payment.requested_amount, 121)
+
+    def test_account_customer_edit_rejects_final_invoice_payment(self) -> None:
+        owner = self.login()
+        customer = self.create_customer(owner)
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+            vat_rate=customer.vat_rate,
+        )
+        invoice.invoiceitem_set.create(description="Test service", unit_price=100)
+        invoice.create_payment()
+
+        with override("en"):
+            response = self.client.post(
+                reverse("edit-customer", kwargs={"pk": customer.pk}),
+                {**self.edit_data, "country": "US"},
+            )
+        self.assertEqual(response.status_code, 404)
+        customer.refresh_from_db()
+        self.assertEqual(customer.name, "Original Customer")
+        self.assertEqual(customer.country, "CZ")
+
+    def test_account_customer_edit_rejects_pending_draft_payment(self) -> None:
+        owner = self.login()
+        customer = self.create_customer(owner)
+        _invoice, payment, _payment_url, _customer_url = self.create_draft_payment(
+            customer
+        )
+        payment.state = Payment.PENDING
+        payment.save(update_fields=["state"])
+
+        with override("en"):
+            response = self.client.post(
+                reverse("edit-customer", kwargs={"pk": customer.pk}),
+                {**self.edit_data, "country": "US"},
+            )
+        self.assertEqual(response.status_code, 404)
+        customer.refresh_from_db()
+        self.assertEqual(customer.name, "Original Customer")
+
     def test_customer_edit_recalculates_fixed_donation_from_request(self) -> None:
         owner = self.login()
         customer = self.create_customer(owner)
