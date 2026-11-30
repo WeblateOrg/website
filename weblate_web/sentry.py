@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -209,12 +211,29 @@ def redact_span(span: SpanJSON, _hint: Hint) -> SpanJSON:
     return span
 
 
+def is_management_command() -> bool:
+    if not sys.argv or sys.argv[1:2] == ["runserver"]:
+        return False
+
+    entry_point = Path(sys.argv[0])
+    # `python -m django` runs Django's __main__.py.
+    return entry_point.name in {
+        "manage.py",
+        "django-admin",
+        "django-admin.exe",
+    } or entry_point.parts[-2:] == ("django", "__main__.py")
+
+
 def initialize_sentry() -> None:
     if not settings.SENTRY_DSN or sentry_sdk.is_initialized():
         return
 
     environment = os.environ.get("SENTRY_ENVIRONMENT", "production")
-    tracing_enabled = environment == "production" and not settings.DEBUG
+    tracing_enabled = (
+        environment == "production"
+        and not settings.DEBUG
+        and not is_management_command()
+    )
     sentry_sdk.init(
         dsn=settings.SENTRY_DSN,
         environment=environment,

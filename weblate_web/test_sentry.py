@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import runpy
 import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 from importlib import import_module
@@ -172,11 +173,11 @@ def test_hetzner_error_breadcrumb(
     assert breadcrumb["data"] == {"status_code": 400, **expected}
 
 
-@pytest.mark.parametrize("environment", ["disabled", "staging", "production"])
-def test_sentry_startup(environment: str) -> None:
+@pytest.mark.parametrize("startup", ["disabled", "staging", "production", "management"])
+def test_sentry_startup(startup: str) -> None:
     # Isolate Django startup and the SDK's process-wide integration patches.
     result = subprocess.run(
-        [sys.executable, "-m", "weblate_web.test_sentry", environment],
+        [sys.executable, "-m", "weblate_web.test_sentry", startup],
         env={**os.environ, "DJANGO_SETTINGS_MODULE": "weblate_web.settings_test"},
         capture_output=True,
         text=True,
@@ -355,9 +356,15 @@ def assert_invitation_notification_error(envelopes: list[Envelope]) -> None:
     assert INVITEE_EMAIL.encode() not in payload
 
 
-def check_startup(environment: str) -> None:
+def check_startup(startup: str) -> None:
+    management = startup == "management"
+    environment = "production" if management else startup
     settings.DEBUG = False
     settings.COMPRESS_ENABLED = False
+    if management:
+        settings.DATABASES = {
+            "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+        }
     os.environ["SENTRY_ENVIRONMENT"] = environment
     if environment != "disabled":
         settings.SENTRY_DSN = "https://public@example.invalid/1"
@@ -369,26 +376,43 @@ def check_startup(environment: str) -> None:
         autospec=True,
         side_effect=lambda _transport, envelope: envelopes.append(envelope),
     ):
-        django.setup()
+        if management:
+            command = (
+                "import logging\n"
+                "from django.db import connection\n"
+                "with connection.cursor() as cursor:\n"
+                "    cursor.execute('SELECT 1')\n"
+                "logging.error('Management command test error')"
+            )
+            sys.argv[1:] = ["shell", "-c", command]
+            runpy.run_path("manage.py", run_name="__main__")
+        else:
+            django.setup()
         if environment == "disabled":
             assert not sentry_sdk.is_initialized()
             return
 
         client = sentry_sdk.get_client()
+        tracing_enabled = startup == "production"
         assert sentry_sdk.is_initialized()
         assert client.get_integration(DjangoIntegration)
         assert client.get_integration(RedisIntegration)
         assert client.options["profile_lifecycle"] == "trace"
         assert client.options["profile_session_sample_rate"] == pytest.approx(
-            1.0 if environment == "production" else 0.0
+            1.0 if tracing_enabled else 0.0
         )
         assert client.options["attach_stacktrace"]
         assert client.options["traces_sampler"] is (
-            sample_trace if environment == "production" else None
+            sample_trace if tracing_enabled else None
         )
-        if environment == "production":
+        if tracing_enabled:
             assert_request_envelopes(envelopes)
             assert_invitation_notification_error(envelopes)
+        if management:
+            client.flush()
+            assert [item.type for envelope in envelopes for item in envelope.items] == [
+                "event"
+            ]
         django.setup()
         assert sentry_sdk.get_client() is client
         client.close()
