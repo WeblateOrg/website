@@ -1452,21 +1452,22 @@ class PaymentCustomerAccessTest(UserTestCase):
         self.assertEqual(customer.name, "Original Customer")
         self.assertEqual(customer.country, "CZ")
 
-    def test_account_customer_edit_rejects_pending_draft_payment(self) -> None:
+    def test_account_customer_edit_rejects_retryable_draft_payment(self) -> None:
         owner = self.login()
         customer = self.create_customer(owner)
         _invoice, payment, _payment_url, _customer_url = self.create_draft_payment(
             customer
         )
-        payment.state = Payment.PENDING
-        payment.save(update_fields=["state"])
-
         with override("en"):
-            response = self.client.post(
-                reverse("edit-customer", kwargs={"pk": customer.pk}),
-                {**self.edit_data, "country": "US"},
-            )
-        self.assertEqual(response.status_code, 404)
+            for state in (Payment.PENDING, Payment.REJECTED, Payment.ACCEPTED):
+                with self.subTest(state=state):
+                    payment.state = state
+                    payment.save(update_fields=["state"])
+                    response = self.client.post(
+                        reverse("edit-customer", kwargs={"pk": customer.pk}),
+                        {**self.edit_data, "country": "US"},
+                    )
+                    self.assertEqual(response.status_code, 404)
         customer.refresh_from_db()
         self.assertEqual(customer.name, "Original Customer")
 
