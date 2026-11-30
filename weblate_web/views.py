@@ -667,6 +667,13 @@ class CustomerView(FormView, PaymentObjectMixin):
 
     def dispatch(self, request: HttpRequest, *args, **kwargs):
         with transaction.atomic():
+            payment = get_object_or_404(Payment, pk=kwargs["pk"])
+            self.locked_invoices = {
+                invoice.pk: invoice
+                for invoice in Invoice.objects.select_for_update()
+                .filter(pk__in=(payment.draft_invoice_id, payment.paid_invoice_id))
+                .order_by("pk")
+            }
             self.object = self.get_object()
             if not can_edit_payment_customer(self.object, request.user):
                 raise Http404("Payment customer is not editable")
@@ -682,9 +689,9 @@ class CustomerView(FormView, PaymentObjectMixin):
     def form_valid(self, form):
         customer = form.save()
         if self.object.draft_invoice_id:
-            invoice = Invoice.objects.select_for_update().get(
-                pk=self.object.draft_invoice_id
-            )
+            invoice = self.locked_invoices.get(self.object.draft_invoice_id)
+            if invoice is None:
+                raise Http404("Payment invoice changed during customer edit")
             if invoice.kind == InvoiceKind.DRAFT:
                 invoice.vat_rate = customer.vat_rate
                 invoice.save(update_fields=["vat_rate"])
@@ -743,13 +750,13 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
             for invoice_id in (draft_id, paid_id)
             if invoice_id is not None
         ]
-        invoices = list(
+        list(
             Invoice.objects.select_for_update()
             .filter(customer=self.object)
             .filter(Q(kind=InvoiceKind.DRAFT) | Q(pk__in=invoice_ids))
             .order_by("pk")
         )
-        payments = list(open_payments.select_for_update(of=("self",)).order_by("pk"))
+        payments = list(open_payments.select_for_update().order_by("pk"))
         for payment in payments:
             if is_payment_customer_locked(payment) or (
                 payment.draft_invoice_id and payment.state != Payment.NEW
@@ -757,16 +764,21 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
                 raise Http404("Payment customer is not editable")
 
         response = super().form_valid(form)
-        for invoice in invoices:
-            if invoice.kind != InvoiceKind.DRAFT:
-                continue
+        # A draft can be created while the earlier rows are being locked.
+        # Include it before committing the customer change.
+        for invoice in (
+            Invoice.objects.select_for_update()
+            .filter(customer=self.object, kind=InvoiceKind.DRAFT)
+            .order_by("pk")
+        ):
             invoice.vat_rate = self.object.vat_rate
             invoice.save(update_fields=["vat_rate"])
-            for payment in payments:
-                if payment.draft_invoice_id == invoice.pk:
-                    payment.amount = invoice.total_amount
-                    payment.requested_amount = invoice.total_amount
-                    payment.save(update_fields=["amount", "requested_amount"])
+            for payment in invoice.draft_payment_set.select_for_update().filter(
+                state=Payment.NEW
+            ):
+                payment.amount = invoice.total_amount
+                payment.requested_amount = invoice.total_amount
+                payment.save(update_fields=["amount", "requested_amount"])
         return response
 
 
