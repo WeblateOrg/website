@@ -472,6 +472,15 @@ def process_upgrade_payment(payment: Payment) -> Subscription:
         raise UnprocessablePaymentError from error
     if not subscription.can_upgrade_to(package):
         raise UnprocessablePaymentError
+    invoice = payment.paid_invoice or payment.draft_invoice
+    if invoice is not None:
+        item = invoice.invoiceitem_set.first()
+        if (
+            item is None
+            or item.package_id != package.pk
+            or item.end_date != timezone.localdate(subscription.expires)
+        ):
+            raise UnprocessablePaymentError
 
     payment.start = timezone.localdate()
     payment.end = timezone.localdate(subscription.expires)
@@ -505,6 +514,8 @@ def process_new_payment(payment: Payment) -> Subscription:
     if existing:
         # Package upgrade / downgrade
         subscription = existing[0]
+        if not subscription.allows_new_package(package):
+            raise UnprocessablePaymentError
         if subscription.payment:
             add_subscription_past_payments(subscription, subscription.payment)
         start = get_subscription_start(subscription, payment)
@@ -1568,6 +1579,15 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
             and self.package.category == package.category
             and package.name in PACKAGE_UPGRADES.get(self.package.name, ())
             and package.price > self.package.price
+        )
+
+    def allows_new_package(self, package: Package) -> bool:
+        """Prevent new purchases from replacing a paid active period with more limits."""
+        if not self.enabled or not self.active():
+            return True
+        return (
+            package.get_repeat() == self.package.get_repeat()
+            and package.price <= self.package.price
         )
 
     @staticmethod

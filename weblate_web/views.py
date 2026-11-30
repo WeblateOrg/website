@@ -1565,6 +1565,15 @@ def subscription_new(request):
                     recurring = subscription.package.get_repeat()
                     break
             else:
+                existing = (
+                    service.hosted_subscriptions
+                    if package.category == ServiceCategory.DEDICATED
+                    else service.shared_subscriptions
+                    if package.category == ServiceCategory.SHARED
+                    else None
+                )
+                if existing and not existing[0].allows_new_package(package):
+                    raise Http404("Package cannot replace active subscription")
                 invoice = Subscription.new_subscription_invoice(
                     kind=InvoiceKind.DRAFT,
                     customer=customer,
