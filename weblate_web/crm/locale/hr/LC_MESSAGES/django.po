@@ -16,7 +16,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
 "POT-Creation-Date: 2026-11-25 01:11-0600\n"
-"PO-Revision-Date: 2026-11-26 18:06+0000\n"
+"PO-Revision-Date: 2026-12-01 00:51+0000\n"
 "Last-Translator: Milo Ivir <milotype@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Croatian <https://hosted.weblate.org/projects/weblate/website-"
 "crm/hr/>\n"
@@ -87,10 +87,10 @@ msgid "Note"
 msgstr "Napomena"
 
 msgid "Follow-up date"
-msgstr ""
+msgstr "Datum praćenja"
 
 msgid "Follow-up note"
-msgstr ""
+msgstr "Bilješka za praćenje"
 
 msgid "E-mail"
 msgstr "E-mail"
@@ -105,7 +105,7 @@ msgid "Correction date"
 msgstr "Datum ispravka"
 
 msgid "Please confirm that you want to issue a credit note."
-msgstr ""
+msgstr "Potvrdi da želiš izdati bonifikaciju."
 
 msgid "Explanation for the customer"
 msgstr "Objašnjenje za kupca"
@@ -159,7 +159,7 @@ msgstr "Izdaj novi račun"
 
 #, python-format
 msgid "Credit note %(correction)s for invoice %(invoice)s"
-msgstr ""
+msgstr "Bonifikacija %(correction)s za račun %(invoice)s"
 
 #, python-format
 msgid "Invoice %(invoice)s marked uncollectible"
@@ -468,13 +468,11 @@ msgstr "Aktivni kupci"
 msgid "Customers with current services or payments."
 msgstr ""
 
-#, fuzzy
-#| msgid "Customize listing"
 msgid "Customer follow-ups"
-msgstr "Prilagodi popis"
+msgstr "Praćenja korisnika"
 
 msgid "Scheduled customer actions and follow-ups."
-msgstr ""
+msgstr "Planirane korisničke radnje i praćenja."
 
 msgid "No work items"
 msgstr ""
@@ -508,7 +506,7 @@ msgid "Unpaid invoices"
 msgstr "Neplaćeni računi"
 
 msgid "Invoices that still need payment follow-up."
-msgstr ""
+msgstr "Računi koji još uvijek trebaju praćenje plaćanja."
 
 #, fuzzy
 #| msgid "Get a quote"
@@ -516,7 +514,7 @@ msgid "Stale quotes"
 msgstr "Zatraži ponudu"
 
 msgid "Open quotes issued at least 14 days ago that need follow-up."
-msgstr ""
+msgstr "Otvorene ponude izdane prije barem 14 dana koje trebaju praćenje."
 
 msgid "All invoice records"
 msgstr "Svi zapisi računa"
@@ -610,7 +608,7 @@ msgid "List filters"
 msgstr "Filtri popisa"
 
 msgid "Issue credit note?"
-msgstr "Izdati knjižno odobrenje?"
+msgstr "Izdati bonifikaciju?"
 
 msgid "Issue final invoice?"
 msgstr "Izdati konačni račun?"
@@ -618,6 +616,8 @@ msgstr "Izdati konačni račun?"
 msgid ""
 "This issues a credit note that cannot be edited. It does not transfer money."
 msgstr ""
+"Ovime se izdaje bonifikacija koja se ne može uređivati. Ne provodi se "
+"prijenos novca."
 
 msgid "This creates a final invoice. Use Quote if you only need an offer."
 msgstr ""
@@ -627,7 +627,7 @@ msgid "Cancel"
 msgstr "Odustani"
 
 msgid "Issue credit note"
-msgstr "Izdaj knjižno odobrenje"
+msgstr "Izdaj bonifikaciju"
 
 msgid "Issue invoice"
 msgstr "Izdaj račun"
@@ -656,10 +656,8 @@ msgstr "Račun"
 msgid "Edit in admin"
 msgstr "Uredi u administraciji"
 
-#, fuzzy
-#| msgid "Add note"
 msgid "Credit note"
-msgstr "Dodaj bilješku"
+msgstr "Bonifikacija"
 
 msgid "Number"
 msgstr "Broj"
@@ -668,7 +666,7 @@ msgid "Issued"
 msgstr "Izdano"
 
 msgid "Due"
-msgstr "Dospjelo"
+msgstr "Dospijeva"
 
 #, fuzzy
 #| msgid "Payment amount"
@@ -687,10 +685,8 @@ msgstr "Razlog"
 msgid "Cancelled duplicate"
 msgstr "Otkazan duplikat"
 
-#, fuzzy
-#| msgid "Collaboration Sites"
 msgid "Collection note"
-msgstr "Stranice za suradnju"
+msgstr "Bilješka za naplatu potraživanja"
 
 msgid "Generated from"
 msgstr "Generirano iz"
@@ -726,12 +722,14 @@ msgstr "Izdaj račun iz ponude"
 msgid ""
 "Use this when a quote should no longer appear as suggested follow-up work."
 msgstr ""
+"Koristi ovo kada se ponuda više ne treba pojavljivati kao predloženi rad "
+"naknadnog praćenja."
 
 msgid "Close quote"
 msgstr "Zatvori ponudu"
 
 msgid "This quote is closed and hidden from stale quote suggestions."
-msgstr ""
+msgstr "Ova je ponuda zatvorena i skrivena od prijedloga zastarjelih ponuda."
 
 msgid "Reopen quote"
 msgstr "Ponovo otvori ponudu"
@@ -764,6 +762,8 @@ msgid ""
 "Issue a credit note for a full or partial refund. Transfer the money "
 "separately, then confirm the refund on the credit note."
 msgstr ""
+"Izdaj bonifikaciju za potpuni ili djelomični povrat novca. Novac prenesi "
+"zasebno, a zatim potvrdi povrat novca na bonifikaciji."
 
 msgid "Duplicate invoice"
 msgstr "Dupli račun"
@@ -772,31 +772,33 @@ msgid ""
 "Cancel this unpaid duplicate in full with a credit note. Select the correct "
 "paid invoice to keep."
 msgstr ""
+"U cijelosti storniraj ovaj neplaćeni duplikat izdavanjem bonifikacije. "
+"Odaberi odgovarajući plaćeni račun koji želiš zadržati."
 
 msgid "Cancel duplicate invoice"
 msgstr "Storniraj dupli račun"
 
-#, fuzzy
-#| msgid "Translation status"
 msgid "Collection status"
-msgstr "Stanje prijevoda"
+msgstr "Stanje naplate potraživanja"
 
 msgid ""
 "Marking an invoice uncollectible stops reminders without changing its amount "
 "or VAT."
 msgstr ""
+"Označavanje računa kao nenaplativ, zaustavlja podsjetnike bez mijenjanja "
+"njegovog iznosa ili PDV-a."
 
 msgid "Resume collection"
-msgstr ""
+msgstr "Nastavi naplatu potraživanja"
 
 msgid "Mark uncollectible"
-msgstr ""
+msgstr "Označi kao nenaplativo"
 
 msgid "Confirm refund done"
-msgstr ""
+msgstr "Potvrdi izvršen povrat novca"
 
 msgid "Use this after the refund or chargeback has been completed."
-msgstr ""
+msgstr "Koristi ovo nakon što su povrat novca ili opoziv plaćanja završena."
 
 msgid "Invoice list"
 msgstr "Popis računa"
@@ -989,16 +991,16 @@ msgid "No donations recorded."
 msgstr "Nema zabilježenih donacija."
 
 msgid "Customer owners"
-msgstr "Odgovorne osobe za kupca"
+msgstr "Vlasnici kupca"
 
 msgid "Username"
 msgstr "Korisničko ime"
 
 msgid "No customer owners."
-msgstr "Nema odgovornih osoba za kupca."
+msgstr "Nema vlasnika kupca."
 
 msgid "Pending owner invitations"
-msgstr "Pozivnice odgovorne osobe na čekanju"
+msgstr "Pozivnice vlasnika na čekanju"
 
 msgid "Invited by"
 msgstr "Pozivnica od"
@@ -1010,13 +1012,13 @@ msgid "Expires"
 msgstr "Isteče"
 
 msgid "No pending owner invitations."
-msgstr "Nema pozivnica odgovorne osobe na čekanju."
+msgstr "Nema pozivnica vlasnika na čekanju."
 
 msgid "Add customer owner"
-msgstr "Dodaj odgovornu osobu za kupca"
+msgstr "Dodaj vlasnika kupca"
 
 msgid "Add owner"
-msgstr "Dodaj odgovornu osobu"
+msgstr "Dodaj vlasnika"
 
 msgid "Invoice history"
 msgstr "Povijest računa"
@@ -1269,11 +1271,13 @@ msgid "Hosted user is already linked to a different local user."
 msgstr ""
 
 msgid "Added customer owner"
-msgstr "Dodana je odgovorna osoba za kupce"
+msgstr "Dodan je vlasnik kupca"
 
 #, python-format
 msgid "Added %(email)s to customer owners. Hosted user was %(state)s."
 msgstr ""
+"Vlasnicima kupaca je dodana adresa %(email)s. Hostirani korisnik je bio %"
+"(state)s."
 
 msgid "created"
 msgstr "stvoren"
