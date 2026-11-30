@@ -2508,7 +2508,7 @@ class HostedSubscriptionTest(FakturaceTestCase):
         invoice = Subscription.new_subscription_invoice(
             kind=InvoiceKind.DRAFT,
             customer=self.customer,
-            package=Package.objects.get(name="hosted:40k-m"),
+            package=Package.objects.get(name="hosted:10k-m"),
             service=self.service,
         )
         item = invoice.invoiceitem_set.get()
@@ -6617,6 +6617,65 @@ class ExpiryTest(FakturaceTestCase):
         self.assertNotIn(cases.recovered_invoice_urls[1], html_body)
         self.assertNotIn(cases.proforma_urls[0], html_body)
         self.assertNotIn(cases.invoice_urls[0], html_body)
+
+
+class SubscriptionPricingTest(FakturaceTestCase):
+    def test_upgrade_payment_rejects_invoice_priced_before_renewal(self) -> None:
+        service = self.create_service(years=0, days=30, package="basic")
+        subscription = service.subscription_set.get()
+        upgrade_invoice = subscription.create_upgrade_invoice(
+            kind=InvoiceKind.DRAFT,
+            package=Package.objects.get(name="premium"),
+        )
+        upgrade_payment = upgrade_invoice.create_payment(recurring="y")
+        renewal_invoice = subscription.create_invoice(kind=InvoiceKind.DRAFT)
+        renewal_payment = renewal_invoice.create_payment(recurring="y")
+        renewal_payment.state = Payment.ACCEPTED
+        renewal_payment.save(update_fields=["state"])
+        process_payment(renewal_payment)
+
+        upgrade_payment.state = Payment.ACCEPTED
+        upgrade_payment.save(update_fields=["state"])
+        with self.assertRaises(UnprocessablePaymentError):
+            process_payment(upgrade_payment)
+
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.package.name, "basic")
+        self.assertEqual(subscription.payment, renewal_payment)
+
+    def test_new_payment_rejects_cross_period_active_upgrade(self) -> None:
+        service = self.create_service(package="test:test-1")
+        subscription = service.subscription_set.get()
+        original_expiry = subscription.expires
+        package = Package.objects.create(
+            name="test:test-2-m",
+            verbose="Weblate hosting (upgraded)",
+            price=84,
+            category=ServiceCategory.DEDICATED,
+        )
+        invoice = Subscription.new_subscription_invoice(
+            kind=InvoiceKind.DRAFT,
+            customer=service.customer,
+            package=package,
+            service=service,
+        )
+        payment = invoice.create_payment(recurring="m")
+        payment.state = Payment.ACCEPTED
+        payment.save(update_fields=["state"])
+        with self.assertRaises(UnprocessablePaymentError):
+            process_payment(payment)
+
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.package.name, "test:test-1")
+        self.assertEqual(subscription.expires, original_expiry)
+
+        with override("en"):
+            self.client.force_login(service.customer.owners.get())
+            response = self.client.post(
+                reverse("subscription-new"),
+                {"plan": package.name, "service": str(service.pk)},
+            )
+            self.assertEqual(response.status_code, 404)
 
 
 @override_settings(
