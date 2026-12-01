@@ -26,8 +26,6 @@ from django import forms
 from django.utils.translation import gettext, gettext_lazy
 from vies.types import VIES_OPTIONS
 
-from weblate_web.utils import FOSDEM_ORIGIN
-
 from .mailboxes import MAX_ADDRESS_LENGTH, mailbox_address
 from .models import EU_VAT_RATES, VAT_COUNTRY_CODE_ALIASES, Customer
 
@@ -66,8 +64,8 @@ class CustomerForm(forms.ModelForm):
         widgets = {"country": forms.Select(attrs={"class": "custom-select"})}
 
     @property
-    def is_fosdem(self):
-        return self.instance and self.instance.origin == FOSDEM_ORIGIN
+    def is_conference_guest(self) -> bool:
+        return self.instance.is_conference_guest
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -84,7 +82,7 @@ class CustomerForm(forms.ModelForm):
                 if VAT_COUNTRY_CODE_ALIASES.get(prefix, prefix) in EU_VAT_RATES
             }
         )
-        if self.is_fosdem:
+        if self.is_conference_guest:
             self.fields["address"].required = False
             self.fields["postcode"].required = False
             self.fields["city"].required = False

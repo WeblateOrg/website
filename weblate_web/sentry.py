@@ -33,6 +33,8 @@ from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.redis import RedisIntegration
 
+from weblate_web.conference_donations import CONFERENCE_DONATIONS
+
 if TYPE_CHECKING:
     from sentry_sdk.types import Event, Hint, SamplingContext, SpanJSON
 
@@ -43,6 +45,7 @@ CRITICAL_PATHS = {
     "/api/user/",
     "/donate/process/",
     "/donate/new/",
+    *(f"/{conference.checkout_path}" for conference in CONFERENCE_DONATIONS),
     "/fosdem/donate/",
     "/js/vat/",
 }

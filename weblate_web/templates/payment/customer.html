@@ -16,9 +16,9 @@
             {% csrf_token %}
             {% for field in form %}
               {% if not field.is_hidden %}
-                {% if form.is_fosdem and field.name == "vat" %}
+                {% if form.is_conference_guest and field.name == "vat" %}
                   <details>
-                    <summary>Need a proper invoice? Click here to fill in the billing details.</summary>
+                    <summary>{% translate "Need a proper invoice? Click here to fill in the billing details." %}</summary>
                 {% endif %}
                 <div class="form-line">
                   <div class="line-left">{{ field.label }}</div>
@@ -31,7 +31,7 @@
                   </div>
                   <div class="clear"></div>
                 </div>
-                {% if form.is_fosdem and field.name == "email" %}
+                {% if form.is_conference_guest and field.name == "email" %}
                   </details>
                 {% endif %}
               {% else %}

@@ -3,14 +3,14 @@
 {% load i18n prices %}
 
 {% block title %}
-  {% translate "Confirm your FOSDEM donation" %}
+  {{ conference.confirmation }}
 {% endblock title %}
 
 {% block content %}
   <section class="content">
     <div class="row">
       <div class="wrap">
-        <h1 class="section-title min-m">{% translate "Confirm your FOSDEM donation" %}</h1>
+        <h1 class="section-title min-m">{{ conference.confirmation }}</h1>
         <div class="payment-form">
           <p>{{ amount|price_format }}</p>
           <form method="post">

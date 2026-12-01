@@ -31,6 +31,7 @@ from django.views.decorators.cache import cache_page
 from django.views.generic import RedirectView, TemplateView
 
 import weblate_web.crm.urls
+from weblate_web.conference_donations import CONFERENCE_DONATIONS
 from weblate_web.invoices.views import download_invoice, pay_invoice
 from weblate_web.models import Post
 from weblate_web.oidc import admin_login
@@ -43,6 +44,7 @@ from weblate_web.views import (
     DiscoverView,
     DiscoveryRegistrationView,
     DonateView,
+    DonationLandingView,
     EditCustomerView,
     EditDiscoveryView,
     EditLinkView,
@@ -61,15 +63,16 @@ from weblate_web.views import (
     api_support,
     api_support_activation,
     api_user,
+    conference_donation,
     customer_owner,
     customer_owner_invitation,
     disable_repeat,
     donate_pay,
     download_payment_invoice,
     fetch_vat,
-    fosdem_donation,
     not_found,
     process_payment,
+    redirect_fosdem_donation,
     server_error,
     service_token,
     subscription_disable_repeat,
@@ -179,8 +182,15 @@ urlpatterns = [
             name="contribute",
         ),
         path("user/", UserView.as_view(), name="user"),
-        path(
-            "donate/", TemplateView.as_view(template_name="donate.html"), name="donate"
+        path("donate/", DonationLandingView.as_view(), name="donate"),
+        *(
+            path(
+                conference.checkout_path,
+                conference_donation,
+                {"conference": conference},
+                name=conference.url_name,
+            )
+            for conference in CONFERENCE_DONATIONS
         ),
         path("donate/process/", process_payment, name="donate-process"),
         path("donate/new/", DonateView.as_view(), name="donate-new"),
@@ -279,7 +289,7 @@ urlpatterns = [
             r"^FOSDEM/|fosdem/$",
             RedirectView.as_view(url="/news/archive/fosdem-2026/", permanent=False),
         ),
-        path("fosdem/donate/", fosdem_donation, name="fosdem-donate"),
+        path("fosdem/donate/", redirect_fosdem_donation),
         # Compatibility with disabled languages
         re_path(r"^[a-z][a-z]/$", RedirectView.as_view(url="/", permanent=False)),
         re_path(
@@ -300,6 +310,7 @@ urlpatterns = [
             RedirectView.as_view(url="/", permanent=True),
         ),
     ),
+    path("fosdem/donate/", redirect_fosdem_donation),
     path(
         "sitemap.xml",
         cache_page(3600)(django.contrib.sitemaps.views.index),

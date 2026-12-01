@@ -25,7 +25,6 @@ from weblate_web.models import UnprocessablePaymentError, process_payment
 from weblate_web.payments.backends import FioBank
 from weblate_web.payments.models import Payment
 from weblate_web.payments.notifications import process_thepay_notifications
-from weblate_web.utils import FOSDEM_ORIGIN
 
 
 class Command(BaseCommand):
@@ -53,7 +52,7 @@ class Command(BaseCommand):
             if payment.extra and "billing" in payment.extra:
                 # hosted.weblate.org, currently handled externally
                 continue
-            if payment.customer.origin == FOSDEM_ORIGIN:
+            if payment.customer.is_conference_guest:
                 payment.state = Payment.PROCESSED
                 payment.save(update_fields=["state"])
                 continue

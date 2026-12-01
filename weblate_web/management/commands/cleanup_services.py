@@ -23,9 +23,10 @@ from datetime import timedelta
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
+from weblate_web.conference_donations import CONFERENCE_DONATIONS_BY_ORIGIN
 from weblate_web.models import Service
 from weblate_web.payments.models import Customer, Payment
-from weblate_web.utils import FOSDEM_ORIGIN, PAYMENTS_ORIGIN
+from weblate_web.utils import PAYMENTS_ORIGIN
 
 
 class Command(BaseCommand):
@@ -67,7 +68,7 @@ class Command(BaseCommand):
             interaction__isnull=True,
             invoice__isnull=True,
             zammad_id=0,
-            origin__in={FOSDEM_ORIGIN, PAYMENTS_ORIGIN},
+            origin__in={*CONFERENCE_DONATIONS_BY_ORIGIN, PAYMENTS_ORIGIN},
             created__lte=timezone.now() - timedelta(days=365),
         ):
             self.stdout.write(f"Removing not used customer {customer}")

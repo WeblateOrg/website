@@ -119,7 +119,7 @@ from .templatetags.downloads import downloadlink, filesizeformat
 from .templatetags.prices import price_format
 from .templatetags.site_url import safe_site_url
 from .templatetags.timestamps import recently
-from .utils import FOSDEM_ORIGIN, HOSTED_ORIGIN, PAYMENTS_ORIGIN
+from .utils import FOSDEM_ORIGIN, FOST_ORIGIN, HOSTED_ORIGIN, PAYMENTS_ORIGIN
 from .views import CustomerView, PostView, server_error
 
 if TYPE_CHECKING:
@@ -1589,7 +1589,9 @@ class PaymentCustomerAccessTest(UserTestCase):
     def test_authenticated_fosdem_customer_is_linked_to_user(self) -> None:
         user = self.login()
 
-        response = self.client.post("/en/fosdem/donate/", {"amount": 30}, follow=True)
+        response = self.client.post(
+            "/en/donate/events/fosdem/", {"amount": 30}, follow=True
+        )
 
         self.assertEqual(response.status_code, 200)
         payment = Payment.objects.get()
@@ -1600,7 +1602,7 @@ class PaymentCustomerAccessTest(UserTestCase):
         user = self.login()
         hosted_customer = self.create_customer(user, origin=HOSTED_ORIGIN)
 
-        response = self.client.post("/en/fosdem/donate/", {"amount": 30})
+        response = self.client.post("/en/donate/events/fosdem/", {"amount": 30})
 
         self.assertEqual(response.status_code, 302)
         payment = Payment.objects.get()
@@ -1622,15 +1624,21 @@ class PaymentCustomerAccessTest(UserTestCase):
             fetch_redirect_response=False,
         )
 
-    def test_fosdem_donation_prefers_website_customer(self) -> None:
+    def test_conference_donations_prefer_website_customer(self) -> None:
         user = self.login()
         hosted_customer = self.create_customer(user, origin=HOSTED_ORIGIN)
         website_customer = self.create_customer(user)
 
-        response = self.client.post("/en/fosdem/donate/", {"amount": 30})
-
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(Payment.objects.get().customer, website_customer)
+        for event, amount in (("fosdem", 30), ("fost", 33)):
+            with self.subTest(event=event):
+                response = self.client.post(
+                    reverse(f"{event}-donate"), {"amount": amount}
+                )
+                self.assertEqual(response.status_code, 302)
+        self.assertCountEqual(
+            Payment.objects.values_list("customer_id", "amount"),
+            [(website_customer.pk, 30), (website_customer.pk, 33)],
+        )
         hosted_customer.refresh_from_db()
         self.assertEqual(hosted_customer.user_id, user.pk)
 
@@ -3595,33 +3603,95 @@ class PaymentTest(FakturaceTestCase):
         self.assertEqual(Payment.objects.count(), 1)
 
     def test_fosdem_creation_requires_confirmed_post(self) -> None:
-        url = reverse("fosdem-donate")
+        self.check_conference_creation("FOSDEM", 30)
+
+    def test_fost_creation_requires_confirmed_post(self) -> None:
+        self.check_conference_creation("FOST", 33)
+
+    def check_conference_creation(self, event: str, amount: int) -> None:
+        url = reverse(f"{event.lower()}-donate")
         csrf_client = Client(enforce_csrf_checks=True)
 
-        response = csrf_client.get(url, {"amount": 50})
-        self.assertContains(response, "Confirm your FOSDEM donation")
-        self.assertContains(response, 'name="amount" value="50"')
+        response = csrf_client.get(url)
+        self.assertContains(response, f"Confirm your {event} donation")
+        self.assertContains(response, f'name="amount" value="{amount}"')
         self.assertFalse(Customer.objects.exists())
         self.assertFalse(Payment.objects.exists())
 
-        response = csrf_client.post(url, {"amount": 50})
+        response = csrf_client.post(url, {"amount": amount})
         self.assertEqual(response.status_code, 403)
         self.assertFalse(Customer.objects.exists())
         self.assertFalse(Payment.objects.exists())
 
         response = csrf_client.post(
             url,
-            {"amount": 50},
+            {"amount": amount},
             HTTP_X_CSRFTOKEN=csrf_client.cookies["csrftoken"].value,
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(Customer.objects.count(), 1)
-        self.assertEqual(Payment.objects.count(), 1)
+        payment = Payment.objects.get()
+        self.assertEqual(payment.amount, amount)
+        self.assertTrue(payment.amount_fixed)
+        self.assertEqual(payment.get_currency_display(), "EUR")
+        self.assertEqual(payment.description, f"{event} donation")
+
+    def test_legacy_fosdem_donation_redirect(self) -> None:
+        for old_url in ("/fr/fosdem/donate/", "/fosdem/donate/"):
+            with self.subTest(url=old_url):
+                response = self.client.get(
+                    old_url, {"amount": 50}, headers={"accept-language": "fr"}
+                )
+                self.assertRedirects(
+                    response,
+                    "/fr/donate/events/fosdem/?amount=50",
+                    status_code=308,
+                    fetch_redirect_response=False,
+                )
+        self.assertFalse(Payment.objects.exists())
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.get("/en/donate/events/fosdem/")
+        response = csrf_client.post(
+            "/en/fosdem/donate/?amount=30",
+            {"amount": 50},
+            follow=True,
+            HTTP_X_CSRFTOKEN=csrf_client.cookies["csrftoken"].value,
+        )
+        self.assertEqual(
+            response.redirect_chain[0], ("/en/donate/events/fosdem/?amount=30", 308)
+        )
         self.assertEqual(Payment.objects.get().amount, 50)
+        self.assertEqual(Customer.objects.count(), 1)
+
+    def test_conference_donation_display_windows(self) -> None:
+        cases: tuple[tuple[datetime, dict[str, tuple[int, ...]]], ...] = (
+            (datetime(2026, 11, 30, 22, 59, tzinfo=UTC), {}),
+            (datetime(2026, 11, 30, 23, tzinfo=UTC), {"fost": (33,)}),
+            (datetime(2026, 12, 3, 22, 59, tzinfo=UTC), {"fost": (33,)}),
+            (datetime(2026, 12, 3, 23, tzinfo=UTC), {}),
+            (datetime(2027, 1, 27, 22, 59, tzinfo=UTC), {}),
+            (datetime(2027, 1, 27, 23, tzinfo=UTC), {"fosdem": (30, 50)}),
+            (datetime(2027, 2, 1, 22, 59, tzinfo=UTC), {"fosdem": (30, 50)}),
+            (datetime(2027, 2, 1, 23, tzinfo=UTC), {}),
+        )
+        for now, expected in cases:
+            with (
+                self.subTest(now=now),
+                patch("django.utils.timezone.now", return_value=now),
+            ):
+                response = self.client.get("/en/donate/")
+                for event in ("fost", "fosdem"):
+                    url = reverse(f"{event}-donate")
+                    offers = expected.get(event, ())
+                    self.assertContains(response, f'action="{url}"', count=len(offers))
+                    for amount in offers:
+                        self.assertContains(response, f'name="amount" value="{amount}"')
+                    if not offers:
+                        self.assertEqual(self.client.get(url).status_code, 200)
 
     def test_creation_inputs_and_ownership(self) -> None:
         subscription_url = "/en/subscription/new/"
-        fosdem_url = "/en/fosdem/donate/"
         package = Package.objects.create(name="backup", verbose="Backup", price=300)
 
         response = self.client.get(subscription_url, {"plan": package.name})
@@ -3639,16 +3709,16 @@ class PaymentTest(FakturaceTestCase):
             ).status_code,
             404,
         )
-        for amount in ("invalid", "4", "101"):
-            with self.subTest(amount=amount):
-                self.assertEqual(
-                    self.client.get(fosdem_url, {"amount": amount}).status_code,
-                    400,
-                )
-                self.assertEqual(
-                    self.client.post(fosdem_url, {"amount": amount}).status_code,
-                    400,
-                )
+        for event in ("fosdem", "fost"):
+            url = reverse(f"{event}-donate")
+            for amount in ("invalid", "4", "101"):
+                with self.subTest(event=event, amount=amount):
+                    self.assertEqual(
+                        self.client.get(url, {"amount": amount}).status_code, 400
+                    )
+                    self.assertEqual(
+                        self.client.post(url, {"amount": amount}).status_code, 400
+                    )
         self.assertFalse(Customer.objects.exists())
         self.assertFalse(Invoice.objects.exists())
         self.assertFalse(Payment.objects.exists())
@@ -4122,18 +4192,33 @@ class PaymentTest(FakturaceTestCase):
     @override_settings(**THEPAY2_MOCK_SETTINGS)
     @responses.activate
     def test_fosdem_donation(self) -> None:
-        thepay_mock_create_payment()
+        self.check_conference_donation("FOSDEM", "BE", 30, FOSDEM_ORIGIN, FOSDEM_ORIGIN)
 
-        response = self.client.post("/en/fosdem/donate/", {"amount": 30}, follow=True)
+    @override_settings(**THEPAY2_MOCK_SETTINGS)
+    @responses.activate
+    def test_fost_donation(self) -> None:
+        self.check_conference_donation("FOST", "FR", 33, FOST_ORIGIN, reverse("donate"))
+
+    def check_conference_donation(
+        self, event: str, country: str, amount: int, origin: str, return_url: str
+    ) -> None:
+        thepay_mock_create_payment()
+        message_url = return_url if event == "FOST" else "/en/about/"
+
+        response = self.client.post(
+            reverse(f"{event.lower()}-donate"), {"amount": amount}, follow=True
+        )
         self.assertContains(response, "Please provide your name")
         payment = Payment.objects.all().get()
-        self.assertEqual(payment.amount, 30)
+        self.assertEqual(payment.amount, amount)
+        self.assertEqual(payment.customer.origin, origin)
+        self.assertEqual(payment.customer.country_code, country)
         self.assertEqual(payment.state, Payment.NEW)
         customer_url = reverse("payment-customer", kwargs={"pk": payment.uuid})
         payment_url = reverse("payment", kwargs={"pk": payment.uuid})
         self.assertRedirects(response, customer_url)
         response = self.client.post(
-            customer_url, {"name": "FOSDEM Visitor", "country": "BE"}, follow=True
+            customer_url, {"name": f"{event} Visitor", "country": country}, follow=True
         )
         self.assertContains(response, "Please choose payment method")
         response = self.client.post(payment_url, {"method": "thepay2-card"})
@@ -4158,8 +4243,8 @@ class PaymentTest(FakturaceTestCase):
         self.assertEqual(payment.state, Payment.PENDING)
 
         response = self.client.get(payment.get_complete_url())
-        self.assertRedirects(response, FOSDEM_ORIGIN, fetch_redirect_response=False)
-        response = self.client.get("/en/about/")
+        self.assertRedirects(response, return_url, fetch_redirect_response=False)
+        response = self.client.get(message_url)
         self.assertContains(response, "The payment was rejected")
         self.assertNotContains(response, "Thank you for your donation")
         payment.refresh_from_db()
@@ -4168,33 +4253,27 @@ class PaymentTest(FakturaceTestCase):
 
         # The donor retries and the provider confirms payment.
         response = self.client.get(payment.get_complete_url())
-        # This redirects to an article we don't have in tests
-        self.assertRedirects(response, FOSDEM_ORIGIN, fetch_redirect_response=False)
+        self.assertRedirects(response, return_url, fetch_redirect_response=False)
 
-        # Fetch any page to verif that message is shown
-        response = self.client.get("/about/", follow=False)
-        self.assertRedirects(response, "/en/about/", fetch_redirect_response=False)
-        response = self.client.get("/en/about/")
-        self.assertContains(response, "Thank you for your donation and enjoy FOSDEM.")
+        response = self.client.get(message_url)
+        self.assertContains(response, f"Thank you for your donation and enjoy {event}.")
 
         # Verify payment info
         payment.refresh_from_db()
-        self.assertEqual(payment.paid_invoice.total_amount, 30)  # type: ignore[union-attr]
+        self.assertEqual(payment.paid_invoice.total_amount, amount)  # type: ignore[union-attr]
         self.assertEqual(payment.state, Payment.PROCESSED)
 
         paid_invoice_id = payment.paid_invoice_id
         response = self.client.get(payment.get_complete_url())
-        self.assertRedirects(response, FOSDEM_ORIGIN, fetch_redirect_response=False)
-        self.assertContains(
-            self.client.get("/en/about/"), "Thank you for your donation"
-        )
+        self.assertRedirects(response, return_url, fetch_redirect_response=False)
+        self.assertContains(self.client.get(message_url), "Thank you for your donation")
         payment.refresh_from_db()
         self.assertEqual(payment.paid_invoice_id, paid_invoice_id)
         self.assertEqual(payment.state, Payment.PROCESSED)
 
     @override_settings(PAYMENT_DEBUG=True)
     def test_fosdem_immediate_rejection(self) -> None:
-        self.client.post("/en/fosdem/donate/", {"amount": 30})
+        self.client.post("/en/donate/events/fosdem/", {"amount": 30})
         payment = Payment.objects.get()
         payment.customer.name = "FOSDEM Visitor"
         payment.customer.save(update_fields=["name"])
