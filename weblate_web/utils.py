@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 PAYMENTS_ORIGIN = "https://weblate.org/donate/process/"
 FOSDEM_ORIGIN = "https://weblate.org/fosdem/"
+FOST_ORIGIN = "https://weblate.org/donate/events/fost/"
 AUTO_ORIGIN = "https://weblate.org/auto"
 HOSTED_ORIGIN = "https://hosted.weblate.org/create/billing/"
 

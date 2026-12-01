@@ -45,12 +45,13 @@ from django.utils.translation import gettext, gettext_lazy, pgettext_lazy
 from django_countries.fields import CountryField
 from unidecode import unidecode
 
+from weblate_web.conference_donations import CONFERENCE_DONATIONS_BY_ORIGIN
 from weblate_web.const import (
     DEFAULT_UPCOMING_PAYMENT_NOTIFICATION_DAYS,
     MAX_UPCOMING_PAYMENT_NOTIFICATION_DAYS,
     SERVICE_RENEWAL_FOLLOW_UP_DAYS,
 )
-from weblate_web.utils import FOSDEM_ORIGIN, get_site_url
+from weblate_web.utils import get_site_url
 
 from .mailboxes import mailbox_address
 from .utils import send_notification, validate_email
@@ -493,8 +494,12 @@ class Customer(models.Model):
             )
 
     @property
+    def is_conference_guest(self) -> bool:
+        return self.origin in CONFERENCE_DONATIONS_BY_ORIGIN
+
+    @property
     def is_empty(self) -> bool:
-        if self.origin == FOSDEM_ORIGIN:
+        if self.is_conference_guest:
             return not self.name
         return (
             not self.name

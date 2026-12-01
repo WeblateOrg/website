@@ -23,7 +23,7 @@ import random
 import re
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
 
 import django.views.defaults
@@ -45,6 +45,7 @@ from django.http import (
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 from django.utils.decorators import method_decorator
 from django.utils.formats import date_format
 from django.utils.http import parse_http_date_safe
@@ -59,6 +60,11 @@ from django.views.generic.edit import FormView, UpdateView
 
 from weblate_web.activity import record_activity
 from weblate_web.categories import ServiceCategory
+from weblate_web.conference_donations import (
+    CONFERENCE_DONATIONS,
+    CONFERENCE_DONATIONS_BY_ORIGIN,
+    ConferenceDonation,
+)
 from weblate_web.crm.models import Interaction
 from weblate_web.forms import (
     AgreementForm,
@@ -133,13 +139,10 @@ from weblate_web.schema import get_blog_post_schema
 from weblate_web.templatetags.prices import price_format
 from weblate_web.utils import (
     AUTO_ORIGIN,
-    FOSDEM_ORIGIN,
     HOSTED_ORIGIN,
     PAYMENTS_ORIGIN,
     show_form_errors,
 )
-
-from .const import FOSDEM_DONATION_DESCRIPTION
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -431,7 +434,7 @@ def can_edit_payment_customer(payment: Payment, user: User | AnonymousUser) -> b
         return False
     if is_payment_customer_locked(payment):
         return False
-    if payment.customer.origin == FOSDEM_ORIGIN:
+    if payment.customer.is_conference_guest:
         return True
     if payment.customer.origin == HOSTED_ORIGIN:
         # Hosted creates the payment in the shared database and redirects here
@@ -477,14 +480,15 @@ class PaymentView(FormView, PaymentObjectMixin):
             return HttpResponseRedirect(
                 f"{reverse('donate-process')}?payment={self.object.pk}"
             )
-        if self.object.customer.origin == FOSDEM_ORIGIN:
+        conference = CONFERENCE_DONATIONS_BY_ORIGIN.get(self.object.customer.origin)
+        if conference is not None:
             if self.object.state == Payment.ACCEPTED:
                 self.object.state = Payment.PROCESSED
                 self.object.save(update_fields=["state"])
             if self.object.state == Payment.PROCESSED:
                 messages.info(
                     self.request,
-                    gettext("Thank you for your donation and enjoy FOSDEM."),
+                    gettext(conference.thank_you),
                 )
             elif self.object.state == Payment.REJECTED:
                 messages.error(
@@ -495,7 +499,11 @@ class PaymentView(FormView, PaymentObjectMixin):
                 )
             else:
                 return redirect(self.object.get_complete_url())
-            return HttpResponseRedirect(FOSDEM_ORIGIN)
+            return HttpResponseRedirect(
+                reverse(conference.return_view)
+                if conference.return_view
+                else conference.origin
+            )
         return HttpResponseRedirect(
             f"{self.object.customer.origin}?payment={self.object.pk}"
         )
@@ -532,7 +540,7 @@ class PaymentView(FormView, PaymentObjectMixin):
         if not self.check_customer:
             return None
         if customer.is_empty:
-            if self.object.customer.origin == FOSDEM_ORIGIN:
+            if customer.is_conference_guest:
                 messages.info(
                     self.request,
                     gettext(
@@ -1813,41 +1821,68 @@ class SupportView(TemplateView):
         return data
 
 
+class DonationLandingView(TemplateView):
+    template_name = "donate.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["conference_donations"] = [
+            conference for conference in CONFERENCE_DONATIONS if conference.is_active()
+        ]
+        return context
+
+
 @require_http_methods(["GET", "POST"])
-def fosdem_donation(request):
-    # Validate and parse the amount parameter
+def redirect_fosdem_donation(request: HttpRequest) -> HttpResponse:
+    target = reverse("fosdem-donate")
+    query = request.META.get("QUERY_STRING")
+    if query:
+        target = f"{target}?{query}"
+    response = redirect(target, permanent=True, preserve_request=True)
+    if not request.path_info.startswith(f"/{get_language()}/"):
+        patch_vary_headers(response, ("Accept-Language", "Cookie"))
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+def conference_donation(
+    request: HttpRequest, conference: ConferenceDonation
+) -> HttpResponse:
     amount_str = (
         request.POST.get("amount")
         if request.method == "POST"
-        else request.GET.get("amount", "30")
+        else request.GET.get("amount", str(conference.default_amount))
     )
 
     try:
-        amount = int(amount_str)
-    except (ValueError, TypeError) as error:
+        amount = int(amount_str or "")
+    except ValueError as error:
         raise BadRequest("Invalid amount parameter") from error
 
-    # Validate amount is within reasonable bounds
     if amount < 5 or amount > 100:
         raise BadRequest("Invalid amount parameter")
 
     if request.method == "GET":
-        return render(request, "donate/fosdem-confirm.html", {"amount": amount})
-
-    # Create customer (or use existing for authenticated users)
-    if request.user.is_authenticated:
-        customer = get_customer(request, origin=PAYMENTS_ORIGIN)
-    else:
-        customer = Customer.objects.create(
-            origin=FOSDEM_ORIGIN, user_id=-1, country="BE"
+        return render(
+            request,
+            "donate/conference-confirm.html",
+            {"amount": amount, "conference": conference},
         )
-    # Create payment
-    payment = Payment.objects.create(
-        customer=customer,
-        description=FOSDEM_DONATION_DESCRIPTION,
-        amount_fixed=True,
-        amount=amount,
-        extra={"category": "donate"},
-    )
-    # Redirect to payment
+
+    with transaction.atomic():
+        if request.user.is_authenticated:
+            customer = get_customer(
+                cast("AuthenticatedHttpRequest", request), origin=PAYMENTS_ORIGIN
+            )
+        else:
+            customer = Customer.objects.create(
+                origin=conference.origin, user_id=-1, country=conference.country
+            )
+        payment = Payment.objects.create(
+            customer=customer,
+            description=conference.description,
+            amount_fixed=True,
+            amount=amount,
+            extra={"category": "donate"},
+        )
     return redirect(payment.get_absolute_url())

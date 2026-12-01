@@ -52,7 +52,7 @@ from weblate_web.tests import (
     thepay_mock_create_payment,
     thepay_mock_payment,
 )
-from weblate_web.utils import FOSDEM_ORIGIN, PAYMENTS_ORIGIN
+from weblate_web.utils import FOSDEM_ORIGIN, FOST_ORIGIN, PAYMENTS_ORIGIN
 
 from .backends import FioBank, ThePay2Card
 from .models import Customer, Payment, ThePayNotification
@@ -632,7 +632,16 @@ class ThePayNotificationTest(TestCase):
 
     @responses.activate
     def test_fosdem_browser_return_after_worker(self) -> None:
-        self.payment.customer.origin = FOSDEM_ORIGIN
+        self.check_conference_browser_return(FOSDEM_ORIGIN, FOSDEM_ORIGIN, "FOSDEM")
+
+    @responses.activate
+    def test_fost_browser_return_after_worker(self) -> None:
+        self.check_conference_browser_return(FOST_ORIGIN, reverse("donate"), "FOST")
+
+    def check_conference_browser_return(
+        self, origin: str, return_url: str, event: str
+    ) -> None:
+        self.payment.customer.origin = origin
         self.payment.customer.save(update_fields=["origin"])
         thepay_mock_payment(self.payment.pk)
         self.assertEqual(self.client.get(self.url, self.query).status_code, 200)
@@ -642,10 +651,10 @@ class ThePayNotificationTest(TestCase):
         self.assertFalse(Subscription.objects.filter(payment=self.payment).exists())
 
         response = self.client.get(self.payment.get_complete_url())
-        self.assertRedirects(response, FOSDEM_ORIGIN, fetch_redirect_response=False)
+        self.assertRedirects(response, return_url, fetch_redirect_response=False)
         self.assertContains(
             self.client.get("/en/about/"),
-            "Thank you for your donation and enjoy FOSDEM.",
+            f"Thank you for your donation and enjoy {event}.",
         )
         responses.assert_call_count(self.detail_url, 1)
 

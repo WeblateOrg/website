@@ -84,6 +84,8 @@ SIGNED_PAYLOAD = "synthetic-signed-user-payload:1:synthetic-invalid-signature"
         ("/api/user/", 0.1),
         ("/en/donate/process/", 0.1),
         ("/en/fosdem/donate/", 0.1),
+        ("/en/donate/events/fosdem/", 0.1),
+        ("/fr/donate/events/fost/", 0.1),
         ("/js/vat/", 0.1),
         ("/oidc/complete/weblate/", 0.1),
         ("/en/subscription/new/", 0.1),

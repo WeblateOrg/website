@@ -8,26 +8,19 @@
   <section class="content">
     <div class="row">
       <div class="wrap">
-        {% if is_fosdem %}
-          <h1 class="section-title min-m">{% translate "FOSDEM donation" %}</h1>
+        {% for conference in conference_donations %}
+          <h1 class="section-title min-m">{{ conference.title }}</h1>
           <div class="page-desc">
-            <p>{% translate "Want to get a t-shirt or hoodie at our FOSDEM stand?" %}</p>
-            <form method="post" action="{% url 'fosdem-donate' %}" class="form-inline">
-              {% csrf_token %}
-              <input type="hidden" name="amount" value="30">
-              <input type="submit"
-                     class="button inline"
-                     value="{% translate "Donate to get a t-shirt" %}">
-            </form>
-            <form method="post" action="{% url 'fosdem-donate' %}" class="form-inline">
-              {% csrf_token %}
-              <input type="hidden" name="amount" value="50">
-              <input type="submit"
-                     class="button inline"
-                     value="{% translate "Donate to get a hoodie" %}">
-            </form>
+            <p>{{ conference.stand_prompt }}</p>
+            {% for amount, label in conference.offers %}
+              <form method="post" action="{% url conference.url_name %}" class="form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="amount" value="{{ amount }}">
+                <input type="submit" class="button inline" value="{{ label }}">
+              </form>
+            {% endfor %}
           </div>
-        {% endif %}
+        {% endfor %}
         <h1 class="section-title min-m">
           {% block title %}
             {% translate "Become a Weblate supporter" %}
