@@ -11,7 +11,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-11-25 00:48-0600\n"
+"POT-Creation-Date: 2026-12-02 00:02-0600\n"
 "PO-Revision-Date: 2026-07-07 05:03+0000\n"
 "Last-Translator: Automatic translation add-on <noreply-addon-"
 "autotranslate@weblate.org>\n"
@@ -62,6 +62,38 @@ msgctxt "Service category"
 msgid "Shared hosting"
 msgstr "Servicio hospite"
 
+msgid "Donate to get a t-shirt"
+msgstr ""
+
+msgid "FOSDEM donation"
+msgstr ""
+
+msgid "Confirm your FOSDEM donation"
+msgstr ""
+
+msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
+msgstr ""
+
+msgid "Thank you for your donation and enjoy FOSDEM."
+msgstr ""
+
+msgid "Donate to get a hoodie"
+msgstr ""
+
+#, fuzzy
+#| msgid "Localization"
+msgid "FOST donation"
+msgstr "Localisation"
+
+msgid "Confirm your FOST donation"
+msgstr ""
+
+msgid "Want to get a t-shirt at our FOST stand?"
+msgstr ""
+
+msgid "Thank you for your donation and enjoy FOST."
+msgstr ""
+
 msgid ""
 "The largest Weblate server worldwide is home to hundreds of libre and "
 "private projects. And Weblate itself! Love libre software? Your "
@@ -88,16 +120,22 @@ msgstr ""
 msgid "Invalid monthly activity data."
 msgstr ""
 
+msgid "Invalid public project data."
+msgstr ""
+
 msgid "Insufficient donation for selected reward!"
+msgstr ""
+
+msgid "Server URL"
+msgstr "URL del servitor"
+
+msgid "Server URL must use HTTPS."
 msgstr ""
 
 #, fuzzy
 #| msgid "Server URL"
 msgid "Invalid server URL."
 msgstr "URL del servitor"
-
-msgid "Server URL must use HTTPS."
-msgstr ""
 
 #, python-format
 msgid ""
@@ -334,9 +372,6 @@ msgstr ""
 msgid "Maintenance window"
 msgstr ""
 
-msgid "Server URL"
-msgstr "URL del servitor"
-
 msgid "Server description"
 msgstr "Description del servitor"
 
@@ -462,12 +497,6 @@ msgstr "Referentia"
 msgid "Payment card"
 msgstr "Carta de pagamento"
 
-msgid "Payment error"
-msgstr "Error de pagamento"
-
-msgid "Payment cancelled"
-msgstr "Pagamento cancellate"
-
 #, fuzzy
 #| msgctxt "Payment state"
 #| msgid "New payment"
@@ -483,6 +512,9 @@ msgstr ""
 msgid "E-mail"
 msgstr "E-mail"
 
+msgid "Enter an e-mail address supported for invitations."
+msgstr ""
+
 msgid "Select a country"
 msgstr ""
 
@@ -493,6 +525,31 @@ msgstr ""
 #| msgid "E-mail"
 msgid "E-mail address"
 msgstr "E-mail"
+
+#, fuzzy
+#| msgid "Payment was added."
+msgid "The payment expired."
+msgstr "Le pagamento era addite."
+
+#, fuzzy
+#| msgid "Payment cancelled"
+msgid "The payment preauthorization was cancelled."
+msgstr "Pagamento cancellate"
+
+msgid "The payment preauthorization expired."
+msgstr ""
+
+msgid "Payment error"
+msgstr "Error de pagamento"
+
+msgid "Payment cancelled"
+msgstr "Pagamento cancellate"
+
+msgid "Recurring payment is no longer available"
+msgstr ""
+
+msgid "Recurring payment failed"
+msgstr ""
 
 msgid "Unknown"
 msgstr ""
@@ -1201,18 +1258,6 @@ msgstr ""
 msgid "No servers matched your search."
 msgstr ""
 
-msgid "FOSDEM donation"
-msgstr ""
-
-msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
-msgstr ""
-
-msgid "Donate to get a t-shirt"
-msgstr ""
-
-msgid "Donate to get a hoodie"
-msgstr ""
-
 #, fuzzy
 #| msgid "Reliable support"
 msgid "Become a Weblate supporter"
@@ -1323,6 +1368,12 @@ msgstr ""
 msgid "Technologies"
 msgstr ""
 
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Continue to payment"
+msgstr "Nove pagamento"
+
 msgid "Donate to Weblate"
 msgstr ""
 
@@ -1404,15 +1455,6 @@ msgid ""
 "Your link may be refused, especially if containing too adult or illegal "
 "content. Please consult us in advance if unsure."
 msgstr ""
-
-msgid "Confirm your FOSDEM donation"
-msgstr ""
-
-#, fuzzy
-#| msgctxt "Payment state"
-#| msgid "New payment"
-msgid "Continue to payment"
-msgstr "Nove pagamento"
 
 msgid "Download Weblate"
 msgstr ""
@@ -2445,9 +2487,22 @@ msgstr ""
 msgid "Detailed failure reason:"
 msgstr ""
 
+#, python-format
+msgid "This was automatic renewal attempt %(attempt)s of %(limit)s."
+msgstr ""
+
+msgid "This was the last automatic renewal attempt."
+msgstr ""
+
+msgid "We will retry automatic renewal."
+msgstr ""
+
 msgid ""
-"If concerning a recurring payment, it is retried three times, and if still "
-"failing, cancelled."
+"Automatic renewal has stopped because the saved payment authorization is no "
+"longer available. Please make a new payment and authorize future renewals."
+msgstr ""
+
+msgid "Please make a new payment to renew."
 msgstr ""
 
 msgid "Your payment on weblate.org failed"
@@ -2641,6 +2696,20 @@ msgstr ""
 msgid "Your billing information"
 msgstr ""
 
+msgid "Need a proper invoice? Click here to fill in the billing details."
+msgstr ""
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Confirm invoice payment"
+msgstr "Nove pagamento"
+
+#, fuzzy, python-format
+#| msgid "Account number"
+msgid "Invoice %(number)s"
+msgstr "Numero de conto"
+
 msgid "Payment Summary"
 msgstr ""
 
@@ -2686,22 +2755,24 @@ msgid ""
 "subscription."
 msgstr ""
 
-msgid "Payment will be issued yearly till you cancel the subscription."
+msgid ""
+"With automatic renewal, payments are charged yearly until you cancel the "
+"subscription."
 msgstr ""
 
 msgid ""
-"Payment will be issued every six months till you cancel the subscription."
-msgstr ""
-
-msgid "Payment will be issued every quarter till you cancel the subscription."
-msgstr ""
-
-msgid "Payment will be issued monthly till you cancel the subscription."
+"With automatic renewal, payments are charged every six months until you "
+"cancel the subscription."
 msgstr ""
 
 msgid ""
-"Note: This is unavailable for some payment methods, you will have to "
-"manually complete the next payment in those cases."
+"With automatic renewal, payments are charged every quarter until you cancel "
+"the subscription."
+msgstr ""
+
+msgid ""
+"With automatic renewal, payments are charged monthly until you cancel the "
+"subscription."
 msgstr ""
 
 msgid "Personal data"
@@ -2718,6 +2789,15 @@ msgstr ""
 
 msgid "Please choose payment method"
 msgstr ""
+
+msgid "Automatic renewal"
+msgstr ""
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "One-time payment"
+msgstr "Nove pagamento"
 
 msgid "Make Payment"
 msgstr ""
@@ -2802,6 +2882,13 @@ msgid ""
 msgstr ""
 
 msgid "Owners"
+msgstr ""
+
+msgid "Manage billing access on Hosted Weblate."
+msgstr ""
+
+#, python-format
+msgid "Hosted billing #%(billing)s"
 msgstr ""
 
 msgid ""
@@ -3036,16 +3123,10 @@ msgstr ""
 msgid "Note"
 msgstr ""
 
-msgid "Change plan"
-msgstr ""
-
 msgid "Billing"
 msgstr "Facturation"
 
 msgid "Turn off renewal"
-msgstr ""
-
-msgid "Automatic renewal"
 msgstr ""
 
 msgid "No renewal"
@@ -3062,6 +3143,15 @@ msgid "and <strong>save 20%%</strong>."
 msgstr ""
 
 msgid "Payments"
+msgstr ""
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Manage Hosted payments"
+msgstr "Nove pagamento"
+
+msgid "Change plan"
 msgstr ""
 
 msgid "Get more Weblate"
@@ -3118,22 +3208,25 @@ msgstr ""
 msgid "Add Discover Weblate listing"
 msgstr "Assistentia basic"
 
-msgid "Weblate 4.5.2 or newer is needed to participate in Discover Weblate."
+msgid ""
+"Use the latest Weblate release and sign in to your instance as an "
+"administrator to enable discovery."
 msgstr ""
 
 #, python-format
-msgid ""
-"Let other users discover your Weblate. Read about how it works in the "
-"%(link_start)sdocumentation%(link_end)s."
+msgid "You will continue to %(destination)s."
 msgstr ""
 
-msgid "Next step"
-msgstr ""
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Continue to your Weblate"
+msgstr "Nove pagamento"
 
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown after saving."
-msgstr ""
+#, fuzzy
+#| msgid "Server URL"
+msgid "Check server URL"
+msgstr "URL del servitor"
 
 #, fuzzy
 #| msgid "Basic support"
@@ -3299,6 +3392,11 @@ msgid "See user profile"
 msgstr ""
 
 #, fuzzy
+#| msgid "Hosted service"
+msgid "Hosted invoices"
+msgstr "Servicio hospite"
+
+#, fuzzy
 #| msgid "Basic support"
 msgid "Add server to Discover Weblate"
 msgstr "Assistentia basic"
@@ -3432,7 +3530,7 @@ msgstr ""
 msgid "This payment has been cancelled."
 msgstr "Pagamento cancellate"
 
-msgid "Thank you for your donation and enjoy FOSDEM."
+msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr ""
 
 msgid "The payment was rejected: {}"
@@ -3455,12 +3553,37 @@ msgstr ""
 msgid "Please choose a payment method."
 msgstr ""
 
-#, python-format
-msgid "Could not perform payment: %s"
+msgid ""
+"This payment method is unavailable. Please choose another payment method."
+msgstr ""
+
+msgid ""
+"A payment may already have been started. Contact us before trying again."
+msgstr ""
+
+msgid "The payment service is busy. Please try again in a few minutes."
 msgstr ""
 
 #, python-format
-msgid "Could not complete payment: %s"
+msgid ""
+"The payment service is temporarily unavailable. Please try again after "
+"%(time)s UTC."
+msgstr ""
+
+#, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "The payment service is temporarily unavailable. Please try again later."
+msgstr ""
+"Servicio de validation ID VAT  indisponibile pro {}, retenta plus tarde."
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Could not start your payment."
+msgstr "Nove pagamento"
+
+msgid "Could not check your payment status."
 msgstr ""
 
 msgid ""
@@ -3484,11 +3607,6 @@ msgid ""
 msgstr ""
 
 msgid "Thank you for your subscription."
-msgstr ""
-
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown below."
 msgstr ""
 
 msgid "You can not remove yourself."
@@ -3727,20 +3845,9 @@ msgstr ""
 #~ msgstr "Obtener assistentia"
 
 #, fuzzy
-#~| msgctxt "Payment state"
-#~| msgid "New payment"
-#~ msgid "Related payments"
-#~ msgstr "Nove pagamento"
-
-#, fuzzy
 #~| msgid "Payment error"
 #~ msgid "Payment method"
 #~ msgstr "Error de pagamento"
-
-#, fuzzy
-#~| msgid "Payment was added."
-#~ msgid "No payments recorded."
-#~ msgstr "Le pagamento era addite."
 
 #, fuzzy
 #~| msgid "Localization"
@@ -3925,11 +4032,6 @@ msgstr ""
 #~| msgid "Get support"
 #~ msgid "Stale quote"
 #~ msgstr "Obtener assistentia"
-
-#, fuzzy, python-format
-#~| msgid "Account number"
-#~ msgid "Quote %(number)s"
-#~ msgstr "Numero de conto"
 
 #, fuzzy
 #~| msgid "Hosted service"
