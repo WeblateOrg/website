@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Weblate / Website\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-11-25 00:48-0600\n"
+"POT-Creation-Date: 2026-12-02 00:02-0600\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -14,7 +14,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
-"X-Generator: Weblate 2026.12.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
 #: weblate_web/categories.py:32
 msgctxt "Service category"
@@ -51,6 +51,46 @@ msgctxt "Service category"
 msgid "Shared hosting"
 msgstr ""
 
+#: weblate_web/conference_donations.py:72
+msgid "Donate to get a t-shirt"
+msgstr ""
+
+#: weblate_web/conference_donations.py:78
+msgid "FOSDEM donation"
+msgstr ""
+
+#: weblate_web/conference_donations.py:79
+msgid "Confirm your FOSDEM donation"
+msgstr ""
+
+#: weblate_web/conference_donations.py:81
+msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
+msgstr ""
+
+#: weblate_web/conference_donations.py:83
+msgid "Thank you for your donation and enjoy FOSDEM."
+msgstr ""
+
+#: weblate_web/conference_donations.py:87
+msgid "Donate to get a hoodie"
+msgstr ""
+
+#: weblate_web/conference_donations.py:93
+msgid "FOST donation"
+msgstr ""
+
+#: weblate_web/conference_donations.py:94
+msgid "Confirm your FOST donation"
+msgstr ""
+
+#: weblate_web/conference_donations.py:95
+msgid "Want to get a t-shirt at our FOST stand?"
+msgstr ""
+
+#: weblate_web/conference_donations.py:96
+msgid "Thank you for your donation and enjoy FOST."
+msgstr ""
+
 #: weblate_web/fake.py:25
 msgid ""
 "The largest Weblate server worldwide is home to hundreds of libre and "
@@ -58,40 +98,49 @@ msgid ""
 "possibilities of contributing are limitless here!"
 msgstr ""
 
-#: weblate_web/forms.py:47
+#: weblate_web/forms.py:51
 msgid "Quote"
 msgstr ""
 
-#: weblate_web/forms.py:48
+#: weblate_web/forms.py:52
 msgid "Invoice"
 msgstr ""
 
-#: weblate_web/forms.py:71
+#: weblate_web/forms.py:75
 msgid "Please confirm that you want to issue a final invoice."
 msgstr ""
 
-#: weblate_web/forms.py:80
+#: weblate_web/forms.py:84
 msgid "Customer reference"
 msgstr ""
 
-#: weblate_web/forms.py:81
+#: weblate_web/forms.py:85
 msgid "For example, a purchase order number."
 msgstr ""
 
-#: weblate_web/forms.py:145
+#: weblate_web/forms.py:151
 msgid "Invalid monthly activity data."
 msgstr ""
 
-#: weblate_web/forms.py:210
+#: weblate_web/forms.py:181
+msgid "Invalid public project data."
+msgstr ""
+
+#: weblate_web/forms.py:235
 msgid "Insufficient donation for selected reward!"
 msgstr ""
 
-#: weblate_web/forms.py:298 weblate_web/url_utils.py:32
-msgid "Invalid server URL."
+#: weblate_web/forms.py:267 weblate_web/models.py:837
+#: weblate_web/templates/snippets/service.html:86
+msgid "Server URL"
 msgstr ""
 
-#: weblate_web/forms.py:302
+#: weblate_web/forms.py:273 weblate_web/forms.py:327
 msgid "Server URL must use HTTPS."
+msgstr ""
+
+#: weblate_web/forms.py:323 weblate_web/url_utils.py:32
+msgid "Invalid server URL."
 msgstr ""
 
 #: weblate_web/invoices/admin.py:91
@@ -173,692 +222,714 @@ msgid ""
 "Update the customer data or try again later."
 msgstr ""
 
-#: weblate_web/invoices/models.py:217
+#: weblate_web/invoices/models.py:221
 msgid "IBAN"
 msgstr ""
 
-#: weblate_web/invoices/models.py:219 weblate_web/invoices/models.py:221
+#: weblate_web/invoices/models.py:223 weblate_web/invoices/models.py:225
 msgid "Account number"
 msgstr ""
 
-#: weblate_web/invoices/models.py:223
+#: weblate_web/invoices/models.py:227
 msgid "BIC/SWIFT"
 msgstr ""
 
-#: weblate_web/invoices/models.py:225
+#: weblate_web/invoices/models.py:229
 msgid "Issuing bank"
 msgstr ""
 
-#: weblate_web/invoices/models.py:227
+#: weblate_web/invoices/models.py:231
 msgid "Account holder"
-msgstr ""
-
-#: weblate_web/invoices/models.py:291
-msgctxt "Quote status"
-msgid "Open"
-msgstr ""
-
-#: weblate_web/invoices/models.py:292
-msgctxt "Quote status"
-msgid "Lost"
-msgstr ""
-
-#: weblate_web/invoices/models.py:293
-msgctxt "Quote status"
-msgid "Superseded"
-msgstr ""
-
-#: weblate_web/invoices/models.py:294
-msgctxt "Quote status"
-msgid "Accepted elsewhere"
 msgstr ""
 
 #: weblate_web/invoices/models.py:295
 msgctxt "Quote status"
+msgid "Open"
+msgstr ""
+
+#: weblate_web/invoices/models.py:296
+msgctxt "Quote status"
+msgid "Lost"
+msgstr ""
+
+#: weblate_web/invoices/models.py:297
+msgctxt "Quote status"
+msgid "Superseded"
+msgstr ""
+
+#: weblate_web/invoices/models.py:298
+msgctxt "Quote status"
+msgid "Accepted elsewhere"
+msgstr ""
+
+#: weblate_web/invoices/models.py:299
+msgctxt "Quote status"
 msgid "Archived"
 msgstr ""
 
-#: weblate_web/invoices/models.py:398
+#: weblate_web/invoices/models.py:402
 msgid "Quote status"
 msgstr ""
 
-#: weblate_web/invoices/models.py:399
+#: weblate_web/invoices/models.py:403
 msgid "CRM status for quote follow-up."
 msgstr ""
 
-#: weblate_web/invoices/models.py:403
+#: weblate_web/invoices/models.py:407
 msgid "Quote status note"
 msgstr ""
 
-#: weblate_web/invoices/models.py:404
+#: weblate_web/invoices/models.py:408
 msgid "Internal note explaining why the quote was closed."
 msgstr ""
 
-#: weblate_web/invoices/models.py:578 weblate_web/invoices/models.py:1104
+#: weblate_web/invoices/models.py:582 weblate_web/invoices/models.py:1108
 msgid "EU reverse-charge invoices require a valid buyer VAT ID."
 msgstr ""
 
-#: weblate_web/invoices/models.py:809
+#: weblate_web/invoices/models.py:813
 msgid "Converted"
 msgstr ""
 
-#: weblate_web/invoices/models.py:820
+#: weblate_web/invoices/models.py:824
 msgid "Credited"
 msgstr ""
 
-#: weblate_web/invoices/models.py:823
+#: weblate_web/invoices/models.py:827
 msgid "Refunded"
 msgstr ""
 
-#: weblate_web/invoices/models.py:823
+#: weblate_web/invoices/models.py:827
 msgid "Paid"
 msgstr ""
 
-#: weblate_web/invoices/models.py:826
+#: weblate_web/invoices/models.py:830
 msgid "Uncollectible"
 msgstr ""
 
-#: weblate_web/invoices/models.py:829
+#: weblate_web/invoices/models.py:833
 msgid "Applied to invoice"
 msgstr ""
 
-#: weblate_web/invoices/models.py:832
+#: weblate_web/invoices/models.py:836
 msgid "Awaiting refund"
 msgstr ""
 
-#: weblate_web/invoices/models.py:838
+#: weblate_web/invoices/models.py:842
 msgid "Unpaid"
 msgstr ""
 
-#: weblate_web/invoices/models.py:839
+#: weblate_web/invoices/models.py:843
 msgid "Overdue"
 msgstr ""
 
-#: weblate_web/invoices/models.py:1097
+#: weblate_web/invoices/models.py:1101
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr ""
 
-#: weblate_web/invoices/views.py:60 weblate_web/views.py:526
+#: weblate_web/invoices/views.py:100 weblate_web/views.py:519
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr ""
 
-#: weblate_web/models.py:113
+#: weblate_web/models.py:116
 msgid "Hosted identity"
 msgstr ""
 
-#: weblate_web/models.py:114
+#: weblate_web/models.py:117
 msgid "Hosted identities"
 msgstr ""
 
-#: weblate_web/models.py:144
+#: weblate_web/models.py:147
 msgid "No reward"
 msgstr ""
 
-#: weblate_web/models.py:145 weblate_web/templates/donate.html:57
+#: weblate_web/models.py:148 weblate_web/templates/donate.html:50
 msgid "Name in the list of supporters"
 msgstr ""
 
-#: weblate_web/models.py:146 weblate_web/templates/donate.html:66
+#: weblate_web/models.py:149 weblate_web/templates/donate.html:59
 #: weblate_web/templates/donate/form.html:92
 msgid "Link in the list of supporters"
 msgstr ""
 
-#: weblate_web/models.py:147 weblate_web/templates/donate.html:75
+#: weblate_web/models.py:150 weblate_web/templates/donate.html:68
 #: weblate_web/templates/donate/form.html:106
 msgid "Logo and link on the Weblate website"
 msgstr ""
 
-#: weblate_web/models.py:167
+#: weblate_web/models.py:170
 #: weblate_web/templates/weblate_web/post_detail.html:56
 msgid "Release"
 msgstr ""
 
-#: weblate_web/models.py:168 weblate_web/templates/snippets/main-menu.html:6
+#: weblate_web/models.py:171 weblate_web/templates/snippets/main-menu.html:6
 #: weblate_web/templates/weblate_web/post_detail.html:58
 msgid "Features"
 msgstr ""
 
-#: weblate_web/models.py:169
+#: weblate_web/models.py:172
 msgid "Announcement"
 msgstr ""
 
-#: weblate_web/models.py:170
+#: weblate_web/models.py:173
 msgid "Conferences"
 msgstr ""
 
-#: weblate_web/models.py:171 weblate_web/templates/hosting.html:41
+#: weblate_web/models.py:174 weblate_web/templates/hosting.html:41
 #: weblate_web/templates/hosting.html:112
 msgid "Hosted Weblate"
 msgstr ""
 
-#: weblate_web/models.py:172
+#: weblate_web/models.py:175
 #: weblate_web/templates/weblate_web/post_detail.html:60
 msgid "Development"
 msgstr ""
 
-#: weblate_web/models.py:173
+#: weblate_web/models.py:176
 #: weblate_web/templates/weblate_web/post_detail.html:62
 msgid "Localization"
 msgstr ""
 
-#: weblate_web/models.py:228 weblate_web/models.py:236
+#: weblate_web/models.py:231 weblate_web/models.py:239
 msgid "Invalid image!"
 msgstr ""
 
-#: weblate_web/models.py:250
+#: weblate_web/models.py:253
 #, python-format
 msgid "Unsupported image type: %s"
 msgstr ""
 
-#: weblate_web/models.py:256
+#: weblate_web/models.py:259
 msgid "Please upload an image with a resolution of 570 x 260 pixels."
 msgstr ""
 
-#: weblate_web/models.py:685
+#: weblate_web/models.py:705
 msgctxt "Service kind"
 msgid "Service"
 msgstr ""
 
-#: weblate_web/models.py:686
+#: weblate_web/models.py:706
 msgctxt "Service kind"
 msgid "Donation"
 msgstr ""
 
-#: weblate_web/models.py:781
+#: weblate_web/models.py:801
 msgid "Community supported"
 msgstr ""
 
-#: weblate_web/models.py:782
+#: weblate_web/models.py:802
 msgid "Dedicated hosted service"
 msgstr ""
 
-#: weblate_web/models.py:783
+#: weblate_web/models.py:803
 msgid "Hosted service"
 msgstr ""
 
-#: weblate_web/models.py:784 weblate_web/templates/support.html:77
+#: weblate_web/models.py:804 weblate_web/templates/support.html:77
 msgid "Basic self-hosted support"
 msgstr ""
 
-#: weblate_web/models.py:785 weblate_web/templates/support.html:96
+#: weblate_web/models.py:805 weblate_web/templates/support.html:96
 msgid "Extended self-hosted support"
 msgstr ""
 
-#: weblate_web/models.py:786 weblate_web/templates/support.html:120
+#: weblate_web/models.py:806 weblate_web/templates/support.html:120
 msgid "Premium self-hosted support"
 msgstr ""
 
-#: weblate_web/models.py:807
+#: weblate_web/models.py:827
 msgid "Maintenance window"
 msgstr ""
 
-#: weblate_web/models.py:812 weblate_web/templates/snippets/service.html:86
-msgid "Server URL"
-msgstr ""
-
-#: weblate_web/models.py:827
+#: weblate_web/models.py:852
 msgid "Server description"
 msgstr ""
 
-#: weblate_web/models.py:830
+#: weblate_web/models.py:855
 msgid "Server image"
 msgstr ""
 
-#: weblate_web/models.py:834
+#: weblate_web/models.py:859
 msgid "PNG or JPG image with a resolution of 570 x 260 pixels."
 msgstr ""
 
-#: weblate_web/models.py:842
+#: weblate_web/models.py:867
 msgid "Link text"
 msgstr ""
 
-#: weblate_web/models.py:845
+#: weblate_web/models.py:870
 msgid "Link URL"
 msgstr ""
 
-#: weblate_web/models.py:848
+#: weblate_web/models.py:873
 msgid "Link image"
 msgstr ""
 
-#: weblate_web/models.py:1137 weblate_web/templates/hosting.html:213
+#: weblate_web/models.py:1192 weblate_web/templates/hosting.html:213
 msgid "Basic support"
 msgstr ""
 
-#: weblate_web/models.py:1138
+#: weblate_web/models.py:1193
 msgid "Never get held back by a problem."
 msgstr ""
 
-#: weblate_web/models.py:1139
+#: weblate_web/models.py:1194
 msgid "Set priority for all your questions and reported bugs."
 msgstr ""
 
-#: weblate_web/models.py:1141 weblate_web/templates/user.html:30
+#: weblate_web/models.py:1196 weblate_web/templates/user.html:45
 msgid "Get support"
 msgstr ""
 
-#: weblate_web/models.py:1153 weblate_web/models.py:1170
-#: weblate_web/models.py:1201 weblate_web/models.py:2001
+#: weblate_web/models.py:1208 weblate_web/models.py:1225
+#: weblate_web/models.py:1256 weblate_web/models.py:2077
 #, python-format
 msgid "Upgrade to %s"
 msgstr ""
 
-#: weblate_web/models.py:1155
+#: weblate_web/models.py:1210
 msgid "Premium support"
 msgstr ""
 
-#: weblate_web/models.py:1156
+#: weblate_web/models.py:1211
 msgid "Don’t wait with your work on hold."
 msgstr ""
 
-#: weblate_web/models.py:1157
+#: weblate_web/models.py:1212
 msgid "This guarantees you answers the NBD at the latest."
 msgstr ""
 
-#: weblate_web/models.py:1159
+#: weblate_web/models.py:1214
 msgid "Be premium"
 msgstr ""
 
-#: weblate_web/models.py:1172 weblate_web/templates/hosting.html:179
+#: weblate_web/models.py:1227 weblate_web/templates/hosting.html:179
 msgid "Extended support"
 msgstr ""
 
-#: weblate_web/models.py:1173
+#: weblate_web/models.py:1228
 msgid "Don’t settle with Basic, get a worry-free package."
 msgstr ""
 
-#: weblate_web/models.py:1174
+#: weblate_web/models.py:1229
 msgid "We will manage upgrades for you."
 msgstr ""
 
-#: weblate_web/models.py:1176
+#: weblate_web/models.py:1231
 msgid "Stay updated"
 msgstr ""
 
-#: weblate_web/models.py:1185
+#: weblate_web/models.py:1240
 msgid "Backup service"
 msgstr ""
 
-#: weblate_web/models.py:1186
+#: weblate_web/models.py:1241
 msgid "Cloud backups for self-hosted Weblate."
 msgstr ""
 
-#: weblate_web/models.py:1187
+#: weblate_web/models.py:1242
 msgid "No other subscription required."
 msgstr ""
 
-#: weblate_web/models.py:1189
+#: weblate_web/models.py:1244
 msgid "Back up daily"
 msgstr ""
 
-#: weblate_web/models.py:1202
+#: weblate_web/models.py:1257
 msgid "Increase service limits to translate more content."
 msgstr ""
 
-#: weblate_web/models.py:1205
+#: weblate_web/models.py:1260
 msgid "Upgrade"
 msgstr ""
 
-#: weblate_web/models.py:1325
+#: weblate_web/models.py:1380
 msgid "Hosted words"
 msgstr ""
 
-#: weblate_web/models.py:1326 weblate_web/templates/hosting.html:409
+#: weblate_web/models.py:1381 weblate_web/templates/hosting.html:409
 #: weblate_web/templates/hosting.html:412
 #: weblate_web/templates/hosting.html:451
 #: weblate_web/templates/hosting.html:628
 msgid "Hosted strings"
 msgstr ""
 
-#: weblate_web/models.py:1327 weblate_web/templates/hosting.html:375
+#: weblate_web/models.py:1382 weblate_web/templates/hosting.html:375
 msgid "Source strings"
 msgstr ""
 
-#: weblate_web/models.py:1328
+#: weblate_web/models.py:1383
 msgid "Projects"
 msgstr ""
 
-#: weblate_web/models.py:1329
+#: weblate_web/models.py:1384
 msgid "Languages"
 msgstr ""
 
-#: weblate_web/models.py:1396
+#: weblate_web/models.py:1442
 msgid "Activation code has already been used."
 msgstr ""
 
-#: weblate_web/models.py:1398
+#: weblate_web/models.py:1444
 msgid "Activation code has expired."
 msgstr ""
 
-#: weblate_web/models.py:2148
+#: weblate_web/models.py:2250
 #, python-format
 msgid "Locked URL mismatch: %(url)s"
 msgstr ""
 
-#: weblate_web/payments/backends.py:576
+#: weblate_web/payments/backends.py:611
 msgid "Invoice already paid"
 msgstr ""
 
-#: weblate_web/payments/backends.py:716
+#: weblate_web/payments/backends.py:751
 msgid "Manual payment"
 msgstr ""
 
-#: weblate_web/payments/backends.py:733
+#: weblate_web/payments/backends.py:768
 msgid "IBAN bank transfer"
 msgstr ""
 
-#: weblate_web/payments/backends.py:753
+#: weblate_web/payments/backends.py:788
 msgid "Reference"
 msgstr ""
 
-#: weblate_web/payments/backends.py:1015
+#: weblate_web/payments/backends.py:1081
 msgid "Payment card"
 msgstr ""
 
-#: weblate_web/payments/backends.py:1198
-msgid "Payment error"
-msgstr ""
-
-#: weblate_web/payments/backends.py:1200
-msgid "Payment cancelled"
-msgstr ""
-
-#: weblate_web/payments/backends.py:1318
+#: weblate_web/payments/backends.py:1644
 msgid "Crypto payment"
 msgstr ""
 
-#: weblate_web/payments/backends.py:1328
+#: weblate_web/payments/backends.py:1654
 msgid "Google Pay"
 msgstr ""
 
-#: weblate_web/payments/backends.py:1336
+#: weblate_web/payments/backends.py:1663
 msgid "Apple Pay"
 msgstr ""
 
 #: weblate_web/payments/forms.py:35 weblate_web/templates/about.html:182
-#: weblate_web/templates/snippets/customer-owners.html:57
-#: weblate_web/templates/snippets/customer-owners.html:59
+#: weblate_web/templates/snippets/customer-owners.html:71
+#: weblate_web/templates/snippets/customer-owners.html:73
 msgid "E-mail"
 msgstr ""
 
-#: weblate_web/payments/forms.py:64
+#: weblate_web/payments/forms.py:42
+msgid "Enter an e-mail address supported for invitations."
+msgstr ""
+
+#: weblate_web/payments/forms.py:74
 msgid "Select a country"
 msgstr ""
 
-#: weblate_web/payments/forms.py:79
+#: weblate_web/payments/forms.py:89
 msgid "You will receive a receipt here."
 msgstr ""
 
-#: weblate_web/payments/forms.py:80
+#: weblate_web/payments/forms.py:90
 msgid "E-mail address"
 msgstr ""
 
-#: weblate_web/payments/models.py:184
+#: weblate_web/payments/models.py:77
+msgid "The payment expired."
+msgstr ""
+
+#: weblate_web/payments/models.py:78
+msgid "The payment preauthorization was cancelled."
+msgstr ""
+
+#: weblate_web/payments/models.py:79
+msgid "The payment preauthorization expired."
+msgstr ""
+
+#: weblate_web/payments/models.py:80
+msgid "Payment error"
+msgstr ""
+
+#: weblate_web/payments/models.py:81
+msgid "Payment cancelled"
+msgstr ""
+
+#: weblate_web/payments/models.py:83
+msgid "Recurring payment is no longer available"
+msgstr ""
+
+#: weblate_web/payments/models.py:85
+msgid "Recurring payment failed"
+msgstr ""
+
+#: weblate_web/payments/models.py:197
 msgid "Unknown"
 msgstr ""
 
-#: weblate_web/payments/models.py:185
+#: weblate_web/payments/models.py:198
 msgid "Valid"
 msgstr ""
 
-#: weblate_web/payments/models.py:186
+#: weblate_web/payments/models.py:199
 msgid "Invalid"
 msgstr ""
 
-#: weblate_web/payments/models.py:193 weblate_web/templates/about.html:205
+#: weblate_web/payments/models.py:206 weblate_web/templates/about.html:205
 msgid "VAT ID"
 msgstr ""
 
-#: weblate_web/payments/models.py:195
+#: weblate_web/payments/models.py:208
 msgid ""
 "Include the country prefix for European Union VAT IDs. Leave blank if not "
 "applicable."
 msgstr ""
 
-#: weblate_web/payments/models.py:211
+#: weblate_web/payments/models.py:224
 msgid "Company identification number"
 msgstr ""
 
-#: weblate_web/payments/models.py:213
+#: weblate_web/payments/models.py:226
 msgid ""
 "Please fill in your company registration number if it should appear on the "
 "invoice."
 msgstr ""
 
-#: weblate_web/payments/models.py:220
+#: weblate_web/payments/models.py:233
 msgid "Name"
 msgstr ""
 
-#: weblate_web/payments/models.py:222
+#: weblate_web/payments/models.py:235
 msgid "Company or individual name as it should appear on the invoice."
 msgstr ""
 
-#: weblate_web/payments/models.py:229
+#: weblate_web/payments/models.py:242
 msgid "Address"
 msgstr ""
 
-#: weblate_web/payments/models.py:234
+#: weblate_web/payments/models.py:247
 msgid "Additional address information"
 msgstr ""
 
-#: weblate_web/payments/models.py:240
+#: weblate_web/payments/models.py:253
 msgid "City"
 msgstr ""
 
-#: weblate_web/payments/models.py:245
+#: weblate_web/payments/models.py:258
 msgid "Postcode"
 msgstr ""
 
-#: weblate_web/payments/models.py:249
+#: weblate_web/payments/models.py:262
 msgid "Country"
 msgstr ""
 
-#: weblate_web/payments/models.py:255
+#: weblate_web/payments/models.py:268
 msgid "Billing e-mail"
 msgstr ""
 
-#: weblate_web/payments/models.py:256
+#: weblate_web/payments/models.py:269
 msgid "Additional e-mail to receive billing notifications"
 msgstr ""
 
-#: weblate_web/payments/models.py:261
+#: weblate_web/payments/models.py:274
 msgid "Contact point"
 msgstr ""
 
-#: weblate_web/payments/models.py:263
+#: weblate_web/payments/models.py:276
 msgid "Person, team, or department to show as the invoice contact."
 msgstr ""
 
-#: weblate_web/payments/models.py:269
+#: weblate_web/payments/models.py:282
 msgid "Accounting reference"
 msgstr ""
 
-#: weblate_web/payments/models.py:271
+#: weblate_web/payments/models.py:284
 msgid ""
 "Line-level accounting code for the customer's internal invoice processing, "
 "such as a cost center, project, internal order, or GL account. Separate from "
 "the customer reference or purchase order number."
 msgstr ""
 
-#: weblate_web/payments/models.py:279
+#: weblate_web/payments/models.py:292
 msgid "Additional upcoming payment notification"
 msgstr ""
 
-#: weblate_web/payments/models.py:282
+#: weblate_web/payments/models.py:295
 msgid ""
 "Number of days before the payment due date to send one extra upcoming "
 "payment notification, from 0 to {}. Set to 0 to use only default "
 "notifications."
 msgstr ""
 
-#: weblate_web/payments/models.py:308
+#: weblate_web/payments/models.py:321
 msgid ""
 "Owners have full control over the customer account, including billing, "
 "services, and other owners."
 msgstr ""
 
-#: weblate_web/payments/models.py:446
+#: weblate_web/payments/models.py:459
 msgid "The country has to match your VAT code"
 msgstr ""
 
-#: weblate_web/payments/models.py:454
+#: weblate_web/payments/models.py:467
 msgid "Choose a day different from the default payment notifications: 2 and 7."
 msgstr ""
 
-#: weblate_web/payments/models.py:477
+#: weblate_web/payments/models.py:490
 msgid ""
 "Choose a day different from the default yearly payment notification: 31."
 msgstr ""
 
-#: weblate_web/payments/models.py:862
+#: weblate_web/payments/models.py:890
 msgid "Manual"
 msgstr ""
 
-#: weblate_web/payments/models.py:863
+#: weblate_web/payments/models.py:891
 msgid "Duplicate payment"
 msgstr ""
 
-#: weblate_web/payments/models.py:864
+#: weblate_web/payments/models.py:892
 msgid "Locked site URL"
 msgstr ""
 
-#: weblate_web/payments/models.py:865
+#: weblate_web/payments/models.py:893
 msgid "Service over limits"
 msgstr ""
 
-#: weblate_web/payments/models.py:866
+#: weblate_web/payments/models.py:894
 msgid "Expired dedicated service"
 msgstr ""
 
-#: weblate_web/payments/models.py:867
+#: weblate_web/payments/models.py:895
 msgid "Activity drop"
 msgstr ""
 
-#: weblate_web/payments/models.py:868
+#: weblate_web/payments/models.py:896
 msgid "Service renewal"
 msgstr ""
 
-#: weblate_web/payments/models.py:889
+#: weblate_web/payments/models.py:917
 msgid "Follow-up date"
 msgstr ""
 
-#: weblate_web/payments/models.py:890
+#: weblate_web/payments/models.py:918
 msgid "Date and time when this customer needs attention."
 msgstr ""
 
-#: weblate_web/payments/models.py:895
+#: weblate_web/payments/models.py:923
 msgid "Follow-up note"
 msgstr ""
 
-#: weblate_web/payments/models.py:896
+#: weblate_web/payments/models.py:924
 msgid "Short description of the next action."
 msgstr ""
 
-#: weblate_web/payments/models.py:902
+#: weblate_web/payments/models.py:930
 msgid "Follow-up type"
 msgstr ""
 
-#: weblate_web/payments/models.py:951
+#: weblate_web/payments/models.py:979
 msgid "Contact the customer to understand the activity decrease."
 msgstr ""
 
-#: weblate_web/payments/models.py:953
+#: weblate_web/payments/models.py:981
 msgid "Review usage and upgrade the dedicated instance."
 msgstr ""
 
-#: weblate_web/payments/models.py:956
+#: weblate_web/payments/models.py:984
 msgid ""
 "Stop the dedicated instance because its support contract expired over two "
 "months ago."
 msgstr ""
 
-#: weblate_web/payments/models.py:965
+#: weblate_web/payments/models.py:993
 #, python-format
 msgid ""
 "Contact the customer about renewing %(package)s for %(service)s before it "
 "expires on %(date)s."
 msgstr ""
 
-#: weblate_web/payments/models.py:980 weblate_web/views.py:1375
+#: weblate_web/payments/models.py:1008 weblate_web/views.py:1465
 msgid "Annual"
 msgstr ""
 
-#: weblate_web/payments/models.py:981
+#: weblate_web/payments/models.py:1009
 msgid "Biannual"
 msgstr ""
 
-#: weblate_web/payments/models.py:982 weblate_web/templates/donate/form.html:57
+#: weblate_web/payments/models.py:1010
+#: weblate_web/templates/donate/form.html:57
 msgid "Quarterly"
 msgstr ""
 
-#: weblate_web/payments/models.py:983 weblate_web/templates/donate/form.html:50
+#: weblate_web/payments/models.py:1011
+#: weblate_web/templates/donate/form.html:50
 #: weblate_web/templates/hosting.html:414
 #: weblate_web/templates/hosting.html:520
 #: weblate_web/templates/hosting.html:538
-#: weblate_web/templates/snippets/pricing.html:42 weblate_web/views.py:1373
+#: weblate_web/templates/snippets/pricing.html:42 weblate_web/views.py:1463
 msgid "Monthly"
 msgstr ""
 
-#: weblate_web/payments/models.py:984
+#: weblate_web/payments/models.py:1012
 msgid "One-time"
 msgstr ""
 
-#: weblate_web/payments/models.py:995
+#: weblate_web/payments/models.py:1023
 msgid "Pending"
 msgstr ""
 
-#: weblate_web/payments/models.py:996
+#: weblate_web/payments/models.py:1024
 msgid "Accepted"
 msgstr ""
 
-#: weblate_web/payments/models.py:997
+#: weblate_web/payments/models.py:1025
 msgid "Revoked"
 msgstr ""
 
-#: weblate_web/payments/models.py:998
+#: weblate_web/payments/models.py:1026
 msgid "Delivery failed"
 msgstr ""
 
-#: weblate_web/payments/models.py:999
+#: weblate_web/payments/models.py:1027
 msgid "Fulfilled by staff"
 msgstr ""
 
-#: weblate_web/payments/models.py:1071
+#: weblate_web/payments/models.py:1102
 msgctxt "Payment state"
 msgid "New payment"
 msgstr ""
 
-#: weblate_web/payments/models.py:1072
+#: weblate_web/payments/models.py:1103
 msgctxt "Payment state"
 msgid "Awaiting payment"
 msgstr ""
 
-#: weblate_web/payments/models.py:1073
+#: weblate_web/payments/models.py:1104
 msgctxt "Payment state"
 msgid "Payment rejected"
 msgstr ""
 
-#: weblate_web/payments/models.py:1074
+#: weblate_web/payments/models.py:1105
 msgctxt "Payment state"
 msgid "Payment accepted"
 msgstr ""
 
-#: weblate_web/payments/models.py:1075
+#: weblate_web/payments/models.py:1106
 msgctxt "Payment state"
 msgid "Payment processed"
 msgstr ""
 
-#: weblate_web/payments/models.py:1076
+#: weblate_web/payments/models.py:1107
 msgctxt "Payment state"
 msgid "Cancelled"
 msgstr ""
 
-#: weblate_web/payments/models.py:1169
+#: weblate_web/payments/models.py:1200
 msgid ""
 "The VAT ID could not be validated, so the recurring payment was not "
 "attempted. Validation service response: {}"
 msgstr ""
 
-#: weblate_web/payments/models.py:1173
+#: weblate_web/payments/models.py:1204
 msgid ""
 "The VAT ID could not be validated, so the recurring payment was not "
 "attempted."
@@ -1377,7 +1448,7 @@ msgid "Please open the donation page for options on how to donate."
 msgstr ""
 
 #: weblate_web/templates/contribute.html:124
-#: weblate_web/templates/user.html:154
+#: weblate_web/templates/user.html:169
 msgid "Donate now"
 msgstr ""
 
@@ -1426,7 +1497,6 @@ msgstr ""
 #: weblate_web/templates/snippets/service.html:104
 #: weblate_web/templates/snippets/users.html:19
 #: weblate_web/templates/subscription/discovery-add.html:6
-#: weblate_web/templates/subscription/discovery-add.html:16
 #: weblate_web/templates/subscription/discovery-register.html:16
 #: weblate_web/templates/subscription/discovery.html:6
 msgid "Discover Weblate"
@@ -1467,61 +1537,45 @@ msgid_plural "%(count)s translators"
 msgstr[0] ""
 msgstr[1] ""
 
-#: weblate_web/templates/discover.html:91
+#: weblate_web/templates/discover.html:94
 #, python-format
 msgid "…and %(count)s more"
 msgid_plural "…and %(count)s more"
 msgstr[0] ""
 msgstr[1] ""
 
-#: weblate_web/templates/discover.html:96
+#: weblate_web/templates/discover.html:99
 #: weblate_web/templates/snippets/service.html:109
 msgid "Customize listing"
 msgstr ""
 
-#: weblate_web/templates/discover.html:104
+#: weblate_web/templates/discover.html:107
 msgid "No servers matched your search."
 msgstr ""
 
-#: weblate_web/templates/donate.html:12
-msgid "FOSDEM donation"
-msgstr ""
-
-#: weblate_web/templates/donate.html:14
-msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
-msgstr ""
-
-#: weblate_web/templates/donate.html:20
-msgid "Donate to get a t-shirt"
-msgstr ""
-
-#: weblate_web/templates/donate.html:27
-msgid "Donate to get a hoodie"
-msgstr ""
-
-#: weblate_web/templates/donate.html:33
+#: weblate_web/templates/donate.html:26
 msgid "Become a Weblate supporter"
 msgstr ""
 
-#: weblate_web/templates/donate.html:40
+#: weblate_web/templates/donate.html:33
 msgid ""
 "Weblate does not require payment, and welcomes donations. There are many "
 "ways to contribute. Discuss it with your associates."
 msgstr ""
 
-#: weblate_web/templates/donate.html:44 weblate_web/templates/donate.html:97
+#: weblate_web/templates/donate.html:37 weblate_web/templates/donate.html:90
 msgid "Purchase premium cloud"
 msgstr ""
 
-#: weblate_web/templates/donate.html:45
+#: weblate_web/templates/donate.html:38
 msgid "Manage your donations"
 msgstr ""
 
-#: weblate_web/templates/donate.html:48
+#: weblate_web/templates/donate.html:41
 msgid "Recurring support and rewards"
 msgstr ""
 
-#: weblate_web/templates/donate.html:51
+#: weblate_web/templates/donate.html:44
 msgid ""
 "Recurring donations facilitate sustainable Weblate development, and even the "
 "smallest amount is put to good use. Repeated appreciation helps in keeping "
@@ -1529,106 +1583,106 @@ msgid ""
 "hosting Weblate yourself without a support contract."
 msgstr ""
 
-#: weblate_web/templates/donate.html:53
+#: weblate_web/templates/donate.html:46
 msgid "Choose your reward"
 msgstr ""
 
-#: weblate_web/templates/donate.html:60 weblate_web/templates/donate.html:69
-#: weblate_web/templates/donate.html:78 weblate_web/templates/support.html:86
+#: weblate_web/templates/donate.html:53 weblate_web/templates/donate.html:62
+#: weblate_web/templates/donate.html:71 weblate_web/templates/support.html:86
 #: weblate_web/templates/support.html:108
 #: weblate_web/templates/support.html:131
 #: weblate_web/templates/support.html:178
 msgid "annually"
 msgstr ""
 
-#: weblate_web/templates/donate.html:62 weblate_web/templates/donate.html:71
-#: weblate_web/templates/donate.html:80 weblate_web/templates/donate.html:110
-#: weblate_web/templates/donate.html:269
+#: weblate_web/templates/donate.html:55 weblate_web/templates/donate.html:64
+#: weblate_web/templates/donate.html:73 weblate_web/templates/donate.html:103
+#: weblate_web/templates/donate.html:262
 #: weblate_web/templates/snippets/box-donate.html:10
 #: weblate_web/templates/snippets/main-menu.html:19
 msgid "Donate"
 msgstr ""
 
-#: weblate_web/templates/donate.html:93
+#: weblate_web/templates/donate.html:86
 msgid "Weblate heroism"
 msgstr ""
 
-#: weblate_web/templates/donate.html:95
+#: weblate_web/templates/donate.html:88
 msgid ""
 "Commercial services like hosting or support for self-hosted installations "
 "help fund Weblate development."
 msgstr ""
 
-#: weblate_web/templates/donate.html:98
+#: weblate_web/templates/donate.html:91
 msgid "Get help from Weblate"
 msgstr ""
 
-#: weblate_web/templates/donate.html:106
+#: weblate_web/templates/donate.html:99
 msgid "Single appreciative donation"
 msgstr ""
 
-#: weblate_web/templates/donate.html:108
+#: weblate_web/templates/donate.html:101
 msgid ""
 "One-time donations are a great way to bring attention to a single issue "
 "before or after it is fixed."
 msgstr ""
 
-#: weblate_web/templates/donate.html:119
+#: weblate_web/templates/donate.html:112
 msgid "Weblate swag"
 msgstr ""
 
-#: weblate_web/templates/donate.html:120
+#: weblate_web/templates/donate.html:113
 msgid ""
 "Buying branded clothing and merch is a great way to support Weblate and show "
 "your pride!"
 msgstr ""
 
-#: weblate_web/templates/donate.html:121
+#: weblate_web/templates/donate.html:114
 msgid "Shop from Europe"
 msgstr ""
 
-#: weblate_web/templates/donate.html:123
+#: weblate_web/templates/donate.html:116
 msgid "Shop from America and Australia"
 msgstr ""
 
-#: weblate_web/templates/donate.html:130
+#: weblate_web/templates/donate.html:123
 msgid "Your favorite donation platforms"
 msgstr ""
 
-#: weblate_web/templates/donate.html:132
+#: weblate_web/templates/donate.html:125
 msgid ""
 "Join Weblate fans on platforms you trust. We look forward to seeing you "
 "there."
 msgstr ""
 
-#: weblate_web/templates/donate.html:137
+#: weblate_web/templates/donate.html:130
 msgid "GitHub Sponsors"
 msgstr ""
 
-#: weblate_web/templates/donate.html:152
+#: weblate_web/templates/donate.html:145
 msgid "Cryptocurrency donations"
 msgstr ""
 
-#: weblate_web/templates/donate.html:155
+#: weblate_web/templates/donate.html:148
 #, python-format
 msgid ""
 "Thanks to <a href=\"%(url)s\">Trezor</a>, donations are happily accepted in "
 "several cryptocurrencies using the addresses below."
 msgstr ""
 
-#: weblate_web/templates/donate.html:161
+#: weblate_web/templates/donate.html:154
 msgid "Currency"
 msgstr ""
 
-#: weblate_web/templates/donate.html:162
+#: weblate_web/templates/donate.html:155
 msgid "Donation address"
 msgstr ""
 
-#: weblate_web/templates/donate.html:208
+#: weblate_web/templates/donate.html:201
 msgid "Weblate is thankful for your help"
 msgstr ""
 
-#: weblate_web/templates/donate.html:211
+#: weblate_web/templates/donate.html:204
 #, python-format
 msgid ""
 "A proud showcase of our supporters, some of which offered technological "
@@ -1636,12 +1690,18 @@ msgid ""
 "If you have an idea, please <a href=\"%(contact)s\">let us know</a>."
 msgstr ""
 
-#: weblate_web/templates/donate.html:215
+#: weblate_web/templates/donate.html:208
 msgid "Supporters"
 msgstr ""
 
-#: weblate_web/templates/donate.html:235
+#: weblate_web/templates/donate.html:228
 msgid "Technologies"
+msgstr ""
+
+#: weblate_web/templates/donate/conference-confirm.html:21
+#: weblate_web/templates/payment/invoice-confirm.html:28
+#: weblate_web/templates/subscription/confirm.html:22
+msgid "Continue to payment"
 msgstr ""
 
 #: weblate_web/templates/donate/edit.html:6
@@ -1654,7 +1714,6 @@ msgstr ""
 
 #: weblate_web/templates/donate/edit.html:30
 #: weblate_web/templates/payment/customer.html:43
-#: weblate_web/templates/subscription/discovery-add.html:47
 #: weblate_web/templates/subscription/discovery.html:30
 msgid "Save"
 msgstr ""
@@ -1758,16 +1817,6 @@ msgstr ""
 msgid ""
 "Your link may be refused, especially if containing too adult or illegal "
 "content. Please consult us in advance if unsure."
-msgstr ""
-
-#: weblate_web/templates/donate/fosdem-confirm.html:6
-#: weblate_web/templates/donate/fosdem-confirm.html:13
-msgid "Confirm your FOSDEM donation"
-msgstr ""
-
-#: weblate_web/templates/donate/fosdem-confirm.html:21
-#: weblate_web/templates/subscription/confirm.html:22
-msgid "Continue to payment"
 msgstr ""
 
 #: weblate_web/templates/download.html:13
@@ -2910,7 +2959,7 @@ msgstr ""
 
 #: weblate_web/templates/invoice-request.html:6
 #: weblate_web/templates/invoice-request.html:13
-#: weblate_web/templates/snippets/service.html:194
+#: weblate_web/templates/snippets/service.html:190
 msgid "Request invoice"
 msgstr ""
 
@@ -2961,8 +3010,8 @@ msgstr ""
 #: weblate_web/templates/mail/base.html:248
 #: weblate_web/templates/mail/payment_completed.html:17
 #: weblate_web/templates/mail/payment_expired.html:23
-#: weblate_web/templates/mail/payment_failed.html:20
-#: weblate_web/templates/mail/payment_failed.html:22
+#: weblate_web/templates/mail/payment_failed.html:35
+#: weblate_web/templates/mail/payment_failed.html:37
 #: weblate_web/templates/mail/payment_missing.html:41
 #: weblate_web/templates/mail/payment_upcoming.html:57
 msgid "Manage your payments"
@@ -3027,7 +3076,7 @@ msgstr ""
 #. Translators: This is shown after a successful donation. You can use
 #. a culturally natural, poetic compliment instead of translating this
 #. literally; keep it short and use original or public-domain wording.
-#: weblate_web/templates/mail/payment_completed.html:9 weblate_web/views.py:884
+#: weblate_web/templates/mail/payment_completed.html:9 weblate_web/views.py:987
 msgid "You are the heart of Weblate. Thank you for your donation."
 msgstr ""
 
@@ -3067,10 +3116,27 @@ msgstr ""
 msgid "Detailed failure reason:"
 msgstr ""
 
-#: weblate_web/templates/mail/payment_failed.html:17
+#: weblate_web/templates/mail/payment_failed.html:18
+#, python-format
+msgid "This was automatic renewal attempt %(attempt)s of %(limit)s."
+msgstr ""
+
+#: weblate_web/templates/mail/payment_failed.html:23
+msgid "This was the last automatic renewal attempt."
+msgstr ""
+
+#: weblate_web/templates/mail/payment_failed.html:25
+msgid "We will retry automatic renewal."
+msgstr ""
+
+#: weblate_web/templates/mail/payment_failed.html:29
 msgid ""
-"If concerning a recurring payment, it is retried three times, and if still "
-"failing, cancelled."
+"Automatic renewal has stopped because the saved payment authorization is no "
+"longer available. Please make a new payment and authorize future renewals."
+msgstr ""
+
+#: weblate_web/templates/mail/payment_failed.html:31
+msgid "Please make a new payment to renew."
 msgstr ""
 
 #: weblate_web/templates/mail/payment_failed_subject.txt:2
@@ -3124,6 +3190,7 @@ msgid "Payment amount"
 msgstr ""
 
 #: weblate_web/templates/mail/payment_pending.html:17
+#: weblate_web/templates/payment/invoice-confirm.html:21
 #: weblate_web/templates/payment/payment.html:22
 #: weblate_web/templates/payment/pending.html:36
 #: weblate_web/templates/payment/pending.html:64
@@ -3288,7 +3355,7 @@ msgid "Organization"
 msgstr ""
 
 #: weblate_web/templates/payment/customer-agreement.html:18
-#: weblate_web/templates/payment/payment.html:99
+#: weblate_web/templates/payment/payment.html:97
 #: weblate_web/templates/snippets/customer-address.html:10
 msgid "Edit"
 msgstr ""
@@ -3331,6 +3398,20 @@ msgstr ""
 
 #: weblate_web/templates/payment/customer.html:13
 msgid "Your billing information"
+msgstr ""
+
+#: weblate_web/templates/payment/customer.html:21
+msgid "Need a proper invoice? Click here to fill in the billing details."
+msgstr ""
+
+#: weblate_web/templates/payment/invoice-confirm.html:6
+#: weblate_web/templates/payment/invoice-confirm.html:13
+msgid "Confirm invoice payment"
+msgstr ""
+
+#: weblate_web/templates/payment/invoice-confirm.html:16
+#, python-format
+msgid "Invoice %(number)s"
 msgstr ""
 
 #: weblate_web/templates/payment/payment.html:13
@@ -3387,50 +3468,61 @@ msgid ""
 msgstr ""
 
 #: weblate_web/templates/payment/payment.html:63
-msgid "Payment will be issued yearly till you cancel the subscription."
+msgid ""
+"With automatic renewal, payments are charged yearly until you cancel the "
+"subscription."
 msgstr ""
 
 #: weblate_web/templates/payment/payment.html:65
 msgid ""
-"Payment will be issued every six months till you cancel the subscription."
+"With automatic renewal, payments are charged every six months until you "
+"cancel the subscription."
 msgstr ""
 
 #: weblate_web/templates/payment/payment.html:67
-msgid "Payment will be issued every quarter till you cancel the subscription."
+msgid ""
+"With automatic renewal, payments are charged every quarter until you cancel "
+"the subscription."
 msgstr ""
 
 #: weblate_web/templates/payment/payment.html:69
-msgid "Payment will be issued monthly till you cancel the subscription."
-msgstr ""
-
-#: weblate_web/templates/payment/payment.html:74
 msgid ""
-"Note: This is unavailable for some payment methods, you will have to "
-"manually complete the next payment in those cases."
+"With automatic renewal, payments are charged monthly until you cancel the "
+"subscription."
 msgstr ""
 
-#: weblate_web/templates/payment/payment.html:82
-#: weblate_web/templates/snippets/service.html:277
+#: weblate_web/templates/payment/payment.html:80
+#: weblate_web/templates/snippets/service.html:288
 msgid "Personal data"
 msgstr ""
 
-#: weblate_web/templates/payment/payment.html:87
+#: weblate_web/templates/payment/payment.html:85
 #, python-format
 msgid ""
 "By performing the payment, you accept our <a href=\"%(terms_url)s\">General "
 "Terms and Conditions</a> and <a href=\"%(privacy_url)s\">Privacy Policy</a>."
 msgstr ""
 
-#: weblate_web/templates/payment/payment.html:95
+#: weblate_web/templates/payment/payment.html:93
 #: weblate_web/templates/snippets/customer-address.html:3
 msgid "Billing information"
 msgstr ""
 
-#: weblate_web/templates/payment/payment.html:107
+#: weblate_web/templates/payment/payment.html:105
 msgid "Please choose payment method"
 msgstr ""
 
-#: weblate_web/templates/payment/payment.html:121
+#: weblate_web/templates/payment/payment.html:118
+#: weblate_web/templates/snippets/service.html:166
+#: weblate_web/templates/user.html:100 weblate_web/templates/user.html:118
+msgid "Automatic renewal"
+msgstr ""
+
+#: weblate_web/templates/payment/payment.html:120
+msgid "One-time payment"
+msgstr ""
+
+#: weblate_web/templates/payment/payment.html:130
 msgid "Make Payment"
 msgstr ""
 
@@ -3538,36 +3630,45 @@ msgid "Owners"
 msgstr ""
 
 #: weblate_web/templates/snippets/customer-owners.html:6
+msgid "Manage billing access on Hosted Weblate."
+msgstr ""
+
+#: weblate_web/templates/snippets/customer-owners.html:12
+#, python-format
+msgid "Hosted billing #%(billing)s"
+msgstr ""
+
+#: weblate_web/templates/snippets/customer-owners.html:18
 msgid ""
 "Owners have full control over this customer account, including billing, "
 "services, secrets, and other owners. Only add people you trust."
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:20
+#: weblate_web/templates/snippets/customer-owners.html:32
 msgid "You can not remove yourself"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:21
+#: weblate_web/templates/snippets/customer-owners.html:33
 msgid "Protected owner"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:26
+#: weblate_web/templates/snippets/customer-owners.html:38
 msgid "Remove owner"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:33
+#: weblate_web/templates/snippets/customer-owners.html:45
 msgid "Remove"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:42
+#: weblate_web/templates/snippets/customer-owners.html:54
 msgid "Pending invitation"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:46
+#: weblate_web/templates/snippets/customer-owners.html:58
 msgid "Revoke invitation"
 msgstr ""
 
-#: weblate_web/templates/snippets/customer-owners.html:62
+#: weblate_web/templates/snippets/customer-owners.html:76
 msgid "Invite owner"
 msgstr ""
 
@@ -3669,15 +3770,15 @@ msgstr ""
 msgid "Docs"
 msgstr ""
 
-#: weblate_web/templates/snippets/payment.html:17
+#: weblate_web/templates/snippets/payment.html:23
 msgid "Download invoice"
 msgstr ""
 
-#: weblate_web/templates/snippets/payment.html:23
+#: weblate_web/templates/snippets/payment.html:29
 msgid "Download receipt"
 msgstr ""
 
-#: weblate_web/templates/snippets/payment.html:28
+#: weblate_web/templates/snippets/payment.html:34
 msgid "Pay now"
 msgstr ""
 
@@ -3767,9 +3868,9 @@ msgid "upon <a href=\"%(url)s\">request</a>"
 msgstr ""
 
 #: weblate_web/templates/snippets/service.html:15
-#: weblate_web/templates/snippets/service.html:168
-#: weblate_web/templates/user.html:69 weblate_web/templates/user.html:83
-#: weblate_web/templates/user.html:101
+#: weblate_web/templates/snippets/service.html:164
+#: weblate_web/templates/user.html:84 weblate_web/templates/user.html:98
+#: weblate_web/templates/user.html:116
 msgid "Expired"
 msgstr ""
 
@@ -3851,65 +3952,65 @@ msgstr ""
 msgid "Note"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:149
-msgid "Change plan"
-msgstr ""
-
-#: weblate_web/templates/snippets/service.html:157
+#: weblate_web/templates/snippets/service.html:153
+#: weblate_web/templates/snippets/service.html:218
 msgid "Billing"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:164
-#: weblate_web/templates/user.html:97
+#: weblate_web/templates/snippets/service.html:160
+#: weblate_web/templates/user.html:112
 msgid "Turn off renewal"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:170
-#: weblate_web/templates/user.html:85 weblate_web/templates/user.html:103
-msgid "Automatic renewal"
-msgstr ""
-
-#: weblate_web/templates/snippets/service.html:172
-#: weblate_web/templates/user.html:87 weblate_web/templates/user.html:105
+#: weblate_web/templates/snippets/service.html:168
+#: weblate_web/templates/user.html:102 weblate_web/templates/user.html:120
 msgid "No renewal"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:179
-#: weblate_web/templates/user.html:114
+#: weblate_web/templates/snippets/service.html:175
+#: weblate_web/templates/user.html:129
 msgid "Renew now"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:183
+#: weblate_web/templates/snippets/service.html:179
 msgid "Upgrade to annual"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:185
+#: weblate_web/templates/snippets/service.html:181
 #, python-format
 msgid "and <strong>save 20%%</strong>."
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:204
-#: weblate_web/templates/user.html:126
+#: weblate_web/templates/snippets/service.html:201
+#: weblate_web/templates/user.html:141
 msgid "Payments"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:222
+#: weblate_web/templates/snippets/service.html:221
+msgid "Manage Hosted payments"
+msgstr ""
+
+#: weblate_web/templates/snippets/service.html:223
+msgid "Change plan"
+msgstr ""
+
+#: weblate_web/templates/snippets/service.html:232
 msgid "Get more Weblate"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:224
+#: weblate_web/templates/snippets/service.html:234
 msgid "Available services"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:262
+#: weblate_web/templates/snippets/service.html:272
 msgid "Congratulations, you are fully covered!"
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:279
+#: weblate_web/templates/snippets/service.html:290
 msgid "Data processing agreements for your Weblate service."
 msgstr ""
 
-#: weblate_web/templates/snippets/service.html:283
+#: weblate_web/templates/snippets/service.html:294
 msgid "Manage"
 msgstr ""
 
@@ -3961,25 +4062,23 @@ msgstr ""
 msgid "Add Discover Weblate listing"
 msgstr ""
 
+#: weblate_web/templates/subscription/discovery-add.html:15
+msgid ""
+"Use the latest Weblate release and sign in to your instance as an "
+"administrator to enable discovery."
+msgstr ""
+
 #: weblate_web/templates/subscription/discovery-add.html:18
-msgid "Weblate 4.5.2 or newer is needed to participate in Discover Weblate."
+#, python-format
+msgid "You will continue to %(destination)s."
 msgstr ""
 
 #: weblate_web/templates/subscription/discovery-add.html:20
-#, python-format
-msgid ""
-"Let other users discover your Weblate. Read about how it works in the "
-"%(link_start)sdocumentation%(link_end)s."
+msgid "Continue to your Weblate"
 msgstr ""
 
-#: weblate_web/templates/subscription/discovery-add.html:40
-msgid "Next step"
-msgstr ""
-
-#: weblate_web/templates/subscription/discovery-add.html:42
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown after saving."
+#: weblate_web/templates/subscription/discovery-add.html:34
+msgid "Check server URL"
 msgstr ""
 
 #: weblate_web/templates/subscription/discovery-register.html:6
@@ -4186,31 +4285,35 @@ msgstr ""
 msgid "See user profile"
 msgstr ""
 
-#: weblate_web/templates/user.html:32
+#: weblate_web/templates/user.html:30
+msgid "Hosted invoices"
+msgstr ""
+
+#: weblate_web/templates/user.html:47
 msgid "Add server to Discover Weblate"
 msgstr ""
 
-#: weblate_web/templates/user.html:35
+#: weblate_web/templates/user.html:50
 msgid "My donations"
 msgstr ""
 
-#: weblate_web/templates/user.html:43
+#: weblate_web/templates/user.html:58
 msgid "Your reward"
 msgstr ""
 
-#: weblate_web/templates/user.html:51
+#: weblate_web/templates/user.html:66
 msgid "Link"
 msgstr ""
 
-#: weblate_web/templates/user.html:55
+#: weblate_web/templates/user.html:70
 msgid "Edit reward"
 msgstr ""
 
-#: weblate_web/templates/user.html:61
+#: weblate_web/templates/user.html:76
 msgid "Active"
 msgstr ""
 
-#: weblate_web/templates/user.html:152
+#: weblate_web/templates/user.html:167
 msgid "Wanna see something nice here?"
 msgstr ""
 
@@ -4227,7 +4330,7 @@ msgid "Other topics"
 msgstr ""
 
 #: weblate_web/templates/weblate_web/post_detail.html:64
-#: weblate_web/views.py:1140
+#: weblate_web/views.py:1217
 msgid "Milestones"
 msgstr ""
 
@@ -4343,157 +4446,174 @@ msgid_plural "%d days remaining"
 msgstr[0] ""
 msgstr[1] ""
 
-#: weblate_web/utils.py:62
+#: weblate_web/utils.py:63
 #, python-format
 msgid "Error in parameter %(field)s: %(error)s"
 msgstr ""
 
-#: weblate_web/views.py:485 weblate_web/views.py:855
+#: weblate_web/views.py:460 weblate_web/views.py:958
 msgid "This payment has been cancelled."
 msgstr ""
 
-#: weblate_web/views.py:502
-msgid "Thank you for your donation and enjoy FOSDEM."
+#: weblate_web/views.py:475
+msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr ""
 
-#: weblate_web/views.py:507 weblate_web/views.py:859
+#: weblate_web/views.py:496 weblate_web/views.py:962
 msgid "The payment was rejected: {}"
 msgstr ""
 
-#: weblate_web/views.py:508 weblate_web/views.py:860
+#: weblate_web/views.py:497 weblate_web/views.py:963
 msgid "Unknown reason"
 msgstr ""
 
-#: weblate_web/views.py:554
+#: weblate_web/views.py:547
 msgid ""
 "Please provide your name to complete the payment. Include other billing "
 "information if you need it on the receipt."
 msgstr ""
 
-#: weblate_web/views.py:561 weblate_web/views.py:656
+#: weblate_web/views.py:554 weblate_web/views.py:693
 msgid "Please provide your billing information to complete the payment."
 msgstr ""
 
-#: weblate_web/views.py:573
+#: weblate_web/views.py:566
 msgid "The VAT ID is no longer valid, please update it."
 msgstr ""
 
-#: weblate_web/views.py:594
+#: weblate_web/views.py:587
 msgid "Please choose a payment method."
 msgstr ""
 
+#: weblate_web/views.py:599
+msgid ""
+"This payment method is unavailable. Please choose another payment method."
+msgstr ""
+
+#: weblate_web/views.py:604
+msgid ""
+"A payment may already have been started. Contact us before trying again."
+msgstr ""
+
+#: weblate_web/views.py:608
+msgid "The payment service is busy. Please try again in a few minutes."
+msgstr ""
+
+#: weblate_web/views.py:614
+#, python-format
+msgid ""
+"The payment service is temporarily unavailable. Please try again after "
+"%(time)s UTC."
+msgstr ""
+
 #: weblate_web/views.py:621
-#, python-format
-msgid "Could not perform payment: %s"
+msgid "The payment service is temporarily unavailable. Please try again later."
 msgstr ""
 
-#: weblate_web/views.py:631
-#, python-format
-msgid "Could not complete payment: %s"
+#: weblate_web/views.py:647
+msgid "Could not start your payment."
 msgstr ""
 
-#: weblate_web/views.py:719
+#: weblate_web/views.py:660
+msgid "Could not check your payment status."
+msgstr ""
+
+#: weblate_web/views.py:811
 msgid ""
 "Please use already generated agreement, you can generate new one after 30 "
 "days."
 msgstr ""
 
-#: weblate_web/views.py:726
+#: weblate_web/views.py:818
 msgid "New agreement created, you can download it below."
 msgstr ""
 
-#: weblate_web/views.py:792
+#: weblate_web/views.py:895
 msgid ""
 "New company, new bank details! Pay with attention to the current invoice."
 msgstr ""
 
-#: weblate_web/views.py:853
+#: weblate_web/views.py:956
 msgid "Payment not yet processed, please retry."
 msgstr ""
 
-#: weblate_web/views.py:872
+#: weblate_web/views.py:975
 msgid ""
 "Payment was processed, but the subscription could not be updated. Please "
 "contact us."
 msgstr ""
 
-#: weblate_web/views.py:877
+#: weblate_web/views.py:980
 msgid "Thank you for your subscription."
 msgstr ""
 
-#: weblate_web/views.py:1059
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown below."
-msgstr ""
-
-#: weblate_web/views.py:1246
+#: weblate_web/views.py:1332
 msgid "You can not remove yourself."
 msgstr ""
 
-#: weblate_web/views.py:1274
+#: weblate_web/views.py:1360
 msgid "Too many owner invitations. Please try again later."
 msgstr ""
 
-#: weblate_web/views.py:1281
+#: weblate_web/views.py:1367
 msgid "If the address is valid, a customer owner invitation has been sent."
 msgstr ""
 
-#: weblate_web/views.py:1297
+#: weblate_web/views.py:1384
 msgid "This customer owner invitation is invalid."
 msgstr ""
 
-#: weblate_web/views.py:1303
+#: weblate_web/views.py:1390
 msgid "This invitation is not available for your account."
 msgstr ""
 
-#: weblate_web/views.py:1306
+#: weblate_web/views.py:1393
 msgid "Customer owner invitation accepted."
 msgstr ""
 
-#: weblate_web/views.py:1337
+#: weblate_web/views.py:1427
 msgid "An email address is required to request an invoice."
 msgstr ""
 
-#: weblate_web/views.py:1349
+#: weblate_web/views.py:1439
 msgid ""
 "Could not send your invoice request. Please try again or contact customer "
 "care."
 msgstr ""
 
-#: weblate_web/views.py:1357
+#: weblate_web/views.py:1447
 msgid ""
 "Customer care has received your invoice request. Please allow 24 hours "
 "before requesting again."
 msgstr ""
 
-#: weblate_web/views.py:1364
+#: weblate_web/views.py:1454
 msgid ""
 "Your invoice request is being processed. Please contact customer care if you "
 "need assistance."
 msgstr ""
 
-#: weblate_web/views.py:1391
+#: weblate_web/views.py:1485
 msgid "Your renewal payment has been received and is awaiting processing."
 msgstr ""
 
-#: weblate_web/views.py:1399
+#: weblate_web/views.py:1493
 #, python-format
 msgid ""
 "Please pay outstanding invoice %(invoice)s before switching to annual "
 "billing."
 msgstr ""
 
-#: weblate_web/views.py:1402
+#: weblate_web/views.py:1496
 #, python-format
 msgid "Please pay outstanding invoice %(invoice)s to renew."
 msgstr ""
 
-#: weblate_web/views.py:1432 weblate_web/views.py:1443
-#: weblate_web/views.py:1455
+#: weblate_web/views.py:1530 weblate_web/views.py:1541
+#: weblate_web/views.py:1553
 msgid "This subscription can not be upgraded to the selected package."
 msgstr ""
 
-#: weblate_web/views.py:1520
+#: weblate_web/views.py:1624
 msgid "Please confirm the upgrade from your account page."
 msgstr ""

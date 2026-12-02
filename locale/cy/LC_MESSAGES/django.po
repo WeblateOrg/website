@@ -14,7 +14,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-11-25 00:48-0600\n"
+"POT-Creation-Date: 2026-12-02 00:02-0600\n"
 "PO-Revision-Date: 2026-11-22 05:06+0000\n"
 "Last-Translator: GitHub webhook <noreply-webhook-github-"
 "integration@weblate.org>\n"
@@ -66,6 +66,50 @@ msgctxt "Service category"
 msgid "Shared hosting"
 msgstr "Cynnal ymroddedig"
 
+#, fuzzy
+#| msgid "Donate to Weblate"
+msgid "Donate to get a t-shirt"
+msgstr "Rhoi arian i Weblate"
+
+#, fuzzy
+#| msgid "My donations"
+msgid "FOSDEM donation"
+msgstr "Fy rhoddion"
+
+#, fuzzy
+#| msgid "My donations"
+msgid "Confirm your FOSDEM donation"
+msgstr "Fy rhoddion"
+
+msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
+msgstr ""
+
+msgid "Thank you for your donation and enjoy FOSDEM."
+msgstr ""
+
+#, fuzzy
+#| msgid "Donate to Weblate"
+msgid "Donate to get a hoodie"
+msgstr "Rhoi arian i Weblate"
+
+#, fuzzy
+#| msgid "My donations"
+msgid "FOST donation"
+msgstr "Fy rhoddion"
+
+#, fuzzy
+#| msgid "My donations"
+msgid "Confirm your FOST donation"
+msgstr "Fy rhoddion"
+
+#, fuzzy
+#| msgid "Donate to Weblate"
+msgid "Want to get a t-shirt at our FOST stand?"
+msgstr "Rhoi arian i Weblate"
+
+msgid "Thank you for your donation and enjoy FOST."
+msgstr ""
+
 msgid ""
 "The largest Weblate server worldwide is home to hundreds of libre and "
 "private projects. And Weblate itself! Love libre software? Your "
@@ -92,16 +136,22 @@ msgstr ""
 msgid "Invalid monthly activity data."
 msgstr ""
 
+msgid "Invalid public project data."
+msgstr ""
+
 msgid "Insufficient donation for selected reward!"
+msgstr ""
+
+msgid "Server URL"
+msgstr "URL gweinydd"
+
+msgid "Server URL must use HTTPS."
 msgstr ""
 
 #, fuzzy
 #| msgid "Server URL"
 msgid "Invalid server URL."
 msgstr "URL gweinydd"
-
-msgid "Server URL must use HTTPS."
-msgstr ""
 
 #, python-format
 msgid ""
@@ -345,9 +395,6 @@ msgstr "Cefnogaeth hunan-cynnal arbennig"
 msgid "Maintenance window"
 msgstr ""
 
-msgid "Server URL"
-msgstr "URL gweinydd"
-
 msgid "Server description"
 msgstr "Disgrifiad y gweinydd"
 
@@ -468,12 +515,6 @@ msgstr "Cyfeiriadau"
 msgid "Payment card"
 msgstr "Cerdyn talu"
 
-msgid "Payment error"
-msgstr "Gwall wrth dalu"
-
-msgid "Payment cancelled"
-msgstr "Taliad wedi'i ganslo"
-
 #, fuzzy
 #| msgctxt "Payment state"
 #| msgid "New payment"
@@ -489,6 +530,9 @@ msgstr ""
 msgid "E-mail"
 msgstr "E-bost"
 
+msgid "Enter an e-mail address supported for invitations."
+msgstr ""
+
 msgid "Select a country"
 msgstr ""
 
@@ -499,6 +543,32 @@ msgstr ""
 #| msgid "Donation address"
 msgid "E-mail address"
 msgstr "Cyfeiriad rhodd"
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "Payment rejected"
+msgid "The payment expired."
+msgstr "Taliad wedi'i wrthod"
+
+#, fuzzy
+#| msgid "Payment cancelled"
+msgid "The payment preauthorization was cancelled."
+msgstr "Taliad wedi'i ganslo"
+
+msgid "The payment preauthorization expired."
+msgstr ""
+
+msgid "Payment error"
+msgstr "Gwall wrth dalu"
+
+msgid "Payment cancelled"
+msgstr "Taliad wedi'i ganslo"
+
+msgid "Recurring payment is no longer available"
+msgstr ""
+
+msgid "Recurring payment failed"
+msgstr ""
 
 msgid "Unknown"
 msgstr "Anhysbys"
@@ -1256,24 +1326,6 @@ msgid "No servers matched your search."
 msgstr ""
 
 #, fuzzy
-#| msgid "My donations"
-msgid "FOSDEM donation"
-msgstr "Fy rhoddion"
-
-msgid "Want to get a t-shirt or hoodie at our FOSDEM stand?"
-msgstr ""
-
-#, fuzzy
-#| msgid "Donate to Weblate"
-msgid "Donate to get a t-shirt"
-msgstr "Rhoi arian i Weblate"
-
-#, fuzzy
-#| msgid "Donate to Weblate"
-msgid "Donate to get a hoodie"
-msgstr "Rhoi arian i Weblate"
-
-#, fuzzy
 #| msgid "Weblate support"
 msgid "Become a Weblate supporter"
 msgstr "Cefnogaeth Weblate"
@@ -1385,6 +1437,12 @@ msgstr "Cefnogwyr"
 msgid "Technologies"
 msgstr "Technolegau"
 
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Continue to payment"
+msgstr "Taliad newydd"
+
 msgid "Donate to Weblate"
 msgstr "Rhoi arian i Weblate"
 
@@ -1468,17 +1526,6 @@ msgid ""
 "Your link may be refused, especially if containing too adult or illegal "
 "content. Please consult us in advance if unsure."
 msgstr ""
-
-#, fuzzy
-#| msgid "My donations"
-msgid "Confirm your FOSDEM donation"
-msgstr "Fy rhoddion"
-
-#, fuzzy
-#| msgctxt "Payment state"
-#| msgid "New payment"
-msgid "Continue to payment"
-msgstr "Taliad newydd"
 
 msgid "Download Weblate"
 msgstr "Lawrlwytho Weblate"
@@ -2572,9 +2619,24 @@ msgstr ""
 msgid "Detailed failure reason:"
 msgstr ""
 
+#, python-format
+msgid "This was automatic renewal attempt %(attempt)s of %(limit)s."
+msgstr ""
+
+msgid "This was the last automatic renewal attempt."
+msgstr ""
+
+#, fuzzy
+#| msgid "Automatic renewal"
+msgid "We will retry automatic renewal."
+msgstr "Adnewyddu awtomatig"
+
 msgid ""
-"If concerning a recurring payment, it is retried three times, and if still "
-"failing, cancelled."
+"Automatic renewal has stopped because the saved payment authorization is no "
+"longer available. Please make a new payment and authorize future renewals."
+msgstr ""
+
+msgid "Please make a new payment to renew."
 msgstr ""
 
 msgid "Your payment on weblate.org failed"
@@ -2779,6 +2841,20 @@ msgstr "Taliad Weblate"
 msgid "Your billing information"
 msgstr ""
 
+msgid "Need a proper invoice? Click here to fill in the billing details."
+msgstr ""
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Confirm invoice payment"
+msgstr "Taliad newydd"
+
+#, fuzzy, python-format
+#| msgid "Invoices"
+msgid "Invoice %(number)s"
+msgstr "Anfonebau"
+
 msgid "Payment Summary"
 msgstr "Crynodeb o'r Taliad"
 
@@ -2824,22 +2900,24 @@ msgid ""
 "subscription."
 msgstr ""
 
-msgid "Payment will be issued yearly till you cancel the subscription."
+msgid ""
+"With automatic renewal, payments are charged yearly until you cancel the "
+"subscription."
 msgstr ""
 
 msgid ""
-"Payment will be issued every six months till you cancel the subscription."
-msgstr ""
-
-msgid "Payment will be issued every quarter till you cancel the subscription."
-msgstr ""
-
-msgid "Payment will be issued monthly till you cancel the subscription."
+"With automatic renewal, payments are charged every six months until you "
+"cancel the subscription."
 msgstr ""
 
 msgid ""
-"Note: This is unavailable for some payment methods, you will have to "
-"manually complete the next payment in those cases."
+"With automatic renewal, payments are charged every quarter until you cancel "
+"the subscription."
+msgstr ""
+
+msgid ""
+"With automatic renewal, payments are charged monthly until you cancel the "
+"subscription."
 msgstr ""
 
 msgid "Personal data"
@@ -2856,6 +2934,14 @@ msgstr "bilio gwybodaeth"
 
 msgid "Please choose payment method"
 msgstr ""
+
+msgid "Automatic renewal"
+msgstr "Adnewyddu awtomatig"
+
+#, fuzzy
+#| msgid "Weblate payment"
+msgid "One-time payment"
+msgstr "Taliad Weblate"
 
 msgid "Make Payment"
 msgstr "Gwneud taliad"
@@ -2944,6 +3030,13 @@ msgid ""
 msgstr ""
 
 msgid "Owners"
+msgstr ""
+
+msgid "Manage billing access on Hosted Weblate."
+msgstr ""
+
+#, python-format
+msgid "Hosted billing #%(billing)s"
 msgstr ""
 
 msgid ""
@@ -3188,17 +3281,11 @@ msgstr ""
 msgid "Note"
 msgstr "Nodyn"
 
-msgid "Change plan"
-msgstr "Newid cynllun"
-
 msgid "Billing"
 msgstr "Bilio"
 
 msgid "Turn off renewal"
 msgstr ""
-
-msgid "Automatic renewal"
-msgstr "Adnewyddu awtomatig"
 
 msgid "No renewal"
 msgstr "Dim adnewyddu"
@@ -3216,6 +3303,14 @@ msgstr ""
 #, fuzzy
 msgid "Payments"
 msgstr "Taliadau"
+
+#, fuzzy
+#| msgid "Weblate payment"
+msgid "Manage Hosted payments"
+msgstr "Taliad Weblate"
+
+msgid "Change plan"
+msgstr "Newid cynllun"
 
 #, fuzzy
 #| msgid "Contribute to Weblate"
@@ -3279,22 +3374,24 @@ msgstr ""
 msgid "Add Discover Weblate listing"
 msgstr "Cyfrannu at Weblate"
 
-msgid "Weblate 4.5.2 or newer is needed to participate in Discover Weblate."
+msgid ""
+"Use the latest Weblate release and sign in to your instance as an "
+"administrator to enable discovery."
 msgstr ""
 
 #, python-format
-msgid ""
-"Let other users discover your Weblate. Read about how it works in the "
-"%(link_start)sdocumentation%(link_end)s."
+msgid "You will continue to %(destination)s."
 msgstr ""
 
-msgid "Next step"
-msgstr "Cam nesaf"
+#, fuzzy
+#| msgid "Contribute to Weblate"
+msgid "Continue to your Weblate"
+msgstr "Cyfrannu at Weblate"
 
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown after saving."
-msgstr ""
+#, fuzzy
+#| msgid "Server URL"
+msgid "Check server URL"
+msgstr "URL gweinydd"
 
 #, fuzzy
 #| msgid "Contribute to Weblate"
@@ -3468,6 +3565,11 @@ msgid "See user profile"
 msgstr "Proffil defnyddiwr"
 
 #, fuzzy
+#| msgid "Hosted service"
+msgid "Hosted invoices"
+msgstr "Gwasanaeth a gynhelir"
+
+#, fuzzy
 #| msgid "Contribute to Weblate"
 msgid "Add server to Discover Weblate"
 msgstr "Cyfrannu at Weblate"
@@ -3609,7 +3711,7 @@ msgstr "Gwall yn y paramedr %(field)s: %(error)s"
 msgid "This payment has been cancelled."
 msgstr "Taliad wedi'i ganslo"
 
-msgid "Thank you for your donation and enjoy FOSDEM."
+msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr ""
 
 msgid "The payment was rejected: {}"
@@ -3632,12 +3734,38 @@ msgstr ""
 msgid "Please choose a payment method."
 msgstr ""
 
-#, python-format
-msgid "Could not perform payment: %s"
+msgid ""
+"This payment method is unavailable. Please choose another payment method."
+msgstr ""
+
+msgid ""
+"A payment may already have been started. Contact us before trying again."
+msgstr ""
+
+msgid "The payment service is busy. Please try again in a few minutes."
 msgstr ""
 
 #, python-format
-msgid "Could not complete payment: %s"
+msgid ""
+"The payment service is temporarily unavailable. Please try again after "
+"%(time)s UTC."
+msgstr ""
+
+#, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "The payment service is temporarily unavailable. Please try again later."
+msgstr ""
+"Nid yw gwasanaeth dilysu ID TAW ar gael ar gyfer {}, ceisiwch eto yn nes "
+"ymlaen."
+
+#, fuzzy
+#| msgctxt "Payment state"
+#| msgid "New payment"
+msgid "Could not start your payment."
+msgstr "Taliad newydd"
+
+msgid "Could not check your payment status."
 msgstr ""
 
 msgid ""
@@ -3661,11 +3789,6 @@ msgid ""
 msgstr ""
 
 msgid "Thank you for your subscription."
-msgstr ""
-
-msgid ""
-"Activate the listing from your Weblate management page using the activation "
-"token shown below."
 msgstr ""
 
 msgid "You can not remove yourself."
@@ -3727,6 +3850,9 @@ msgstr ""
 
 msgid "Please confirm the upgrade from your account page."
 msgstr ""
+
+#~ msgid "Next step"
+#~ msgstr "Cam nesaf"
 
 #, fuzzy
 #~| msgid "No renewal"
@@ -4158,11 +4284,6 @@ msgstr ""
 #~ msgid "Reopen quote"
 #~ msgstr "Cael cefnogaeth"
 
-#, fuzzy
-#~| msgid "Weblate payment"
-#~ msgid "Related payments"
-#~ msgstr "Taliad Weblate"
-
 #~ msgid "Created"
 #~ msgstr "Wedi creu"
 
@@ -4170,12 +4291,6 @@ msgstr ""
 #~| msgid "Payment error"
 #~ msgid "Payment method"
 #~ msgstr "Gwall wrth dalu"
-
-#, fuzzy
-#~| msgctxt "Payment state"
-#~| msgid "Payment rejected"
-#~ msgid "No payments recorded."
-#~ msgstr "Taliad wedi'i wrthod"
 
 #, fuzzy
 #~| msgid "Integration API"
@@ -4508,11 +4623,6 @@ msgstr ""
 #~| msgid "Download invoice"
 #~ msgid "Unpaid invoice"
 #~ msgstr "Llwytho i lawr anfoneb"
-
-#, fuzzy, python-format
-#~| msgid "Invoices"
-#~ msgid "Invoice %(number)s"
-#~ msgstr "Anfonebau"
 
 #, fuzzy
 #~| msgid "Get support"
