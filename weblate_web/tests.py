@@ -4309,6 +4309,54 @@ class PostTest(PostTestCase):
         response = self.client.get(future.get_absolute_url(), follow=True)
         self.assertEqual(response.status_code, 404)
 
+    def test_detail_share_links(self) -> None:
+        post = Post.objects.create(
+            title="Česky & English + #Weblate",
+            slug="testpost",
+            body="Post body",
+            timestamp=timezone.now() - timedelta(days=1),
+        )
+
+        with override("en"):
+            response = self.client.get(post.get_absolute_url())
+        self.assertEqual(response.status_code, 200)
+        share_text = {
+            "text": [f"{post.title} https://weblate.org/news/archive/testpost/"]
+        }
+        share_groups = re.findall(
+            r'<div class="post-links(?: post-links-top)?">(.*?)</div>',
+            response.content.decode(),
+            re.DOTALL,
+        )
+        self.assertEqual(len(share_groups), 2)
+        for group in share_groups:
+            links = re.findall(
+                r'<a href="([^"]+)"\s+class="icon icon-([a-z]+)"\s+aria-label="([^"]+)"',
+                group,
+            )
+            self.assertEqual(
+                [(icon, label) for _, icon, label in links],
+                [
+                    ("mastodon", "Share on Mastodon"),
+                    ("in", "Share on LinkedIn"),
+                    ("tw", "Share on X"),
+                    ("bluesky", "Share on Bluesky"),
+                    ("fb", "Share on Facebook"),
+                ],
+            )
+            mastodon_url = urlsplit(links[0][0])
+            self.assertEqual(
+                mastodon_url._replace(fragment="").geturl(),
+                "https://share.joinmastodon.org/",
+            )
+            self.assertEqual(parse_qs(mastodon_url.fragment), share_text)
+            bluesky_url = urlsplit(links[3][0])
+            self.assertEqual(
+                bluesky_url._replace(query="").geturl(),
+                "https://bsky.app/intent/compose",
+            )
+            self.assertEqual(parse_qs(bluesky_url.query), share_text)
+
     def test_detail_json_ld(self) -> None:
         author = User.objects.create_user(username="schema-author", last_name="Author")
         post = Post.objects.create(

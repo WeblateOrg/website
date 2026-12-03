@@ -1623,6 +1623,7 @@ body.page section.bottom {
 }
 
 .article.big.post .content {
+  --post-share-width: 395px;
   margin: 0 auto;
   max-width: 640px;
   display: block;
@@ -1631,9 +1632,8 @@ body.page section.bottom {
 
 .article .post-links-top {
   float: right;
-  max-width: 250px;
   text-align: right;
-  width: 100%;
+  width: var(--post-share-width);
   padding-top: 10px;
 }
 
@@ -1660,18 +1660,13 @@ html[dir="rtl"] .article .post-links span {
   width: 50px;
   border: 1px solid white;
   border-radius: 25px;
-  margin-left: 10px;
+  margin-inline-start: 10px;
   display: inline-block;
   background-position: center center;
   background-repeat: no-repeat;
   filter: invert(62%) sepia(92%) saturate(304%) hue-rotate(117deg)
     brightness(130%) contrast(141%);
   transition: none;
-}
-
-html[dir="rtl"] .article .post-links a.icon {
-  margin-left: 0;
-  margin-right: 10px;
 }
 
 .article .post-links a.icon:hover {
@@ -1691,7 +1686,7 @@ html[dir="rtl"] .article .post-links a.icon {
 .article .author {
   float: left;
   max-width: 300px;
-  width: 100%;
+  width: calc(100% - var(--post-share-width));
   color: #1d1d1b;
   font-size: 16px;
   line-height: 24px;
@@ -4218,6 +4213,11 @@ footer .footicons a.icon:hover {
   background-image: url("img/icon-twitter.svg");
 }
 
+.icon-bluesky {
+  background-image: url("img/icon-bluesky.svg");
+  background-size: 24px auto;
+}
+
 .icon-fb {
   background-image: url("img/icon-facebook.svg");
 }
@@ -5073,6 +5073,16 @@ html[dir="rtl"] .half-img.rotate img {
   h2.section-title.hp-style,
   .article .post-links-top {
     display: none;
+  }
+
+  .article .author {
+    width: 100%;
+  }
+
+  .article .post-links a.icon {
+    height: 44px;
+    width: 44px;
+    margin-inline-start: 4px;
   }
 
   .payment-form .title {
