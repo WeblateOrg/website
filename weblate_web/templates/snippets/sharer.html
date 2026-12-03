@@ -1,6 +1,19 @@
-<a href="https://www.linkedin.com/sharing/share-offsite/?url=https://weblate.org{{ canonical_url }}&amp;title={{ object.title }}"
-   class="icon icon-in"></a>
-<a href="https://x.com/intent/post?text={{ object.title }} @WeblateOrg https://weblate.org{{ canonical_url }}"
-   class="icon icon-tw"></a>
-<a href="https://www.facebook.com/sharer.php?u=https://weblate.org{{ canonical_url }}"
-   class="icon icon-fb"></a>
+{% load i18n %}
+
+{% with share_text=object.title|add:" https://weblate.org"|add:canonical_url|urlencode:"" %}
+  <a href="https://share.joinmastodon.org/#text={{ share_text }}"
+     class="icon icon-mastodon"
+     aria-label="{% translate 'Share on Mastodon' %}"></a>
+  <a href="https://www.linkedin.com/sharing/share-offsite/?url=https://weblate.org{{ canonical_url }}&amp;title={{ object.title }}"
+     class="icon icon-in"
+     aria-label="{% translate 'Share on LinkedIn' %}"></a>
+  <a href="https://x.com/intent/post?text={{ object.title }} @WeblateOrg https://weblate.org{{ canonical_url }}"
+     class="icon icon-tw"
+     aria-label="{% translate 'Share on X' %}"></a>
+  <a href="https://bsky.app/intent/compose?text={{ share_text }}"
+     class="icon icon-bluesky"
+     aria-label="{% translate 'Share on Bluesky' %}"></a>
+  <a href="https://www.facebook.com/sharer.php?u=https://weblate.org{{ canonical_url }}"
+     class="icon icon-fb"
+     aria-label="{% translate 'Share on Facebook' %}"></a>
+{% endwith %}
