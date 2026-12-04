@@ -2928,6 +2928,52 @@ class CRMVATIssuanceTestCase(BaseCRMTestCase):
         )
         self.client.force_login(self.user)
 
+    @patch.object(Invoice, "generate_files")
+    def test_staff_documents_for_hidden_packages(self, _generate_files):
+        customer = self.create_customer()
+        customer.origin = HOSTED_ORIGIN
+        customer.save(update_fields=["origin"])
+        Service.objects.create(customer=customer, hosted_billing=42)
+        call_command("sync_packages", stdout=StringIO())
+        legacy = Package.objects.get(name="hosted:medium")
+        hidden_support = Package.objects.create(
+            name="private-support",
+            verbose="Private support",
+            price=42,
+            category=ServiceCategory.SUPPORT,
+            hidden=True,
+        )
+        url = customer.get_absolute_url()
+        response = self.client.get(url)
+        self.assertContains(response, f'<option value="{legacy.pk}">{legacy}</option>')
+        self.assertContains(
+            response, f'<option value="{hidden_support.pk}">{hidden_support}</option>'
+        )
+        self.assertContains(response, 'id="crm-invoice-confirm-dialog"')
+
+        for package in (legacy, hidden_support):
+            for kind in (InvoiceKind.QUOTE, InvoiceKind.INVOICE):
+                with self.subTest(package=package.name, kind=kind):
+                    response = self.client.post(
+                        url,
+                        {
+                            "package": package.pk,
+                            "currency": Currency.EUR,
+                            "kind": kind,
+                            "confirm_invoice": "1",
+                        },
+                    )
+                    document = Invoice.objects.get(
+                        customer=customer, kind=kind, invoiceitem__package=package
+                    )
+                    self.assertRedirects(
+                        response,
+                        document.get_absolute_url(),
+                        fetch_redirect_response=False,
+                    )
+                    self.assertEqual(document.get_package(), package)
+                    self.assertNotIn("hosted_renewal", document.extra)
+
     def test_service_invoice_blocks_failed_vat_validation(self):
         Package.objects.create(name="community", price=0)
         package = Package.objects.create(name="x1", verbose="pkg1", price=42)

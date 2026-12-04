@@ -41,6 +41,7 @@ from .models import (
     InvoiceCalculationVersion,
     InvoiceKind,
     QuantityUnit,
+    QuoteStatus,
 )
 from .validation import EN16931Validator
 
@@ -58,6 +59,59 @@ class InvoiceTestCase(UserTestCase):  # ruff:ignore[too-many-public-methods]
         super().setUp()
         directory = self.enterContext(TemporaryDirectory())  # pylint: disable=consider-using-with
         self.enterContext(override_settings(INVOICES_PATH=Path(directory)))
+
+    @patch.object(Invoice, "generate_files")
+    def test_staff_can_add_hidden_package_to_admin_quote(self, _generate_files):
+        self.client.force_login(User.objects.create_superuser(username="admin"))
+        customer = Customer.objects.create(user_id=-1, name="Test customer")
+        package = Package.objects.create(
+            name="hosted:medium",
+            verbose="Legacy hosting",
+            price=680,
+            category=ServiceCategory.SHARED,
+            hidden=True,
+        )
+        response = self.client.get(
+            reverse("admin:autocomplete"),
+            {
+                "app_label": "invoices",
+                "model_name": "invoiceitem",
+                "field_name": "package",
+                "term": package.name,
+            },
+        )
+        self.assertEqual(
+            response.json()["results"], [{"id": str(package.pk), "text": str(package)}]
+        )
+
+        response = self.client.post(
+            reverse("admin:invoices_invoice_add"),
+            {
+                "customer": customer.pk,
+                "kind": InvoiceKind.QUOTE,
+                "category": ServiceCategory.SHARED,
+                "issue_date": "2026-01-15",
+                "currency": Currency.EUR,
+                "vat_rate": 0,
+                "quote_status": QuoteStatus.OPEN,
+                "invoiceitem_set-TOTAL_FORMS": 1,
+                "invoiceitem_set-INITIAL_FORMS": 0,
+                "invoiceitem_set-0-package": package.pk,
+                "invoiceitem_set-0-quantity": 1,
+                "invoiceitem_set-0-quantity_unit": QuantityUnit.BLANK,
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("admin:invoices_invoice_changelist"),
+            fetch_redirect_response=False,
+        )
+        self.assertEqual(
+            Invoice.objects.get(
+                customer=customer, kind=InvoiceKind.QUOTE
+            ).get_package(),
+            package,
+        )
 
     def correction(self, invoice, amount, **kwargs):
         user, _ = User.objects.get_or_create(

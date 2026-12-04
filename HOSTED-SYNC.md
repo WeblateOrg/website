@@ -204,8 +204,12 @@ other custom or unknown slugs, and website packages without a confirmed
 Hosted equivalent require explicit handling if encountered during migration.
 
 Hidden packages are unavailable for new website purchases and as upgrade
-targets. They remain usable for historical reconstruction and existing
-subscriptions. Website upgrade suggestions for legacy Hosted packages use
+targets. They remain usable for historical reconstruction, existing
+subscriptions, and staff quotes and invoices in CRM and Django admin. Generic
+staff documents do not set up Hosted renewal payment routing. Settle renewals
+for unmigrated subscriptions on Hosted.
+
+Website upgrade suggestions for legacy Hosted packages use
 the next tier by price and preserve the billing period. Basic moves to
 10k, Medium to 40k, Advanced and Advanced 20k to 640k, and Enterprise to 10M.
 Usage-aware suggestions are a follow-up.

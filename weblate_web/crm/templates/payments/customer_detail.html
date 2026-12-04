@@ -279,7 +279,8 @@
             </tbody>
           </table>
         </div>
-      {% elif can_change_customer %}
+      {% endif %}
+      {% if show_new_subscription_form %}
         {% translate "This creates a final invoice for the new service. Use Quote if you only need an offer." as new_service_invoice_message %}
         <form class="crm-form-panel crm-form-panel--balanced crm-form-panel--compact"
               method="post"

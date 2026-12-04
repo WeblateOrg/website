@@ -1955,8 +1955,9 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         customer_reference: str = "",
         customer_note: str = "",
         skip_intro: bool = False,
+        allow_hidden: bool = False,
     ) -> Invoice:
-        if package.hidden:
+        if package.hidden and not allow_hidden:
             msg = "Hidden packages are unavailable for new subscriptions."
             raise ValueError(msg)
         start_date = timezone.now()

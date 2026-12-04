@@ -50,7 +50,7 @@ from wlc.models import Statistics
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.crm.models import Interaction
-from weblate_web.invoices.models import Currency, Discount, Invoice, InvoiceKind
+from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
 from weblate_web.legal.models import Agreement
 from weblate_web.payments.backends import PaymentError, ThePay2Card
 from weblate_web.payments.invitations import create_invitation, get_invitation_token
@@ -62,7 +62,6 @@ from weblate_web.payments.models import (
 )
 
 from .exchange_rates import BTC_RATE_URL, ExchangeRates, UncachedExchangeRates
-from .forms import NewSubscriptionForm
 from .hetzner import generate_random_password
 from .hosted_users import (
     EMAIL_ALLOCATION_LOCK_KEY,
@@ -8226,12 +8225,6 @@ class CommandsTestCase(FakturaceTestCase):
         service = Service.objects.create(customer=customer, hosted_billing=123)
         data["service"] = str(service.pk)
         self.assertRedirects(self.client.post(url, data), reverse("support"))
-        form = NewSubscriptionForm(
-            {"package": package.pk, "kind": InvoiceKind.QUOTE, "currency": Currency.EUR}
-        )
-        self.assertIn("package", form.errors)
-        self.assertNotIn("kind", form.errors)
-        self.assertNotIn("currency", form.errors)
         with self.assertRaisesRegex(ValueError, "unavailable for new subscriptions"):
             Subscription.new_subscription_invoice(
                 kind=InvoiceKind.DRAFT, customer=customer, package=package

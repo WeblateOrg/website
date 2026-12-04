@@ -1122,7 +1122,18 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
         )
         context["services"] = services
         context["support_status_at"] = timezone.now()
-        context["invoice_confirm_dialog"] = active_tab == "overview" and not services
+        show_new_subscription_form = (
+            active_tab == "overview"
+            and context["can_change_customer"]
+            and (
+                not services
+                or services.filter(
+                    hosted_billing__gt=0, subscription__isnull=True
+                ).exists()
+            )
+        )
+        context["show_new_subscription_form"] = show_new_subscription_form
+        context["invoice_confirm_dialog"] = show_new_subscription_form
         context["donations"] = self.object.service_set.donations().order()
         context["customer_owners"] = self.object.ordered_owners
         context["owner_invitations"] = (
@@ -1426,6 +1437,7 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
                     ],
                     customer_note=subscription_form.cleaned_data["customer_note"],
                     skip_intro=subscription_form.cleaned_data.get("skip_intro", False),
+                    allow_hidden=True,
                 )
             if vat_warning is not None:
                 _record_vat_issuance_warning(request, customer, invoice, vat_warning)

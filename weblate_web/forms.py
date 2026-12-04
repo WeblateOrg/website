@@ -55,7 +55,7 @@ class NewSubscriptionForm(forms.Form):
         coerce=InvoiceKind.from_str,
         widget=forms.RadioSelect,
     )
-    package = forms.ModelChoiceField(Package.objects.filter(hidden=False))
+    package = forms.ModelChoiceField(Package.objects.all())
     currency = forms.TypedChoiceField(
         choices=Currency, initial=Currency.EUR, coerce=Currency.from_str
     )
