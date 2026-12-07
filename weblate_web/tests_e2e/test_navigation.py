@@ -8,14 +8,16 @@ Tests cover:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from playwright.sync_api import expect
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import FloatRect, Page
 
 pytestmark = [
     pytest.mark.django_db,
@@ -106,6 +108,7 @@ class TestWebsiteNavigation:
         assert not page.locator("text=Server Error").is_visible()
 
 
+@pytest.mark.usefixtures("homepage_activity")
 @pytest.mark.parametrize("locale", ["en", "ar"])
 @pytest.mark.parametrize("page_name", ["", "features/", "hosting/"])
 @pytest.mark.parametrize("width", [1440, 390])
@@ -153,6 +156,80 @@ def test_localization_pages(page: Page, live_server, locale, page_name, width):
     services = page.locator(f'section a.button[href="/{locale}/hosting/"]').first
     services.click()
     page.wait_for_url(f"**/{locale}/hosting/")
+
+
+HOMEPAGE_ACTIVITY = {
+    "daily_activity": [
+        410_000 + (day * 37_000) % 190_000 if day % 6 else 120_000 for day in range(25)
+    ],
+    "projects": [
+        {
+            "name": name,
+            "url": f"https://hosted.weblate.org/projects/{name.lower()}/",
+            "recent_changes": changes,
+            "last_change": datetime(2026, 1, 15, 11, 0, tzinfo=UTC),
+        }
+        for name, changes in (
+            ("Dicio", 85),
+            ("Mumble", 111),
+            ("Terriajs", 199),
+            ("Organic Maps", 1024),
+        )
+    ],
+}
+
+
+@pytest.fixture
+def homepage_activity(monkeypatch, e2e_setup):  # pylint: disable=unused-argument
+    """Provide hosted activity for the homepage widget and its chart."""
+    # Patch the names bound by the modules, after mock_external_apis has run.
+    activity = Mock(return_value=HOMEPAGE_ACTIVITY["daily_activity"])
+    for module in ("weblate_web.context_processors", "weblate_web.views"):
+        monkeypatch.setattr(f"{module}.get_activity", activity)
+    monkeypatch.setattr(
+        "weblate_web.context_processors.get_changes",
+        Mock(return_value=HOMEPAGE_ACTIVITY["projects"]),
+    )
+
+
+def boxes_overlap(first: FloatRect, second: FloatRect) -> bool:
+    return (
+        first["x"] < second["x"] + second["width"]
+        and second["x"] < first["x"] + first["width"]
+        and first["y"] < second["y"] + second["height"]
+        and second["y"] < first["y"] + first["height"]
+    )
+
+
+@pytest.mark.usefixtures("homepage_activity")
+@pytest.mark.parametrize(
+    ("locale", "width"),
+    [("en", 1440), ("en", 1024), ("en", 700), ("ar", 1440)],
+)
+def test_homepage_activity_chart(page: Page, live_server, locale, width):
+    """Keep the weekly activity chart clear of its localized summary."""
+    page.set_viewport_size({"width": width, "height": 900})
+    response = page.goto(f"{live_server.url}/{locale}/")
+    assert response is not None and response.ok
+    page.wait_for_load_state("networkidle")
+    page.evaluate("document.fonts.ready")
+
+    summary = page.locator(".trans-bottom")
+    expect(summary).to_be_visible()
+    screenshot_dir = Path("test-results")
+    screenshot_dir.mkdir(exist_ok=True)
+    page.locator(".half-translations").screenshot(
+        path=str(screenshot_dir / f"homepage-activity-{locale}-{width}.png"),
+    )
+    chart = summary.locator("img.trans-chart")
+    expect(chart).to_be_visible()
+    assert chart.evaluate("image => image.complete && image.naturalWidth > 0")
+    chart_box = chart.bounding_box()
+    assert chart_box is not None
+    for selector in (".trans-number", ".trans-days"):
+        text_box = summary.locator(selector).bounding_box()
+        assert text_box is not None
+        assert not boxes_overlap(chart_box, text_box), selector
 
 
 @pytest.mark.parametrize("locale", ["en", "ar"])
