@@ -1005,17 +1005,29 @@ html[dir="rtl"] .trans-item .trans-project {
 }
 
 .trans-bottom {
-  background-image: url("/img/activity.svg");
-  background-repeat: no-repeat;
-  background-position: right center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
   width: 100%;
   float: left;
   padding: 5px 0;
 }
 
 html[dir="rtl"] .trans-bottom {
-  background-position: left center;
   float: right;
+}
+
+.trans-summary {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.trans-chart {
+  flex: 0 0 auto;
+  max-width: 100%;
+  height: auto;
+  margin-inline-start: auto;
 }
 
 .trans-number {

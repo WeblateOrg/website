@@ -55,10 +55,13 @@
           {% endfor %}
           {% if activity_sum is not None %}
             <div class="trans-bottom">
-              <div class="trans-number">
-                {% blocktranslate count intcount=activity_sum with count=activity_sum|intcomma %}{{ count }} translation{% plural %}{{ count }} translations{% endblocktranslate %}
+              <div class="trans-summary">
+                <div class="trans-number">
+                  {% blocktranslate count intcount=activity_sum with count=activity_sum|intcomma %}{{ count }} translation{% plural %}{{ count }} translations{% endblocktranslate %}
+                </div>
+                <div class="trans-days">{% translate "on Hosted Weblate in the last 7 days" %}</div>
               </div>
-              <div class="trans-days">{% translate "on Hosted Weblate in the last 7 days" %}</div>
+              <img class="trans-chart" src="/img/activity.svg" width="247" height="86" alt="">
             </div>
           {% endif %}
         </div>
