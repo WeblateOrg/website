@@ -623,6 +623,11 @@
 
         </div>
 
+        <h2 class="section-title payment-conditions">{% translate "Multi-year commitments" %}</h2>
+        <div class="page-desc small">
+          <p>{% blocktranslate with contact=company_sales_email_mailto %}Plan your budget with a fixed subscription rate for the full term of a multi-year commitment. This option is available for all paid subscriptions, including shared hosting, dedicated hosting, and self-hosted support. <a href="{{ contact }}">Contact our sales team</a> to discuss your options.{% endblocktranslate %}</p>
+        </div>
+
         <h2 class="section-title crypto payment-conditions">{% translate "Payment" %}</h2>
         <div class="page-desc small">{% include "snippets/vat.html" %}</div>
         <h2 class="section-title crypto payment-conditions" id="strings">{% translate "Hosted strings" %}</h2>
