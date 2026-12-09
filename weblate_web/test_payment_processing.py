@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from io import StringIO
 from threading import Event
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import patch
 
 from dateutil.relativedelta import relativedelta
 from django.contrib.auth.models import User
+from django.core.management import call_command
 from django.db import connection, connections
 from django.test import (
     Client,
@@ -24,6 +26,7 @@ from django.test import (
 from django.urls import reverse
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import (
     Package,
     Service,
@@ -147,6 +150,96 @@ class PaymentProcessingTest(TransactionTestCase):
                 self.apply_payment("web")
                 self.apply_payment("web")
                 self.assert_applied_once(kind)
+
+    @override_settings(FIO_TOKEN=[])
+    def test_worker_processes_development_invoices(self) -> None:
+        payments = []
+        for extra in ({}, {"exclude_backends": ["fio-bank"]}):
+            invoice = Invoice.objects.create(
+                customer=self.customer,
+                kind=InvoiceKind.INVOICE,
+                category=ServiceCategory.DEVEL,
+            )
+            payments.append(
+                Payment.objects.create(
+                    customer=self.customer,
+                    amount=100,
+                    state=Payment.ACCEPTED,
+                    extra=extra,
+                    paid_invoice=invoice,
+                )
+            )
+
+        stderr = StringIO()
+        for _run in range(2):
+            call_command("process_payments", stderr=stderr)
+            for payment in payments:
+                payment.refresh_from_db()
+                self.assertEqual(payment.state, Payment.PROCESSED)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertFalse(Service.objects.filter(customer=self.customer).exists())
+        self.notify.assert_not_called()
+
+    @override_settings(FIO_TOKEN=[])
+    def test_worker_requires_accepted_payment_with_paid_development_invoice(
+        self,
+    ) -> None:
+        development = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.DEVEL,
+        )
+        support = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SUPPORT,
+        )
+        pending = Payment.objects.create(
+            customer=self.customer,
+            amount=100,
+            state=Payment.PENDING,
+            paid_invoice=development,
+        )
+        draft_only = Payment.objects.create(
+            customer=self.customer,
+            amount=100,
+            state=Payment.ACCEPTED,
+            draft_invoice=development,
+        )
+        manual = Payment.objects.create(
+            customer=self.customer,
+            amount=100,
+            state=Payment.ACCEPTED,
+            paid_invoice=support,
+        )
+
+        stderr = StringIO()
+        call_command("process_payments", stderr=stderr)
+        pending.refresh_from_db()
+        self.assertEqual(pending.state, Payment.PENDING)
+        for payment in (draft_only, manual):
+            payment.refresh_from_db()
+            self.assertEqual(payment.state, Payment.ACCEPTED)
+            self.assertIn(f"Could not process payment: {payment}", stderr.getvalue())
+
+    def test_web_processes_development_invoice(self) -> None:
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.DEVEL,
+        )
+        self.payment = Payment.objects.create(
+            customer=self.customer,
+            amount=100,
+            state=Payment.ACCEPTED,
+            paid_invoice=invoice,
+        )
+
+        self.apply_payment("web")
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.state, Payment.PROCESSED)
+        self.assertFalse(Service.objects.filter(customer=self.customer).exists())
+        self.notify.assert_not_called()
 
     def test_processing_rolls_back_on_failure(self) -> None:
         original_save = Payment.save

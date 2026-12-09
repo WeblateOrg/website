@@ -590,10 +590,24 @@ def is_subscription_payment(payment: Payment) -> bool:
     )
 
 
+def process_development_payment(payment: Payment) -> bool:
+    """Mark a settled development invoice payment while its row is locked."""
+    if payment.state != Payment.ACCEPTED or (
+        payment.paid_invoice is None
+        or payment.paid_invoice.category != ServiceCategory.DEVEL
+    ):
+        return False
+    payment.state = Payment.PROCESSED
+    payment.save(update_fields=["state"])
+    return True
+
+
 @transaction.atomic
 def process_payment(payment: Payment) -> None:
     payment = Payment.objects.filter(pk=payment.pk).select_for_update()[0]
     if payment.state == Payment.PROCESSED:
+        return
+    if process_development_payment(payment):
         return
     if not payment.extra or set(payment.extra.keys()) == {"exclude_backends"}:
         raise UnprocessablePaymentError

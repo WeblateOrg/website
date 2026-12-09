@@ -104,6 +104,7 @@ from weblate_web.models import (
     get_donation_package_verbose,
     get_donation_reward_package_names,
     normalize_site_url_for_lock,
+    process_development_payment,
     process_donation,
     process_subscription,
 )
@@ -964,6 +965,8 @@ def process_payment(request):
             ),
         )
     elif payment.state == Payment.ACCEPTED:
+        if process_development_payment(payment):
+            return redirect("user")
         if "subscription" in payment.extra or "subscription_upgrade" in payment.extra:
             try:
                 process_subscription(payment)
