@@ -321,7 +321,9 @@ PAYMENT_DEBUG = True
 
 PAYMENT_FAKTURACE = (Path.home() / "weblate" / "tmp-fakturace").as_posix()
 INVOICES_PATH = Path(BASE_DIR) / "invoices"
-INVOICES_COPY_PATH: Path | None = None
+INVOICES_WEBDAV_URL = ""
+INVOICES_WEBDAV_USERNAME = ""
+INVOICES_WEBDAV_PASSWORD = ""
 AGREEMENTS_PATH = Path(BASE_DIR) / "agreements"
 AGREEMENTS_COPY_PATH: Path | None = None
 AGREEMENTS_SIGNATURE_PATH: Path | None = None

@@ -23,7 +23,6 @@ import uuid
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from shutil import copyfile
 from typing import TYPE_CHECKING, Literal, cast
 
 import qrcode
@@ -33,7 +32,7 @@ from django.contrib.staticfiles import finders
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Cast, Concat, Extract, LPad
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -79,6 +78,7 @@ from weblate_web.utils import HOSTED_ORIGIN, get_site_url
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from io import BytesIO
 
     from django_stubs_ext import StrOrPromise
 
@@ -356,6 +356,15 @@ class Discount(models.Model):
 class InvoiceQuerySet(models.QuerySet["Invoice", "Invoice"]):
     def order(self) -> InvoiceQuerySet:
         return self.order_by("-issue_date", "-number")
+
+
+class PendingInvoiceUpload(models.Model):
+    destination = models.CharField(max_length=128, primary_key=True)
+    content = models.BinaryField()
+    revision = models.UUIDField(default=uuid.uuid4, editable=False)
+
+    def __str__(self) -> str:
+        return self.destination
 
 
 class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
@@ -928,21 +937,22 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         self.generate_money_s3_xml()
         self.generate_en_16931_xml()
         self.generate_pdf()
-        self.sync_files()
+        self.queue_archive_upload()
 
     def generate_receipt(self) -> None:
         self._generate_pdf(self.receipt_filename, is_receipt=True)
 
-    def sync_files(self) -> None:
-        if self.kind == InvoiceKind.INVOICE and settings.INVOICES_COPY_PATH:
-            output_dir = (
-                settings.INVOICES_COPY_PATH
-                / f"{self.issue_date.year:d}"
-                / f"{self.issue_date.month:02d}"
-            )
-            output_dir.mkdir(parents=True, exist_ok=True)
-            copyfile(self.path, output_dir / self.filename)
-            copyfile(self.xml_path, output_dir / self.get_filename("xml"))
+    def queue_archive_upload(self) -> None:
+        if self.kind != InvoiceKind.INVOICE or not settings.INVOICES_WEBDAV_URL:
+            return
+
+        uploads = PendingInvoiceUpload.objects.using(self._state.db)
+        with transaction.atomic(using=self._state.db):
+            for path in (self.path, self.xml_path):
+                uploads.update_or_create(
+                    destination=f"{self.issue_date:%Y/%m}/{path.name}",
+                    defaults={"content": path.read_bytes(), "revision": uuid.uuid4()},
+                )
 
     def get_money_s3_xml_tree(self, invoices: etree._Element) -> None:  # ruff:ignore[too-many-statements, complex-structure]
         """Create XML tree for Money S3 invoice XML."""
@@ -1065,7 +1075,7 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         return document, invoices
 
     @staticmethod
-    def save_invoice_xml(document: etree._Element, path: Path) -> None:
+    def save_invoice_xml(document: etree._Element, path: Path | BytesIO) -> None:
         etree.indent(document)
         etree.ElementTree(document).write(path, encoding="utf-8", xml_declaration=True)
 

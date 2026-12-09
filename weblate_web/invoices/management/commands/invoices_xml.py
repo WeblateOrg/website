@@ -17,18 +17,25 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 
+from __future__ import annotations
+
 from datetime import timedelta
+from io import BytesIO
+from typing import TYPE_CHECKING
 
 from dateutil.relativedelta import relativedelta
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils.timezone import now
 
 from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.invoices.webdav import InvoiceArchiveError, open_invoice_archive
+
+if TYPE_CHECKING:
+    from weblate_web.invoices.webdav import InvoiceArchive
 
 
 class Command(BaseCommand):
-    help = "creates a XML export of invoices for previous month"
+    help = "uploads an XML export of invoices for the previous month"
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -39,8 +46,13 @@ class Command(BaseCommand):
         )
 
     def handle(self, refresh: bool, **kwargs) -> None:
-        if settings.INVOICES_COPY_PATH is None:
-            raise CommandError("Invoices output path is not configured!")
+        try:
+            with open_invoice_archive() as archive:
+                self.export(archive, refresh=refresh)
+        except InvoiceArchiveError as error:
+            raise CommandError(str(error)) from None
+
+    def export(self, archive: InvoiceArchive, *, refresh: bool) -> None:
         previous_month = now() - timedelta(days=28)
         date_start = previous_month.replace(
             day=1, hour=0, minute=0, second=0, microsecond=0
@@ -52,19 +64,13 @@ class Command(BaseCommand):
             kind=InvoiceKind.INVOICE, issue_date__range=(date_start, date_end)
         ).order_by("number")
 
-        output_file = (
-            settings.INVOICES_COPY_PATH
-            / f"{date_start.year:d}"
-            / f"{date_start.month:02d}"
-            / "faktury.xml"
-        )
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-
         document, invoices_root = Invoice.get_invoice_xml_root()
         for invoice in invoices:
             invoice.get_money_s3_xml_tree(invoices_root)
             if refresh:
                 invoice.generate_money_s3_xml()
-                invoice.sync_files()
+                invoice.queue_archive_upload()
 
-        Invoice.save_invoice_xml(document, output_file)
+        with BytesIO() as output:
+            Invoice.save_invoice_xml(document, output)
+            archive.upload(f"{date_start:%Y/%m}/faktury.xml", output.getvalue())
