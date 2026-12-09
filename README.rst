@@ -161,6 +161,26 @@ username/email changes and account synchronization. Also check new-user login,
 inactive users, logout, automatic forwarding, and the manual fallback. Investigate
 association conflicts rather than deleting or reassigning identities.
 
+Invoice archive
+---------------
+
+Apply the website migrations and configure ``INVOICES_WEBDAV_URL``,
+``INVOICES_WEBDAV_USERNAME``, and ``INVOICES_WEBDAV_PASSWORD`` in
+``weblate_web/settings_local.py``. Use the HTTPS URL of the archive's WebDAV
+root collection and a Nextcloud app password.
+
+Schedule ``uv run ./manage.py upload_invoices`` every five minutes on one host.
+The worker uploads newly generated final invoice PDFs and Money S3 XML files
+to the archive's year and month folders. Failed uploads remain queued for the
+next run. Monitor the command's exit status and stderr in cron. Use
+``--verbosity 2`` to print the upload summary.
+
+The existing monthly ``uv run ./manage.py invoices_xml`` job uploads
+``faktury.xml`` directly. Rerun the job if it reports an upload failure.
+``--refresh`` also queues the refreshed individual invoice files for the worker.
+Verify both the invoice pair and the monthly export in Nextcloud before
+retiring the old mount.
+
 Discover verification worker
 ----------------------------
 
