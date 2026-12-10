@@ -86,7 +86,10 @@ class CategoryMigrationTest(TransactionTestCase):
     def test_hosted_billing_backfill(self) -> None:  # ruff:ignore[too-many-locals]
         executor = MigrationExecutor(connection)
         leaves = executor.loader.graph.leaf_nodes()
-        previous = [("invoices", "0005_service_category")]
+        previous = [
+            ("invoices", "0005_service_category"),
+            ("payments", "0009_alter_payment_state"),
+        ]
         executor.migrate(previous)
         try:
             apps = executor.loader.project_state(previous).apps

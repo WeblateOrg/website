@@ -525,13 +525,22 @@ class HostedServiceTest(TestCase):
         paid_payment = Payment.objects.create(
             customer=service.customer, paid_invoice=paid, amount=20
         )
-        response = self.client.get(reverse("user"))
+        with (
+            TemporaryDirectory() as directory,
+            self.settings(INVOICES_PATH=Path(directory)),
+        ):
+            draft.en_16931_xml_path.write_bytes(b"<proforma />")
+            response = self.client.get(reverse("user"))
         self.assertContains(response, "/access/")
         self.assertNotContains(response, "Invite owner")
         self.assertContains(response, draft.filename)
         self.assertContains(response, paid.filename)
         self.assertContains(
-            response, reverse("user-invoice", args=[draft_payment.pk]), count=1
+            response, reverse("user-invoice-xml", args=[draft_payment.pk])
+        )
+        self.assertContains(response, "Download pro forma invoice (XML)")
+        self.assertNotContains(
+            response, reverse("user-invoice-xml", args=[paid_payment.pk])
         )
         self.assertContains(
             response, reverse("user-invoice", args=[paid_payment.pk]) + "?receipt=1"

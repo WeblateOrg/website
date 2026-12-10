@@ -12,7 +12,9 @@
     <p>{% translate "Thank you for your payment on weblate.org." %}</p>
   {% endif %}
 
-  <p>{% translate "You will find an invoice for this payment attached." %}</p>
+  {% if invoice_attached %}
+    <p>{% translate "You will find an invoice for this payment attached." %}</p>
+  {% endif %}
 
   <a class="button" href="/user/">{% translate "Manage your payments" %}</a>
 

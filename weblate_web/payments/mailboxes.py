@@ -14,7 +14,7 @@ MAX_ADDRESS_LENGTH = 254
 
 
 def mailbox_address(email: str) -> str | None:
-    """Return the SMTP address and comparison key for an invitation mailbox."""
+    """Return the normalized SMTP mailbox address."""
     if len(email) > MAX_ADDRESS_LENGTH:
         return None
     local, separator, domain = email.rpartition("@")

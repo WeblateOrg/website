@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
+from smtplib import SMTPRecipientsRefused
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -20,11 +21,13 @@ from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.core.management.base import OutputWrapper
 from django.core.signing import dumps, loads
+from django.db import DatabaseError
 from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
 from django.utils import formats, timezone
+from django.views.debug import ExceptionReporter
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.crm.hosted import USER_ENSURE_RESPONSE_SALT, USER_ENSURE_SALT
@@ -55,6 +58,7 @@ from weblate_web.payments.models import (
     CustomerOwnerInvitation,
     Payment,
 )
+from weblate_web.payments.utils import InvoiceEmailFormat
 from weblate_web.tests import TEST_CUSTOMER, cnb_mock_rates
 from weblate_web.utils import HOSTED_ORIGIN
 from weblate_web.zammad import create_dedicated_hosting_ticket, get_zammad_client
@@ -109,6 +113,205 @@ class BaseCRMTestCase(TestCase):
         self.assertTrue(user.has_perm("payments.view_customer"))
         self.assertFalse(user.has_perm("payments.change_customer"))
         return user
+
+
+class CRMInvoiceDeliveryTestCase(BaseCRMTestCase):
+    def setUp(self) -> None:
+        self.user = User.objects.create_superuser(username="delivery-admin")
+        self.client.force_login(self.user)
+
+    def test_staff_with_view_permission_cannot_send_invoice(self) -> None:
+        user = User.objects.create_user(username="invoice-viewer", is_staff=True)
+        user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="invoices", codename="view_invoice"
+            )
+        )
+        self.client.force_login(user)
+        invoice = Invoice.objects.create(
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+            customer=self.create_customer(),
+        )
+        url = invoice.get_absolute_url()
+        self.assertNotContains(self.client.get(url), 'name="send_invoice"')
+        response = self.client.post(
+            url,
+            {"send_invoice": "1", "recipient": "ap@example.com", "attachment": "pdf"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(STATIC_ROOT=Path(__file__).resolve().parents[1] / "static")
+    def test_invoice_delivery_sends_only_the_selected_attachment(self) -> None:
+        invoice = Invoice.objects.create(
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+            customer=self.create_customer(),
+        )
+        url = invoice.get_absolute_url()
+        recipient = "invoice-intake@straße.example"
+        smtp_recipient = "invoice-intake@xn--strae-oqa.example"
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            invoice.path.write_bytes(b"%PDF-invoice")
+            invoice.en_16931_xml_path.write_bytes(b"<invoice />")
+            response = self.client.get(url)
+            self.assertContains(
+                response, reverse("invoice-xml", kwargs={"pk": invoice.pk})
+            )
+            self.assertContains(response, "This form sends invoices by email only.")
+            form = response.context["delivery_form"]
+            self.assertEqual(form["attachment"].value(), InvoiceEmailFormat.BOTH)
+            invoice.customer.invoice_email_format = InvoiceEmailFormat.XML
+            invoice.customer.save(update_fields=["invoice_email_format"])
+            form = self.client.get(url).context["delivery_form"]
+            self.assertEqual(form["attachment"].value(), InvoiceEmailFormat.XML)
+            pdf = (invoice.filename, invoice.path.read_bytes(), "application/pdf")
+            xml = (
+                invoice.en_16931_xml_path.name,
+                invoice.en_16931_xml_path.read_bytes(),
+                "application/xml",
+            )
+            for file_format, attachments in (
+                (InvoiceEmailFormat.PDF, [pdf]),
+                (InvoiceEmailFormat.XML, [xml]),
+                (InvoiceEmailFormat.BOTH, [pdf, xml]),
+            ):
+                with self.subTest(file_format=file_format):
+                    response = self.client.post(
+                        url,
+                        {
+                            "send_invoice": "1",
+                            "recipient": recipient,
+                            "attachment": file_format,
+                        },
+                    )
+                    self.assertRedirects(response, url, fetch_redirect_response=False)
+                    message = mail.outbox[-1]
+                    self.assertEqual(message.to, [smtp_recipient])
+                    self.assertEqual(message.attachments, attachments)
+            invoice.customer.refresh_from_db()
+            self.assertEqual(
+                invoice.customer.invoice_email_format, InvoiceEmailFormat.XML
+            )
+            invoice.en_16931_xml_path.unlink()
+            response = self.client.get(url)
+            self.assertContains(response, "XML is unavailable for this invoice.")
+            self.assertEqual(
+                response.context["delivery_form"]["attachment"].value(), ""
+            )
+            response = self.client.post(
+                url, {"send_invoice": "1", "recipient": recipient, "attachment": "xml"}
+            )
+            self.assertContains(response, "Select a valid choice")
+            self.assertEqual(len(mail.outbox), 3)
+
+        self.assertEqual(
+            invoice.customer.interaction_set.filter(user=self.user).count(), 3
+        )
+
+    @override_settings(STATIC_ROOT=Path(__file__).resolve().parents[1] / "static")
+    def test_invoice_delivery_errors_do_not_send_or_log_recipient(self) -> None:
+        invoice = Invoice.objects.create(
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+            customer=self.create_customer(),
+        )
+        url = invoice.get_absolute_url()
+        recipient = "invoice-intake@example.com"
+        data = {"send_invoice": "1", "recipient": recipient, "attachment": "both"}
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            invoice.path.write_bytes(b"%PDF-invoice")
+            invoice.en_16931_xml_path.write_bytes(b"<invoice />")
+            read_bytes = Path.read_bytes
+            for unreadable in (invoice.path, invoice.en_16931_xml_path):
+
+                def read_attachment(path: Path, unreadable: Path = unreadable) -> bytes:
+                    if path == unreadable:
+                        raise PermissionError
+                    return read_bytes(path)
+
+                with (
+                    self.subTest(unreadable=unreadable.name),
+                    patch.object(Path, "read_bytes", read_attachment),
+                    self.assertLogs("weblate_web.crm.views", level="ERROR") as logs,
+                ):
+                    response = self.client.post(url, data, follow=True)
+                    self.assertContains(
+                        response, "Could not confirm that the email was sent"
+                    )
+                    self.assertIn("PermissionError", logs.output[0])
+
+            error = SMTPRecipientsRefused({recipient: (550, b"Mailbox rejected")})
+            with (
+                patch(
+                    "weblate_web.payments.utils.NotificationEmail.send",
+                    side_effect=error,
+                ),
+                self.assertLogs("weblate_web.crm.views", level="ERROR") as logs,
+            ):
+                response = self.client.post(url, data, follow=True)
+            self.assertContains(response, "Could not confirm that the email was sent")
+            self.assertIn("SMTPRecipientsRefused", logs.output[0])
+            self.assertNotIn(recipient, logs.output[0])
+            self.assertIsNone(logs.records[0].exc_info)
+        self.assertEqual(mail.outbox, [])
+        self.assertFalse(invoice.customer.interaction_set.exists())
+
+    @override_settings(
+        ADMINS=[("Admin", "admin@example.invalid")],
+        COMPRESS_ENABLED=False,
+        DEBUG=False,
+        STATIC_ROOT=Path(__file__).resolve().parents[1] / "static",
+    )
+    def test_invoice_delivery_redacts_recipient_in_django_error_reports(self) -> None:
+        invoice = Invoice.objects.create(
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+            customer=self.create_customer(),
+        )
+        recipient = "invoice-intake@straße.example"
+        smtp_recipient = "invoice-intake@xn--strae-oqa.example"
+        self.client.raise_request_exception = False
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+            patch.object(
+                Interaction,
+                "save",
+                autospec=True,
+                side_effect=DatabaseError("Could not save invoice interaction"),
+            ),
+        ):
+            invoice.path.write_bytes(b"%PDF-invoice")
+            response = self.client.post(
+                invoice.get_absolute_url(),
+                {"send_invoice": "1", "recipient": recipient, "attachment": "pdf"},
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(mail.outbox[0].to, [smtp_recipient])
+        admin_reports = [
+            message.body
+            for message in mail.outbox
+            if message.to == ["admin@example.invalid"]
+        ]
+        self.assertTrue(admin_reports)
+        for report in admin_reports:
+            self.assertIn("Could not save invoice interaction", report)
+        exc_info = getattr(response, "exc_info", None)
+        assert exc_info is not None
+        reporter = ExceptionReporter(response.wsgi_request, *exc_info)
+        html_report = reporter.get_traceback_html()
+        self.assertIn("notification_recipients", html_report)
+        for report in (*admin_reports, html_report):
+            self.assertNotIn(recipient, report)
+            self.assertNotIn(smtp_recipient, report)
 
 
 class CRMInvoiceSearchTestCase(BaseCRMTestCase):

@@ -33,7 +33,9 @@ from weblate_web.invoices.corrections import is_settled
 from weblate_web.invoices.forms import CustomerReferenceForm
 from weblate_web.invoices.models import Invoice, InvoiceKind, QuoteStatus
 from weblate_web.models import Package, Service, Subscription
+from weblate_web.payments.mailboxes import mailbox_address
 from weblate_web.payments.models import Customer, CustomerFollowUp, Payment
+from weblate_web.payments.utils import InvoiceEmailFormat, validate_email
 
 FINAL_INVOICE_CONFIRMATION_ERROR = gettext_lazy(
     "Please confirm that you want to issue a final invoice."
@@ -51,6 +53,49 @@ class InvoiceConfirmationForm(forms.Form):
         if not self.cleaned_data.get("confirm_invoice"):
             raise ValidationError(FINAL_INVOICE_CONFIRMATION_ERROR)
         return self.cleaned_data
+
+
+class InvoiceDeliveryForm(forms.Form):
+    recipient = forms.EmailField(
+        label=gettext_lazy("Invoice submission email"),
+        help_text=gettext_lazy("This form sends invoices by email only."),
+        validators=[validate_email],
+    )
+    attachment = forms.TypedChoiceField(
+        label=gettext_lazy("Invoice format"),
+        choices=InvoiceEmailFormat.choices,
+        coerce=InvoiceEmailFormat,
+        help_text=gettext_lazy(
+            "Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+        ),
+    )
+
+    def clean_recipient(self) -> str:
+        address = mailbox_address(self.cleaned_data["recipient"])
+        if address is None:
+            raise ValidationError(
+                gettext_lazy("Enter a valid e-mail address."), code="invalid"
+            )
+        return address
+
+    def __init__(self, *args, invoice: Invoice, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        preferred = InvoiceEmailFormat(invoice.customer.invoice_email_format)
+        if invoice.has_en_16931_xml:
+            self.initial["attachment"] = preferred
+            return
+
+        attachment = cast("forms.TypedChoiceField", self.fields["attachment"])
+        attachment.choices = [(InvoiceEmailFormat.PDF, InvoiceEmailFormat.PDF.label)]
+        attachment.help_text = gettext_lazy("XML is unavailable for this invoice.")
+        if preferred == InvoiceEmailFormat.XML:
+            attachment.choices = [
+                ("", gettext_lazy("Select a format")),
+                *attachment.choices,
+            ]
+            self.initial["attachment"] = ""
+        else:
+            self.initial["attachment"] = InvoiceEmailFormat.PDF
 
 
 class CRMSearchForm(forms.Form):

@@ -109,6 +109,7 @@ PRIVATE_KEYS = frozenset(
         "name",
         "pk",
         "pwd",
+        "recipient",
         "state",
         "tax",
         "user",

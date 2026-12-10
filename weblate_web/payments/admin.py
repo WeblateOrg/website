@@ -22,7 +22,9 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from django.contrib import admin
+from django.utils.translation import gettext_lazy
 
+from .forms import BILLING_PREFERENCE_FIELDS
 from .models import Customer, CustomerFollowUp, Payment
 
 if TYPE_CHECKING:
@@ -57,6 +59,25 @@ class CustomerAdmin(admin.ModelAdmin):
         "vat_validation_state",
         "vat_validation_error",
     )
+
+    def get_fieldsets(self, request: HttpRequest, obj: Customer | None = None):
+        fields = self.get_fields(request, obj)
+        return [
+            (
+                None,
+                {
+                    "fields": [
+                        field
+                        for field in fields
+                        if field not in BILLING_PREFERENCE_FIELDS
+                    ]
+                },
+            ),
+            (
+                gettext_lazy("Billing preferences"),
+                {"fields": BILLING_PREFERENCE_FIELDS},
+            ),
+        ]
 
 
 @admin.register(CustomerFollowUp)

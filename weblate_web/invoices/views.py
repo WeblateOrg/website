@@ -26,11 +26,26 @@ if TYPE_CHECKING:
     from weblate_web.views import AuthenticatedHttpRequest
 
 
+def invoice_xml_response(invoice: Invoice | None) -> FileResponse:
+    if invoice is None or not invoice.supports_en_16931:
+        raise Http404("Invoice XML not available")
+    path = invoice.en_16931_xml_path
+    try:
+        document = path.open("rb")
+    except OSError as error:
+        raise Http404("Invoice XML not available") from error
+    return FileResponse(
+        document, as_attachment=True, filename=path.name, content_type="application/xml"
+    )
+
+
 @login_required
 @user_passes_test(lambda u: u.is_staff)
 @permission_required("invoices.view_invoice", raise_exception=True)
-def download_invoice(request: AuthenticatedHttpRequest, pk: str):
+def download_invoice(request: AuthenticatedHttpRequest, pk: str, *, xml: bool = False):
     invoice = get_object_or_404(Invoice, pk=pk)
+    if xml:
+        return invoice_xml_response(invoice)
     if "receipt" in request.GET:
         if not invoice.is_paid:
             raise Http404("Receipt not available")

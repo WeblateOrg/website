@@ -230,10 +230,12 @@ def crm_staff_user(db) -> User:
 
 @pytest.fixture
 def crm_data(  # pylint: disable=redefined-outer-name
-    e2e_setup, crm_staff_user: User, tmp_path, monkeypatch: pytest.MonkeyPatch
+    e2e_setup, crm_staff_user: User, tmp_path, monkeypatch: pytest.MonkeyPatch, settings
 ) -> Iterator[CrmData]:
     """Create representative CRM data for list, detail, and action views."""
     monkeypatch.setattr(timezone, "now", lambda: FIXED_TIMESTAMP)
+    settings.INVOICES_PATH = tmp_path / "invoices"
+    settings.INVOICES_PATH.mkdir()
     original_storage_location = cast(
         "str | None", getattr(CRM_STORAGE, "_location", None)
     )
@@ -1346,6 +1348,7 @@ class TestCrmVisualCoverage:  # pylint: disable=redefined-outer-name
         self, page: Page, live_server, crm_data: CrmData
     ) -> None:
         """Convert a quote to an invoice and confirm a refund."""
+        crm_data.refund_invoice.generate_en_16931_xml()
         log_in(page, live_server, crm_data.staff)
 
         response = page.goto(
@@ -1383,6 +1386,13 @@ class TestCrmVisualCoverage:  # pylint: disable=redefined-outer-name
         )
         assert_loaded(page, response, "Refund invoice detail")
         assert page.get_by_role("heading", name="Confirm refund done").is_visible()
+        assert page.get_by_role("link", name="Download XML").is_visible()
+        assert (
+            page.get_by_role("combobox", name="Invoice format")
+            .locator("option", has_text="XML only")
+            .count()
+            == 1
+        )
         assert_summary_chips_same_height(page)
         capture(page, "refund-detail")
         page.fill('input[name="description"]', "Refunded by bank transfer")

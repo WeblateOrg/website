@@ -319,6 +319,10 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         assert not page.locator("text=Server Error").is_visible()
         assert not page.locator("text=Internal Server Error").is_visible()
 
+        preferences = page.get_by_role("group", name="Billing preferences")
+        assert preferences.get_by_label("Invoice email format").input_value() == "both"
+        assert preferences.get_by_label("Contact point").is_visible()
+        assert preferences.get_by_label("Accounting reference").is_visible()
         page.screenshot(
             path="test-results/purchase-flow-01-billing-form.png", full_page=True
         )

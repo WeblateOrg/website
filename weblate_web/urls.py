@@ -197,6 +197,12 @@ urlpatterns = [
         path("donate/edit/<int:pk>/", EditLinkView.as_view(), name="donate-edit"),
         path("donate/pay/<int:pk>/", donate_pay, name="donate-pay"),
         path("user/invoice/<uuid:pk>/", download_payment_invoice, name="user-invoice"),
+        path(
+            "user/invoice/<uuid:pk>/xml/",
+            download_payment_invoice,
+            {"xml": True},
+            name="user-invoice-xml",
+        ),
         path("donate/disable/<int:pk>/", disable_repeat, name="donate-disable"),
         path(
             "subscription/disable/<int:pk>/",
@@ -283,6 +289,12 @@ urlpatterns = [
             name="agreement-download",
         ),
         path("invoice/<uuid:pk>/pdf/", download_invoice, name="invoice-pdf"),
+        path(
+            "invoice/<uuid:pk>/xml/",
+            download_invoice,
+            {"xml": True},
+            name="invoice-xml",
+        ),
         path("invoice/<uuid:pk>/pay/", pay_invoice, name="invoice-pay"),
         # FOSDEM short link
         re_path(
