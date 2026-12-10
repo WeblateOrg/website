@@ -54,7 +54,7 @@ from weblate_web.const import (
 from weblate_web.utils import get_site_url
 
 from .mailboxes import mailbox_address
-from .utils import send_notification, validate_email
+from .utils import InvoiceEmailFormat, send_notification, validate_email
 from .validators import (
     VAT_VALIDITY_DAYS,
     is_vies_transient_validation_error,
@@ -284,6 +284,17 @@ class Customer(models.Model):
             "Line-level accounting code for the customer's internal invoice "
             "processing, such as a cost center, project, internal order, or GL "
             "account. Separate from the customer reference or purchase order number."
+        ),
+    )
+    invoice_email_format = models.CharField(
+        max_length=4,
+        choices=InvoiceEmailFormat,
+        default=InvoiceEmailFormat.BOTH,
+        db_default="both",
+        verbose_name=gettext_lazy("Invoice email format"),
+        help_text=gettext_lazy(
+            "Choose the invoice files included in billing emails. With XML only, "
+            "download payment receipts from your account."
         ),
     )
     upcoming_payment_notification_days = models.PositiveIntegerField(
@@ -619,6 +630,8 @@ class Customer(models.Model):
         invoice: Invoice | None = None,
         *,
         recipients: Sequence[str] | None = None,
+        sent_by: User | None = None,
+        invoice_attachment: InvoiceEmailFormat | None = None,
         **kwargs,
     ) -> None:
         # ruff:ignore[import-outside-top-level]
@@ -639,6 +652,9 @@ class Customer(models.Model):
             notification,
             notification_recipients,
             invoice=invoice,
+            invoice_format=invoice_attachment
+            or InvoiceEmailFormat(self.invoice_email_format),
+            invoice_only=invoice_attachment is not None,
             **kwargs,
         )
 
@@ -659,6 +675,7 @@ class Customer(models.Model):
         )
         interaction = self.interaction_set.create(
             origin=Interaction.Origin.EMAIL,
+            user=sent_by,
             summary=str(email.subject),
             content=content,
             details={

@@ -26,7 +26,10 @@
         <a href="{{ invoice.get_absolute_url }}">{% translate "View" %}</a>
         {% with download_url=invoice.get_download_url %}
           {% if download_url %}
-            <a href="{{ download_url }}">{% translate "Download" %}</a>
+            <a href="{{ download_url }}">{% translate "Download PDF" %}</a>
+            {% if invoice.has_en_16931_xml %}
+              <a href="{% url 'invoice-xml' pk=invoice.pk %}">{% translate "Download XML" %}</a>
+            {% endif %}
           {% endif %}
         {% endwith %}
       </div>

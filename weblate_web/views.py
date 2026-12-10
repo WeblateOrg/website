@@ -88,6 +88,7 @@ from weblate_web.hosted_services import (
 from weblate_web.hosted_users import sync_hosted_payload
 from weblate_web.invoice_requests import submit_invoice_request
 from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.invoices.views import invoice_xml_response
 from weblate_web.legal.models import Agreement, AgreementKind
 from weblate_web.models import (
     REWARD_LEVELS,
@@ -738,11 +739,8 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
     success_url = "/user/"
     form_class = CustomerForm
 
-    @transaction.atomic
-    def form_valid(self, form):
-        # Payment backends lock invoices before payments. Follow that order
-        # while also locking drafts that do not have a payment yet.
-        open_payments = Payment.objects.filter(
+    def get_open_payments(self):
+        return Payment.objects.filter(
             customer=self.object,
             state__in=(
                 Payment.NEW,
@@ -751,6 +749,31 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
                 Payment.ACCEPTED,
             ),
         )
+
+    @staticmethod
+    def payment_locks_billing_edit(payment: Payment) -> bool:
+        return is_payment_customer_locked(payment) or (
+            payment.draft_invoice_id is not None and payment.state != Payment.NEW
+        )
+
+    def is_billing_edit_locked(self) -> bool:
+        return any(
+            self.payment_locks_billing_edit(payment)
+            for payment in self.get_open_payments()
+            .filter(draft_invoice__isnull=False)
+            .select_related("draft_invoice")
+        )
+
+    def get_form(self, form_class=None):
+        if self.request.method == "POST" and self.is_billing_edit_locked():
+            raise Http404("Payment customer is not editable")
+        return super().get_form(form_class)
+
+    @transaction.atomic
+    def form_valid(self, form):
+        # Payment backends lock invoices before payments. Follow that order
+        # while also locking drafts that do not have a payment yet.
+        open_payments = self.get_open_payments()
         invoice_ids = [
             invoice_id
             for draft_id, paid_id in open_payments.values_list(
@@ -766,11 +789,8 @@ class EditCustomerView(CustomerBaseView, UpdateView):  # type: ignore[misc]
             .order_by("pk")
         )
         payments = list(open_payments.select_for_update().order_by("pk"))
-        for payment in payments:
-            if is_payment_customer_locked(payment) or (
-                payment.draft_invoice_id and payment.state != Payment.NEW
-            ):
-                raise Http404("Payment customer is not editable")
+        if any(self.payment_locks_billing_edit(payment) for payment in payments):
+            raise Http404("Payment customer is not editable")
 
         response = super().form_valid(form)
         # A draft can be created while the earlier rows are being locked.
@@ -899,7 +919,13 @@ class CompleteView(PaymentView):
                 return render(
                     request,
                     "payment/pending.html",
-                    {"object": backend.payment, "backend": backend},
+                    {
+                        "object": backend.payment,
+                        "backend": backend,
+                        "can_download_invoice": can_download_payment_invoice(
+                            request, backend.payment
+                        ),
+                    },
                 )
             return self.redirect_origin()
 
@@ -997,10 +1023,10 @@ def process_payment(request):
     return redirect(reverse("user"))
 
 
-def can_download_payment_invoice(
-    request: AuthenticatedHttpRequest, payment: Payment
-) -> bool:
+def can_download_payment_invoice(request: HttpRequest, payment: Payment) -> bool:
     user = request.user
+    if not user.is_authenticated:
+        return False
     if payment.customer.owners.filter(pk=user.pk).exists():
         return True
 
@@ -1011,7 +1037,9 @@ def can_download_payment_invoice(
 
 
 @login_required
-def download_payment_invoice(request: AuthenticatedHttpRequest, pk):
+def download_payment_invoice(
+    request: AuthenticatedHttpRequest, pk, *, xml: bool = False
+):
     payment = get_object_or_404(
         Payment.objects.select_related("customer", "draft_invoice", "paid_invoice"),
         pk=pk,
@@ -1020,8 +1048,12 @@ def download_payment_invoice(request: AuthenticatedHttpRequest, pk):
     if not can_download_payment_invoice(request, payment):
         raise Http404("Invoice not accessible to current user!")
 
+    invoice = payment.paid_invoice or payment.draft_invoice
+    if xml:
+        return invoice_xml_response(invoice)
+
     # New invoice model
-    if invoice := payment.paid_invoice or payment.draft_invoice:
+    if invoice:
         try:
             if payment.paid_invoice and "receipt" in request.GET:
                 if not invoice.is_paid:

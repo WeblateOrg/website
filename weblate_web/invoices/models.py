@@ -489,9 +489,6 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
     # Passed to payment
     extra = models.JSONField(default=dict, blank=True, encoder=DjangoJSONEncoder)
 
-    # Manual disabling of XML in invoices
-    generate_en_16931 = True
-
     objects = InvoiceQuerySet.as_manager()
 
     class Meta:
@@ -935,8 +932,8 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         # Validate accounting data before any document is written.
         self.get_tax_details()
         self.generate_money_s3_xml()
-        self.generate_en_16931_xml()
-        self.generate_pdf()
+        einvoice_xml = self.generate_en_16931_xml()
+        self.generate_pdf(einvoice_xml=einvoice_xml)
         self.queue_archive_upload()
 
     def generate_receipt(self) -> None:
@@ -1088,7 +1085,11 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
 
     @property
     def supports_en_16931(self) -> bool:
-        return (self.is_final or self.is_proforma) and self.generate_en_16931
+        return self.is_final or self.is_proforma
+
+    @property
+    def has_en_16931_xml(self) -> bool:
+        return self.supports_en_16931 and self.en_16931_xml_path.is_file()
 
     def get_buyer_trade_contact(self) -> TradeContact | None:
         if not self.customer.contact_point and not self.customer.email:
@@ -1368,9 +1369,12 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
     def get_en_16931_xml_string(self) -> str:
         return generate_xml(self.get_en_16931_xml(), indent=True)
 
-    def generate_en_16931_xml(self) -> None:
-        if self.supports_en_16931:
-            self.en_16931_xml_path.write_text(self.get_en_16931_xml_string())
+    def generate_en_16931_xml(self) -> str | None:
+        if not self.supports_en_16931:
+            return None
+        einvoice_xml = self.get_en_16931_xml_string()
+        self.en_16931_xml_path.write_text(einvoice_xml, encoding="utf-8")
+        return einvoice_xml
 
     def _generate_pdf(
         self,
@@ -1392,13 +1396,17 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
             factur_x=bool(attachments),
         )
 
-    def generate_pdf(self) -> None:
+    def generate_pdf(self, *, einvoice_xml: str | None = None) -> None:
         """Render invoice as PDF."""
         attachments: list[Attachment] = []
         if self.supports_en_16931:
             attachments = [
                 Attachment(
-                    string=self.get_en_16931_xml_string(),
+                    string=(
+                        self.get_en_16931_xml_string()
+                        if einvoice_xml is None
+                        else einvoice_xml
+                    ),
                     base_url="factur-x.xml",
                     description="Factur-x invoice",
                 )

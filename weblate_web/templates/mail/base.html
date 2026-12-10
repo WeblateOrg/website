@@ -236,6 +236,11 @@ p {
               {{ subject }}
             </h1>
             {% block content %}{% endblock %}
+            {% if invoice_xml_missing %}
+              <p>{% translate "The invoice XML could not be attached. Please contact billing for a copy." %}</p>
+            {% elif invoice_missing %}
+              <p>{% translate "The invoice could not be attached. Please contact billing for a copy." %}</p>
+            {% endif %}
 
           </div>
           <div class="footer" style="clear:both">

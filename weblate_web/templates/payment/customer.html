@@ -11,38 +11,39 @@
     <div class="row">
       <div class="wrap">
         <h1 class="section-title min-m">{% translate "Your billing information" %}</h1>
-        <div class="payment-form">
-          <form method="post">
-            {% csrf_token %}
-            {% for field in form %}
-              {% if not field.is_hidden %}
+        {% if view.is_billing_edit_locked %}
+          <p>{% translate "Billing information is locked while a payment is in progress." %}</p>
+          <p>{% include "snippets/customer_address.html" with customer=object only %}</p>
+          <p>{% translate "Invoice email format" %} {{ object.get_invoice_email_format_display }}</p>
+        {% else %}
+          <div class="payment-form">
+            <form method="post">
+              {% csrf_token %}
+              {% for field in form.hidden_fields %}
+                {{ field.errors }}
+                {{ field }}
+              {% endfor %}
+              {% for field in form.billing_details_fields %}
                 {% if form.is_conference_guest and field.name == "vat" %}
                   <details>
                     <summary>{% translate "Need a proper invoice? Click here to fill in the billing details." %}</summary>
                 {% endif %}
-                <div class="form-line">
-                  <div class="line-left">{{ field.label }}</div>
-                  <div class="line-right">
-                    {{ field.errors }}
-                    {{ field }}
-                    {% if field.help_text %}
-                      <p class="help">{{ field.help_text|safe }}</p>
-                    {% endif %}
-                  </div>
-                  <div class="clear"></div>
-                </div>
+                {% include "payment/customer-field.html" with field=field only %}
                 {% if form.is_conference_guest and field.name == "email" %}
                   </details>
                 {% endif %}
-              {% else %}
-                {{ field.errors }}
-                {{ field }}
-              {% endif %}
-            {% endfor %}
-            <div class="payment-pick"></div>
-            <input type="submit" class="button center make-payment" value="{% translate "Save" %}" />
-          </form>
-        </div>
+              {% endfor %}
+              <fieldset>
+                <legend>{% translate "Billing preferences" %}</legend>
+                {% for field in form.billing_preference_fields %}
+                  {% include "payment/customer-field.html" with field=field only %}
+                {% endfor %}
+              </fieldset>
+              <div class="payment-pick"></div>
+              <input type="submit" class="button center make-payment" value="{% translate "Save" %}" />
+            </form>
+          </div>
+        {% endif %}
       </div>
     </div>
   </section>

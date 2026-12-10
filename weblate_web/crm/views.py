@@ -46,6 +46,7 @@ from django.utils.decorators import method_decorator
 from django.utils.functional import cached_property
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext, gettext_noop, override
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.generic import DetailView, ListView, TemplateView
 
 from weblate_web.categories import ServiceCategory, category_from_metadata
@@ -57,6 +58,7 @@ from weblate_web.crm.forms import (
     DuplicateInvoiceForm,
     InvoiceConfirmationForm,
     InvoiceCorrectionForm,
+    InvoiceDeliveryForm,
     ManualInteractionForm,
     QuoteStatusForm,
     RefundConfirmationForm,
@@ -648,6 +650,7 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
     convert_permission = "invoices.add_invoice"
     refund_permission = CORRECTION_PERMISSION
     quote_status_permission = "invoices.change_invoice"
+    delivery_permission = "invoices.change_invoice"
     title = "Invoice detail"
 
     def get_title(self) -> str:
@@ -706,6 +709,13 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
         ).order_by("-created", "pk")
         context["invoice_kind_quote"] = int(InvoiceKind.QUOTE)
         context["invoice_kind_invoice"] = int(InvoiceKind.INVOICE)
+        if self.object.supports_en_16931 and self.request.user.has_perm(
+            self.delivery_permission
+        ):
+            context["delivery_form"] = InvoiceDeliveryForm(
+                self.request.POST if "send_invoice" in self.request.POST else None,
+                invoice=self.object,
+            )
         if self.can_convert() and self.can_convert_permission():
             context["convert_form"] = CustomerReferenceForm(
                 self.request.POST if self.request.method == "POST" else None,
@@ -953,8 +963,51 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
         show_form_errors(self.request, refund_form)
         return self.get(request, *args, **kwargs)
 
+    # Mail and interaction storage can carry the address in downstream frames.
+    @sensitive_variables()
+    def handle_delivery_post(self, request: AuthenticatedHttpRequest):
+        if not request.user.has_perm(self.delivery_permission):
+            raise PermissionDenied
+        if not self.object.supports_en_16931:
+            raise Http404("Invoice delivery not available")
+        form = InvoiceDeliveryForm(request.POST, invoice=self.object)
+        if not form.is_valid():
+            return self.get(request)
+
+        recipient = form.cleaned_data["recipient"]
+        try:
+            self.object.customer.send_notification(
+                "invoice_delivery",
+                invoice=self.object,
+                recipients=[recipient],
+                sent_by=request.user,
+                invoice_attachment=form.cleaned_data["attachment"],
+                invoice_number=self.object.number,
+            )
+        except OSError as error:
+            failure_type = type(error).__name__
+        else:
+            messages.success(
+                request,
+                gettext("Invoice emailed to %(recipient)s.") % {"recipient": recipient},
+            )
+            return redirect(self.object)
+
+        # SMTP errors can contain the address even in captured stack-frame locals.
+        LOGGER.error("Could not confirm invoice email delivery (%s)", failure_type)
+        messages.error(
+            request,
+            gettext(
+                "Could not confirm that the email was sent. Check before resending."
+            ),
+        )
+        return redirect(self.object)
+
+    @method_decorator(sensitive_post_parameters("recipient"))
     def post(self, request, *args, **kwargs):
         self.object = self.get_object()
+        if "send_invoice" in request.POST:
+            return self.handle_delivery_post(request)
         if {
             "issue_correction",
             "correct_duplicate",

@@ -26,6 +26,7 @@ weblate/utils/validators.py and weblate/utils/fields.py.
 
 from __future__ import annotations
 
+import logging
 import re
 from email.mime.image import MIMEImage
 from email.utils import make_msgid
@@ -37,8 +38,9 @@ from django.core.exceptions import ValidationError
 from django.core.mail import EmailMultiAlternatives
 from django.core.mail.message import SafeMIMEMultipart
 from django.core.validators import validate_email as validate_email_django
+from django.db.models import TextChoices
 from django.template.loader import render_to_string
-from django.utils.translation import get_language, get_language_bidi
+from django.utils.translation import get_language, get_language_bidi, gettext_lazy
 from django.utils.translation import gettext as _
 from html2text import HTML2Text
 
@@ -49,6 +51,15 @@ if TYPE_CHECKING:
     from email.message import Message
 
     from weblate_web.invoices.models import Invoice
+
+LOGGER = logging.getLogger(__name__)
+
+
+class InvoiceEmailFormat(TextChoices):
+    BOTH = "both", gettext_lazy("PDF + XML")
+    PDF = "pdf", gettext_lazy("PDF only")
+    XML = "xml", gettext_lazy("XML only")
+
 
 # Reject some suspicious e-mail addresses, based on checks enforced by Exim MTA
 EMAIL_BLACKLIST = re.compile(r"^([./|]|.*([@%!`#&?]|/\.\./))")
@@ -95,12 +106,80 @@ class NotificationEmail(EmailMultiAlternatives):
         return message
 
 
+def attach_invoice_file(
+    email: EmailMultiAlternatives, path: Path, mimetype: str, *, invoice_only: bool
+) -> bool:
+    try:
+        contents = path.read_bytes()
+    except OSError as error:
+        if invoice_only:
+            raise
+        failure_type = type(error).__name__
+    else:
+        email.attach(path.name, contents, mimetype)
+        return True
+
+    LOGGER.error("Could not read billing attachment %s (%s)", path.name, failure_type)
+    return False
+
+
+def attach_invoice_documents(
+    email: EmailMultiAlternatives,
+    invoice: Invoice | None,
+    invoice_format: InvoiceEmailFormat,
+    *,
+    invoice_only: bool,
+) -> tuple[bool, bool]:
+    """Return whether an invoice was attached and whether it is missing."""
+    if invoice is None or invoice.is_draft:
+        return False, False
+
+    pdf_attached = False
+    # XML-only delivery also omits the PDF receipt. Conference guests who
+    # choose it can obtain a receipt only through customer care.
+    if invoice_format != InvoiceEmailFormat.XML:
+        pdf_attached = attach_invoice_file(
+            email, invoice.path, "application/pdf", invoice_only=invoice_only
+        )
+        if not invoice_only and invoice.is_paid:
+            attach_invoice_file(
+                email,
+                invoice.receipt_path,
+                "application/pdf",
+                invoice_only=False,
+            )
+
+    xml_attached = False
+    if invoice_format != InvoiceEmailFormat.PDF:
+        if invoice.supports_en_16931:
+            xml_attached = attach_invoice_file(
+                email,
+                invoice.en_16931_xml_path,
+                "application/xml",
+                invoice_only=invoice_only,
+            )
+        elif invoice_only:
+            raise FileNotFoundError("Invoice XML not available")
+
+    invoice_attached = pdf_attached or xml_attached
+    return invoice_attached, not invoice_attached
+
+
 def send_notification(
     notification: str,
     recipients: Sequence[str],
     invoice: Invoice | None = None,
+    *,
+    invoice_format: InvoiceEmailFormat = InvoiceEmailFormat.BOTH,
+    invoice_only: bool = False,
     **kwargs,
 ) -> EmailMultiAlternatives:
+    context = {
+        "LANGUAGE_CODE": get_language(),
+        "LANGUAGE_BIDI": get_language_bidi(),
+    }
+    context.update(kwargs)
+
     # HTML to text conversion
     html2text = HTML2Text(bodywidth=78)
     html2text.wrap_links = False
@@ -119,11 +198,17 @@ def send_notification(
     )
 
     # Context and subject
-    context = {
-        "LANGUAGE_CODE": get_language(),
-        "LANGUAGE_BIDI": get_language_bidi(),
-    }
-    context.update(kwargs)
+    email = NotificationEmail(from_email=COMPANY_BILLING_EMAIL, to=recipients)
+    invoice_attached, invoice_missing = attach_invoice_documents(
+        email, invoice, invoice_format, invoice_only=invoice_only
+    )
+    if invoice is not None:
+        context.update(
+            invoice_attached=invoice_attached,
+            invoice_missing=invoice_missing,
+            invoice_xml_missing=invoice_missing
+            and invoice_format == InvoiceEmailFormat.XML,
+        )
     subject = render_to_string(f"mail/{notification}_subject.txt", context).strip()
     context["subject"] = subject
 
@@ -131,25 +216,12 @@ def send_notification(
     body = render_to_string(f"mail/{notification}.html", context).strip()
 
     # Prepare e-mail
-    email = NotificationEmail(
-        subject,
-        html2text.handle(body),
-        COMPANY_BILLING_EMAIL,
-        recipients,
-    )
+    email.subject = subject
+    email.body = html2text.handle(body)
     email.inline_images = images
     for name, _content, cid in images:
         body = body.replace(f"cid:{name}@cid.weblate.org", f"cid:{cid[1:-1]}")
     email.attach_alternative(body, "text/html")
-    # Include invoice PDF if exists
-    if invoice is not None and not invoice.is_draft:
-        email.attach(invoice.filename, invoice.path.read_bytes(), "application/pdf")
-        if invoice.is_paid:
-            email.attach(
-                invoice.receipt_filename,
-                invoice.receipt_path.read_bytes(),
-                "application/pdf",
-            )
     if recipients:
         email.send()
     return email

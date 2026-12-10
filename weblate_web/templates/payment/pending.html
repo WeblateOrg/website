@@ -45,10 +45,27 @@
                   <div class="clear"></div>
                 </div>
               {% endfor %}
-              {% if object.paid_invoice or object.draft_invoice %}
-                <a class="button center make-payment"
-                   href="{% url 'user-invoice' pk=object.pk %}">{% translate "Download pro forma invoice" %}</a>
-              {% endif %}
+              {% with invoice=object.paid_invoice|default:object.draft_invoice %}
+                {% if invoice and can_download_invoice %}
+                  <a class="button center make-payment" href="{% url 'user-invoice' pk=object.pk %}">
+                    {% if invoice.is_proforma %}
+                      {% translate "Download pro forma invoice (PDF)" %}
+                    {% else %}
+                      {% translate "Download invoice (PDF)" %}
+                    {% endif %}
+                  </a>
+                  {% if invoice.has_en_16931_xml %}
+                    <a class="button center make-payment"
+                       href="{% url 'user-invoice-xml' pk=object.pk %}">
+                      {% if invoice.is_proforma %}
+                        {% translate "Download pro forma invoice (XML)" %}
+                      {% else %}
+                        {% translate "Download invoice XML (EN 16931 CII)" %}
+                      {% endif %}
+                    </a>
+                  {% endif %}
+                {% endif %}
+              {% endwith %}
             </div>
           </div>
         {% else %}

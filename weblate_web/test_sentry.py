@@ -59,6 +59,7 @@ INVOICE_URL = "/en/invoice/6db168fa-c059-4515-ad85-aced344db5a0/pay/"
 SAMPLED_HEADER = "0123456789abcdef0123456789abcdef-0123456789abcdef-1"
 FORM_VALUE = "synthetic-form-value"
 LOCAL_VALUE = "synthetic-local-value"
+LOCAL_RECIPIENT = "synthetic-local-recipient@example.invalid"
 SIGNED_PAYLOAD = "synthetic-signed-user-payload:1:synthetic-invalid-signature"
 
 
@@ -192,7 +193,9 @@ def test_sentry_startup(startup: str) -> None:
 @csrf_exempt
 def failing_view(request: HttpRequest) -> HttpResponse:
     diagnostic = LOCAL_VALUE
+    recipient = LOCAL_RECIPIENT
     assert request.POST["value"] == FORM_VALUE
+    assert recipient != request.POST["recipient"]
     msg = f"Sentry test request failed ({len(diagnostic)})"
     raise RuntimeError(msg)
 
@@ -232,6 +235,7 @@ def assert_request_envelopes(envelopes: list[Envelope]) -> None:
                 "value": FORM_VALUE,
                 "password": "synthetic-password-value",
                 "email": "synthetic-email-value@example.invalid",
+                "recipient": "synthetic-post-recipient@example.invalid",
             },
             secure=True,
             HTTP_COOKIE="test=synthetic-cookie-value",
@@ -316,6 +320,8 @@ def assert_request_envelopes(envelopes: list[Envelope]) -> None:
         b"synthetic-oauth-value",
         b"synthetic-password-value",
         b"synthetic-email-value",
+        b"synthetic-post-recipient",
+        LOCAL_RECIPIENT.encode(),
         b"synthetic-cookie-value",
         b"synthetic-auth-value",
         b"192.0.2.25",

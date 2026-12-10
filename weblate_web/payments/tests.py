@@ -56,7 +56,7 @@ from weblate_web.tests import (
     thepay_mock_create_payment,
     thepay_mock_payment,
 )
-from weblate_web.utils import PAYMENTS_ORIGIN
+from weblate_web.utils import FOSDEM_ORIGIN, PAYMENTS_ORIGIN
 
 from .backends import (
     FioBank,
@@ -74,7 +74,7 @@ from .models import (
     CustomerFollowUp,
     Payment,
 )
-from .utils import send_notification
+from .utils import InvoiceEmailFormat, send_notification
 from .validators import validate_vatin
 
 if TYPE_CHECKING:
@@ -251,12 +251,21 @@ class NotificationEmailTest(SimpleTestCase):
             invoice.receipt_filename = "receipt.pdf"
             invoice.path = Path(directory) / invoice.filename
             invoice.receipt_path = Path(directory) / invoice.receipt_filename
+            invoice.en_16931_xml_path = Path(directory) / "invoice.einvoice.xml"
+            invoice.supports_en_16931 = True
             invoice.path.write_bytes(b"%PDF-1.4 invoice")
             invoice.receipt_path.write_bytes(b"%PDF-1.4 receipt")
-            for draft, paid in ((True, False), (False, False), (False, True)):
-                with self.subTest(draft=draft, paid=paid):
+            for draft, paid, xml in (
+                (True, False, False),
+                (False, False, False),
+                (False, False, True),
+                (False, True, True),
+            ):
+                with self.subTest(draft=draft, paid=paid, xml=xml):
                     invoice.is_draft = draft
                     invoice.is_paid = paid
+                    if xml:
+                        invoice.en_16931_xml_path.write_bytes(b"<invoice />")
                     outgoing = send_notification("payment_failed", [], invoice=invoice)
                     message = BytesParser(policy=policy.default).parsebytes(
                         outgoing.message().as_bytes()
@@ -282,10 +291,15 @@ class NotificationEmailTest(SimpleTestCase):
                     paths = [invoice.path]
                     if paid:
                         paths.append(invoice.receipt_path)
+                    if xml:
+                        paths.append(invoice.en_16931_xml_path)
                     self.assertEqual(len(attachments), len(paths))
                     for attachment, path in zip(attachments, paths, strict=True):
                         self.assertEqual(
-                            attachment.get_content_type(), "application/pdf"
+                            attachment.get_content_type(),
+                            "application/xml"
+                            if path.suffix == ".xml"
+                            else "application/pdf",
                         )
                         self.assertEqual(
                             attachment.get_content_disposition(), "attachment"
@@ -312,6 +326,163 @@ class NotificationEmailTest(SimpleTestCase):
         self.assertIn(subject, plain.get_content())
         self.assertIn(subject, html.get_content())
         self.assertEqual(len(mail.outbox), 0)
+
+
+@override_settings(STATIC_ROOT=Path(__file__).resolve().parents[1] / "static")
+class InvoiceEmailPreferenceTest(TestCase):
+    def test_conference_guest_can_choose_xml_only(self) -> None:
+        customer = Customer.objects.create(
+            name="Conference donor",
+            email="guest@example.com",
+            origin=FOSDEM_ORIGIN,
+            user_id=-1,
+        )
+        form = CustomerForm(
+            data={
+                "name": customer.name,
+                "country": "CZ",
+                "email": customer.email,
+                "invoice_email_format": InvoiceEmailFormat.XML,
+            },
+            instance=customer,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIn(
+            "contact customer care", form.fields["invoice_email_format"].help_text
+        )
+        form.save()
+        invoice = Invoice.objects.create(
+            customer=customer, kind=InvoiceKind.INVOICE, category=ServiceCategory.DONATE
+        )
+        payment = Payment.objects.create(
+            customer=customer, paid_invoice=invoice, amount=1
+        )
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            path = invoice.en_16931_xml_path
+            path.write_bytes(b"<invoice />")
+            customer.send_notification(
+                "payment_completed", invoice=invoice, payment=payment
+            )
+        self.assertEqual(
+            mail.outbox[-1].attachments,
+            [(path.name, b"<invoice />", "application/xml")],
+        )
+
+    def test_automatic_invoice_email_respects_customer_format(self) -> None:
+        customer = Customer.objects.create(user_id=-1, email="billing@example.com")
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+        )
+        payment = Payment.objects.create(
+            customer=customer, paid_invoice=invoice, amount=1
+        )
+        self.assertEqual(customer.invoice_email_format, InvoiceEmailFormat.BOTH)
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            pdf = (invoice.filename, b"%PDF-invoice", "application/pdf")
+            receipt = (invoice.receipt_filename, b"%PDF-receipt", "application/pdf")
+            xml = (invoice.en_16931_xml_path.name, b"<invoice />", "application/xml")
+            invoice.path.write_bytes(pdf[1])
+            invoice.receipt_path.write_bytes(receipt[1])
+            invoice.en_16931_xml_path.write_bytes(xml[1])
+
+            for invoice_format, attachments in (
+                (InvoiceEmailFormat.BOTH, [pdf, receipt, xml]),
+                (InvoiceEmailFormat.PDF, [pdf, receipt]),
+                (InvoiceEmailFormat.XML, [xml]),
+            ):
+                with self.subTest(invoice_format=invoice_format):
+                    customer.invoice_email_format = invoice_format
+                    customer.save(update_fields=["invoice_email_format"])
+                    customer.refresh_from_db()
+                    customer.send_notification(
+                        "payment_completed", invoice=invoice, payment=payment
+                    )
+                    outgoing = mail.outbox[-1]
+                    self.assertEqual(outgoing.attachments, attachments)
+
+            invoice.en_16931_xml_path.unlink()
+            with self.assertLogs("weblate_web.payments.utils", level="ERROR") as logs:
+                customer.send_notification(
+                    "payment_completed", invoice=invoice, payment=payment
+                )
+            outgoing = mail.outbox[-1]
+            self.assertEqual(outgoing.attachments, [])
+            self.assertIn("The invoice XML could not be attached", outgoing.body)
+            self.assertNotIn(
+                "You will find an invoice for this payment attached", outgoing.body
+            )
+            self.assertIn(invoice.number, logs.output[0])
+
+    def test_automatic_invoice_email_sends_readable_attachments(self) -> None:
+        customer = Customer.objects.create(user_id=-1, email="billing@example.com")
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.HOSTING,
+        )
+        payment = Payment.objects.create(
+            customer=customer, paid_invoice=invoice, amount=1
+        )
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            pdf, receipt, xml = (
+                invoice.path,
+                invoice.receipt_path,
+                invoice.en_16931_xml_path,
+            )
+            for unreadable, invoice_format, expected_files in (
+                (xml, InvoiceEmailFormat.BOTH, [pdf, receipt]),
+                (pdf, InvoiceEmailFormat.BOTH, [receipt, xml]),
+                (receipt, InvoiceEmailFormat.BOTH, [pdf, xml]),
+                (pdf, InvoiceEmailFormat.PDF, [receipt]),
+                (xml, InvoiceEmailFormat.XML, []),
+            ):
+                with self.subTest(
+                    unreadable=unreadable.name, invoice_format=invoice_format
+                ):
+                    for path in (pdf, receipt, xml):
+                        if path == unreadable:
+                            path.mkdir()
+                        else:
+                            path.write_bytes(b"<invoice />" if path == xml else b"%PDF")
+                    customer.invoice_email_format = invoice_format
+                    with self.assertLogs(
+                        "weblate_web.payments.utils", level="ERROR"
+                    ) as logs:
+                        customer.send_notification(
+                            "payment_completed", invoice=invoice, payment=payment
+                        )
+                    outgoing = mail.outbox[-1]
+                    self.assertEqual(
+                        [attachment.filename for attachment in outgoing.attachments],
+                        [path.name for path in expected_files],
+                    )
+                    self.assertIn(unreadable.name, logs.output[0])
+                    self.assertIn("IsADirectoryError", logs.output[0])
+                    if invoice_format == InvoiceEmailFormat.PDF:
+                        self.assertIn(
+                            "The invoice could not be attached", outgoing.body
+                        )
+                        self.assertNotIn("You will find an invoice", outgoing.body)
+                    if invoice_format == InvoiceEmailFormat.XML:
+                        self.assertIn(
+                            "The invoice XML could not be attached", outgoing.body
+                        )
+                    for path in (pdf, receipt, xml):
+                        if path == unreadable:
+                            path.rmdir()
+                        else:
+                            path.unlink()
 
 
 class ModelTest(SimpleTestCase):
@@ -844,10 +1015,18 @@ class BackendTest(BackendBaseTestCase):
         self.assertEqual(message.get_content_type(), "multipart/mixed")
         alternative, *attachments = message.iter_parts()
         self.assertEqual(alternative.get_content_type(), "multipart/alternative")
-        self.assertEqual(len(attachments), 2)
-        for pdf in attachments:
-            self.assertEqual(pdf.get_content_type(), "application/pdf")
-            self.assertEqual(pdf.get_content_disposition(), "attachment")
+        self.assertEqual(
+            [part.get_content_type() for part in attachments],
+            ["application/pdf", "application/pdf", "application/xml"],
+        )
+        for part in attachments:
+            self.assertEqual(part.get_content_disposition(), "attachment")
+        invoice = Payment.objects.get(pk=self.payment.pk).paid_invoice
+        assert invoice is not None
+        self.assertEqual(
+            attachments[-1].get_payload(decode=True),
+            invoice.en_16931_xml_path.read_bytes(),
+        )
         plain, related = alternative.iter_parts()
         self.assertEqual(plain.get_content_type(), "text/plain")
         self.assertEqual(related.get_content_type(), "multipart/related")

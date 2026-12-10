@@ -12,16 +12,25 @@
   <td>{{ payment.get_amount_display|price_format:payment.get_currency_display }}</td>
   <td>
     {% if payment.paid_invoice or payment.draft_invoice or payment.invoice %}
-      <a href="{% url 'user-invoice' pk=payment.pk %}" class="link invoice-link">
-        {% if payment.paid_invoice %}
-          {{ payment.paid_invoice.filename }}
-        {% elif payment.draft_invoice %}
-          {{ payment.draft_invoice.filename }}
-        {% else %}
-          {{ payment.invoice_filename }}
+      {% with invoice=payment.paid_invoice|default:payment.draft_invoice %}
+        <a href="{% url 'user-invoice' pk=payment.pk %}" class="link invoice-link">
+          {% if invoice %}
+            {{ invoice.filename }}
+          {% else %}
+            {{ payment.invoice_filename }}
+          {% endif %}
+          <img src="{% static "img/Download.png" %}" alt="{% translate "Download invoice" %}" />
+        </a>
+        {% if invoice.has_en_16931_xml %}
+          <a href="{% url 'user-invoice-xml' pk=payment.pk %}" class="link invoice-link">
+            {% if invoice.is_proforma %}
+              {% translate "Download pro forma invoice (XML)" %}
+            {% else %}
+              {% translate "Download invoice XML (EN 16931 CII)" %}
+            {% endif %}
+          </a>
         {% endif %}
-        <img src="{% static "img/Download.png" %}" alt="{% translate "Download invoice" %}" />
-      </a>
+      {% endwith %}
       {% if payment.paid_invoice.is_paid %}
         <a href="{% url 'user-invoice' pk=payment.pk %}?receipt=1"
            class="link invoice-link">

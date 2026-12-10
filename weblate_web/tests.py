@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -1429,6 +1430,25 @@ class PaymentCustomerAccessTest(UserTestCase):
             self.assertEqual(payment.amount, 121)
             self.assertEqual(payment.requested_amount, 121)
 
+    @override("en")
+    def test_account_customer_edit_saves_invoice_email_format(self) -> None:
+        customer = self.create_customer(self.login())
+        url = reverse("edit-customer", kwargs={"pk": customer.pk})
+        self.assertContains(self.client.get(url), "Billing preferences")
+        for invoice_format in ("pdf", "both", "xml"):
+            with self.subTest(invoice_format=invoice_format):
+                response = self.client.post(
+                    url, {**self.edit_data, "invoice_email_format": invoice_format}
+                )
+                self.assertEqual(response.status_code, 302)
+                customer.refresh_from_db()
+                self.assertEqual(customer.invoice_email_format, invoice_format)
+
+        response = self.client.post(url, self.edit_data)
+        self.assertEqual(response.status_code, 302)
+        customer.refresh_from_db()
+        self.assertEqual(customer.invoice_email_format, "xml")
+
     def test_account_customer_edit_rejects_final_invoice_payment(self) -> None:
         owner = self.login()
         customer = self.create_customer(owner)
@@ -1458,17 +1478,19 @@ class PaymentCustomerAccessTest(UserTestCase):
             customer
         )
         with override("en"):
+            url = reverse("edit-customer", kwargs={"pk": customer.pk})
             for state in (Payment.PENDING, Payment.REJECTED, Payment.ACCEPTED):
                 with self.subTest(state=state):
                     payment.state = state
                     payment.save(update_fields=["state"])
-                    response = self.client.post(
-                        reverse("edit-customer", kwargs={"pk": customer.pk}),
-                        {**self.edit_data, "country": "US"},
-                    )
+                    response = self.client.get(url)
+                    self.assertContains(response, "Billing information is locked")
+                    self.assertNotContains(response, 'name="invoice_email_format"')
+                    response = self.client.post(url, {"invoice_email_format": "xml"})
                     self.assertEqual(response.status_code, 404)
         customer.refresh_from_db()
         self.assertEqual(customer.name, "Original Customer")
+        self.assertEqual(customer.invoice_email_format, "both")
 
     def test_customer_edit_recalculates_fixed_donation_from_request(self) -> None:
         owner = self.login()
@@ -2272,10 +2294,11 @@ class HostedBillingMigrationTest(TransactionTestCase):
         leaves = executor.loader.graph.leaf_nodes()
         executor.migrate([previous])
         try:
-            historical = executor.loader.project_state([previous]).apps.get_model(
-                "weblate_web", "Service"
+            apps = executor.loader.project_state([previous]).apps
+            historical = apps.get_model("weblate_web", "Service")
+            customer = apps.get_model("payments", "Customer").objects.create(
+                origin=PAYMENTS_ORIGIN, user_id=-1
             )
-            customer = Customer.objects.create(origin=PAYMENTS_ORIGIN, user_id=-1)
             first = historical.objects.create(customer_id=customer.pk, hosted_billing=0)
             second = historical.objects.create(
                 customer_id=customer.pk, hosted_billing=0
@@ -2893,6 +2916,18 @@ class PaymentsTest(FakturaceTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Content-Type"], "application/pdf")
 
+        response = self.client.get(
+            reverse("user-invoice-xml", kwargs={"pk": payment.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Type"], "application/xml")
+        invoice = Payment.objects.get(pk=payment.pk).paid_invoice
+        assert invoice is not None
+        self.assertEqual(
+            b"".join(cast("FileResponse", response)),
+            invoice.en_16931_xml_path.read_bytes(),
+        )
+
     def test_user_invoice_denies_other_payment_customer(self) -> None:
         user = self.create_user()
         other_user = User.objects.create_user(
@@ -2927,8 +2962,10 @@ class PaymentsTest(FakturaceTestCase):
         )
 
         self.client.force_login(other_user)
-        response = self.client.get(reverse("user-invoice", kwargs={"pk": payment.pk}))
-        self.assertEqual(response.status_code, 404)
+        for route in ("user-invoice", "user-invoice-xml"):
+            with self.subTest(route=route):
+                response = self.client.get(reverse(route, kwargs={"pk": payment.pk}))
+                self.assertEqual(response.status_code, 404)
 
     def test_user_invoice_denies_other_pending_payment_customer(self) -> None:
         user = self.create_user()
@@ -2967,6 +3004,60 @@ class PaymentsTest(FakturaceTestCase):
         response = self.client.get(reverse("user-invoice", kwargs={"pk": payment.pk}))
         self.assertEqual(response.status_code, 404)
 
+    @override("en")
+    def test_pending_payment_only_shows_invoice_links_to_authorized_users(self) -> None:
+        owner = self.create_user()
+        service_owner = User.objects.create_user(username="service-owner")
+        other_user = User.objects.create_user(username="unrelated")
+        customer = Customer.objects.create(user_id=owner.pk, origin=HOSTED_ORIGIN)
+        customer.owners.add(owner)
+        service_customer = Customer.objects.create(
+            user_id=service_owner.pk, origin=HOSTED_ORIGIN
+        )
+        service_customer.owners.add(service_owner)
+        Package.objects.get_or_create(name="community", defaults={"price": 0})
+        service = Service.objects.create(customer=service_customer)
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.PROFORMA,
+            category=ServiceCategory.HOSTING,
+        )
+        payment = Payment.objects.create(
+            customer=customer,
+            amount=100,
+            backend="fio-bank",
+            state=Payment.PENDING,
+            draft_invoice=invoice,
+        )
+        Subscription.objects.create(
+            service=service,
+            payment=payment,
+            package=Package.objects.create(name="pending-test", price=100),
+            expires=timezone.now(),
+        )
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(INVOICES_PATH=Path(directory)),
+        ):
+            invoice.en_16931_xml_path.write_bytes(b"<invoice />")
+            for user, authorized in (
+                (None, False),
+                (other_user, False),
+                (owner, True),
+                (service_owner, True),
+            ):
+                with self.subTest(user=user):
+                    if user is not None:
+                        self.client.force_login(user)
+                    response = self.client.get(payment.get_complete_url())
+                    self.assertContains(response, "Payment Instructions")
+                    for route in ("user-invoice", "user-invoice-xml"):
+                        href = reverse(route, args=[payment.pk])
+                        if authorized:
+                            self.assertContains(response, f'href="{href}"')
+                        else:
+                            self.assertNotContains(response, f'href="{href}"')
+
     def test_staff_invoice_requires_permission(self) -> None:
         user = self.login()
         user.is_staff = True
@@ -2982,6 +3073,8 @@ class PaymentsTest(FakturaceTestCase):
         for suffix in ("", "?receipt=1"):
             with self.subTest(suffix=suffix):
                 self.assertEqual(self.client.get(url + suffix).status_code, 403)
+        xml_url = reverse("invoice-xml", kwargs={"pk": invoice.pk})
+        self.assertEqual(self.client.get(xml_url).status_code, 403)
 
         user.user_permissions.add(
             Permission.objects.get(
@@ -2992,6 +3085,12 @@ class PaymentsTest(FakturaceTestCase):
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(b"".join(cast("FileResponse", response)), b"%PDF-invoice")
+        with patch("pathlib.Path.open", return_value=BytesIO(b"<invoice />")):
+            response = self.client.get(xml_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(cast("FileResponse", response)), b"<invoice />")
+        with patch("pathlib.Path.open", side_effect=FileNotFoundError):
+            self.assertEqual(self.client.get(xml_url).status_code, 404)
 
     def test_staff_agreement_requires_permission_or_ownership(self) -> None:
         user = self.login()

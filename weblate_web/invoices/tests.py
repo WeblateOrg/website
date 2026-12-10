@@ -1228,8 +1228,7 @@ class InvoiceTestCase(UserTestCase):  # ruff:ignore[too-many-public-methods]
             backend="thepay2-card",
             state=Payment.ACCEPTED,
         )
-        invoice.generate_en_16931_xml()
-        invoice.generate_pdf()
+        invoice.generate_files()
         reader = PdfReader(invoice.path)
         self.assertEqual(
             reader.attachments["factur-x.xml"], [invoice.en_16931_xml_path.read_bytes()]

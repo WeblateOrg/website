@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.utils.translation import override
 
 from .invitations import get_invitation_token
-from .models import Customer, CustomerOwnerInvitation
+from .models import CustomerOwnerInvitation
 
 
 class OwnerInvitationMigrationTest(TransactionTestCase):
@@ -30,13 +30,14 @@ class OwnerInvitationMigrationTest(TransactionTestCase):
         executor.migrate([previous])
         historical = executor.loader.project_state([previous]).apps
         invitations = historical.get_model("payments", "CustomerOwnerInvitation")
+        customers = historical.get_model("payments", "Customer")
 
         owner = User.objects.create_user(username="owner", email="owner@example.com")
         recipient = User.objects.create_user(
             username="recipient", email="recipient@example.com"
         )
-        customer = Customer.objects.create(name="Customer", user_id=owner.pk)
-        customer.owners.add(owner)
+        customer = customers.objects.create(name="Customer", user_id=owner.pk)
+        customer.owners.add(owner.pk)
         now = timezone.now()
         pending = invitations.objects.create(
             customer_id=customer.pk,

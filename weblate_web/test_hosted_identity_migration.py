@@ -16,7 +16,6 @@ from social_django.models import UserSocialAuth
 
 from weblate_web.hosted_users import EMAIL_ALLOCATION_LOCK_KEY
 from weblate_web.models import ExternalSyncState, HostedIdentity
-from weblate_web.payments.models import Customer
 
 
 class HostedIdentityMigrationTest(TransactionTestCase):
@@ -34,10 +33,11 @@ class HostedIdentityMigrationTest(TransactionTestCase):
         ContentType.objects.clear_cache()
 
     def migrate(self, target: tuple[str, str]):
+        targets = [target, ("payments", "0010_alter_customer_vat")]
         executor = MigrationExecutor(connection)
-        executor.migrate([target])
+        executor.migrate(targets)
         ContentType.objects.clear_cache()
-        return executor.loader.project_state([target]).apps
+        return executor.loader.project_state(targets).apps
 
     def test_preserves_identity_and_permissions_in_both_directions(self) -> None:
         historical = self.migrate(self.previous)
@@ -56,8 +56,10 @@ class HostedIdentityMigrationTest(TransactionTestCase):
         social = UserSocialAuth.objects.create(
             provider="weblate", uid="42", id_key="sub", user=user
         )
-        customer = Customer.objects.create(name="Existing customer", user_id=user.pk)
-        customer.owners.add(user)
+        customer = historical.get_model("payments", "Customer").objects.create(
+            name="Existing customer", user_id=user.pk
+        )
+        customer.owners.add(user.pk)
         for key in ("hosted-users", EMAIL_ALLOCATION_LOCK_KEY):
             ExternalSyncState.objects.create(key=key, cursor="preserved-cursor")
 
