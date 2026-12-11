@@ -150,7 +150,10 @@ class Audit:
     ) -> tuple[Service | None, int | None]:
         if service:
             customer = service.customer_id
-            validate_linked_payments(customer, refs)
+            event_only = sorted(set(row["received"]) - row["references"].keys())
+            validate_linked_payments(
+                customer, [*refs, *(UUID(key) for key in event_only)]
+            )
             processed = (
                 Payment.objects.filter(state=Payment.PROCESSED).only("pk").in_bulk(refs)
             )
@@ -162,7 +165,7 @@ class Audit:
                     payment=str(key),
                     blocking=False,
                 )
-            for key in sorted(set(row["received"]) - row["references"].keys()):
+            for key in event_only:
                 self.finding(
                     "missing_reference",
                     "Review the successful payment event missing from Hosted history.",

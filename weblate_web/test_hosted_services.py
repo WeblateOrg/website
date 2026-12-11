@@ -310,6 +310,18 @@ class HostedServiceTest(TestCase):
                 "payment_customer_conflict",
             )
 
+            # Successful events can be the only remaining record of a different payer.
+            row["references"] = {}
+            row["received"] = [str(payment.pk)]
+            path.write_text(json.dumps(inventory))
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertEqual(
+                json.loads(output.getvalue())["findings"][0]["code"],
+                "payment_customer_conflict",
+            )
+
     def test_cutover_outstanding_upgrade(self) -> None:
         customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
         service = Service.objects.create(customer=customer, hosted_billing=42)
