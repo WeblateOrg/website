@@ -1,0 +1,479 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Q
+from django.utils import timezone
+
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    historical_payments,
+    historical_service,
+    validate_linked_payments,
+)
+from weblate_web.hosted_users import get_default_hosted_provider
+from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.management.commands.recurring_payments import (
+    unresolved_thepay_renewals,
+)
+from weblate_web.models import HostedIdentity, Service
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+if TYPE_CHECKING:
+    from argparse import ArgumentParser
+
+
+class Audit:
+    def __init__(self, *, verify: bool) -> None:
+        self.verify = verify
+        self.findings: list[dict[str, Any]] = []
+        self.associations: list[dict[str, Any]] = []
+        self.repairs: list[dict[str, Any]] = []
+        self.services: dict[int, set[int]] = defaultdict(set)
+
+    def finding(
+        self, code: str, action: str, *, blocking: bool = True, **evidence: Any
+    ) -> None:
+        self.findings.append(
+            {"code": code, "action": action, "blocking": blocking, **evidence}
+        )
+
+    def owners(self, row: dict[str, Any], service: Service) -> None:
+        expected = set(row["administrators"])
+        grants = dict(
+            service.hosted_administrators.values_list("external_id", "user_id")
+        )
+        if expected != grants.keys():
+            self.finding(
+                "administrator_set",
+                "Synchronize the current administrator set.",
+                billing=row["id"],
+                missing=sorted(expected - grants.keys()),
+                obsolete=sorted(grants.keys() - expected),
+            )
+        identities = dict(
+            HostedIdentity.objects.filter(
+                provider=get_default_hosted_provider(),
+                external_id__in=expected,
+                user__is_active=True,
+            ).values_list("external_id", "user_id")
+        )
+        owners = set(service.customer.owners.values_list("pk", flat=True))
+        for external_id in sorted(expected):
+            user = identities.get(external_id)
+            if not user and not grants.get(external_id):
+                self.finding(
+                    "pending_identity",
+                    "Sign in to the website to resolve the Hosted identity.",
+                    blocking=False,
+                    billing=row["id"],
+                    administrator=external_id,
+                )
+            elif user != grants.get(external_id) or user not in owners:
+                self.finding(
+                    "owner_missing",
+                    "Check user synchronization and the website customer owners.",
+                    billing=row["id"],
+                    administrator=external_id,
+                )
+
+    @staticmethod
+    def acknowledged(row: dict[str, Any], service: Service | None) -> bool:
+        if not service or not row["acknowledged_at"] or not row["snapshot_at"]:
+            return False
+        acknowledged = datetime.fromisoformat(row["acknowledged_at"])
+        if acknowledged < datetime.fromisoformat(row["snapshot_at"]):
+            return False
+        return (
+            service.customer_id == row["customer_id"]
+            and service.hosted_snapshot_at == acknowledged
+        )
+
+    def references(
+        self,
+        row: dict[str, Any],
+        refs: list[UUID],
+        customer: int | None,
+        *,
+        linked: bool,
+    ) -> None:
+        billing = row["id"]
+        discovered = historical_payments(billing, refs)
+        if (
+            not linked
+            and row["paid_history"]
+            and not discovered
+            and not row["received"]
+        ):
+            self.finding(
+                "unknown_payer",
+                "Inspect invoices and payment history.",
+                billing=billing,
+            )
+        missing = sorted(set(row["received"]) - {str(pk) for pk in discovered})
+        if not missing:
+            return
+        combined = [*refs, *(UUID(key) for key in missing)]
+        if linked and customer is not None:
+            discovered_family = historical_payments(billing, combined)
+            validate_linked_payments(customer, list(discovered_family))
+        else:
+            historical_service(billing, combined)
+        for key in missing:
+            payment = Payment.objects.get(pk=key)
+            if payment.customer.origin != HOSTED_ORIGIN or str(
+                payment.extra.get("billing", billing)
+            ) != str(billing):
+                self.finding(
+                    "payer_conflict",
+                    "Check the billing tag and origin before recovering this payment.",
+                    billing=billing,
+                    payment=key,
+                )
+            else:
+                self.repairs.append(
+                    {
+                        "billing": billing,
+                        "payment": key,
+                        "customer": payment.customer_id,
+                    }
+                )
+                self.finding(
+                    "missing_reference",
+                    "Review this successful payment event before running recovery.",
+                    billing=billing,
+                    payment=key,
+                )
+
+    def association(
+        self, row: dict[str, Any], service: Service | None, refs: list[UUID]
+    ) -> tuple[Service | None, int | None]:
+        if service:
+            customer = service.customer_id
+            validate_linked_payments(customer, refs)
+            self.references(row, refs, customer, linked=True)
+            return service, customer
+        predicted, payer = historical_service(row["id"], refs)
+        self.references(row, refs, payer, linked=False)
+        return predicted, payer
+
+    def billing(self, row: dict[str, Any]) -> None:
+        billing = row["id"]
+        service = Service.objects.filter(hosted_billing=billing).first()
+        linked = service is not None
+        if service:
+            self.services[service.pk].add(billing)
+        refs = [UUID(key) for key in row["references"]]
+        for source in row["invalid_sources"]:
+            self.finding(
+                "invalid_reference",
+                "Inspect the recorded payment reference.",
+                billing=billing,
+                source=source,
+            )
+        if self.verify and not self.acknowledged(row, service):
+            self.finding(
+                "unacknowledged",
+                "Retry synchronization and export a fresh inventory.",
+                billing=billing,
+            )
+        try:
+            service, customer = self.association(row, service, refs)
+        except HostedAssociationConflict as exc:
+            self.finding(
+                str(exc.details["error"]),
+                "Review the historical association and rerun the audit.",
+                billing=billing,
+                evidence=exc.details,
+            )
+            return
+        self.associations.append(
+            {
+                "billing": billing,
+                "service": service.pk if service else None,
+                "customer": customer,
+                "outcome": "linked"
+                if linked
+                else "reuse_customer"
+                if customer
+                else "new_customer",
+            }
+        )
+        if (
+            customer
+            and not Customer.objects.filter(pk=customer, origin=HOSTED_ORIGIN).exists()
+        ):
+            self.finding(
+                "customer_origin",
+                "Resolve the customer's origin before checkout.",
+                billing=billing,
+                customer=customer,
+            )
+        if service:
+            self.services[service.pk].add(billing)
+            if self.verify and linked:
+                self.owners(row, service)
+                if row["terminated"] != (
+                    (service.hosted_snapshot or {}).get("state") == "terminated"
+                ) or (
+                    row["deleted"]
+                    and (service.hosted_snapshot or {}).get("paid") is not False
+                ):
+                    self.finding(
+                        "service_state",
+                        "Retry the last operational or deletion snapshot.",
+                        billing=billing,
+                    )
+
+    def renewals(self) -> None:
+        for service in Service.objects.filter(pk__in=self.services):
+            if len(self.services[service.pk]) > 1:
+                self.finding(
+                    "service_conflict",
+                    "Resolve competing claims before registration.",
+                    service=service.pk,
+                    billings=sorted(self.services[service.pk]),
+                )
+            subscriptions = list(service.subscription_set.all())
+            ids = [sub.pk for sub in subscriptions]
+            match = Q(extra__service=service.pk) | Q(extra__subscription__in=ids)
+            # Drafts and pro formas remain in history after the backend issues their successor.
+            superseded = Invoice.objects.filter(
+                parent_id__isnull=False,
+                correction_of=None,
+                kind__in=[InvoiceKind.PROFORMA, InvoiceKind.INVOICE],
+            ).values("parent_id")
+            unpaid = (
+                Invoice.objects.filter(
+                    match,
+                    kind__in=[
+                        InvoiceKind.DRAFT,
+                        InvoiceKind.INVOICE,
+                        InvoiceKind.PROFORMA,
+                    ],
+                    paid_payment_set__isnull=True,
+                    prepaid=False,
+                    fully_credited=False,
+                    correction_of=None,
+                )
+                .exclude(pk__in=superseded)
+                .exclude(draft_payment_set__paid_invoice__isnull=False)
+            )
+            invoice_ids = set(unpaid.values_list("pk", flat=True))
+            for sub in subscriptions:
+                invoice_ids.update(
+                    invoice.pk for invoice in sub.get_outstanding_renewal_invoices()
+                )
+            for invoice in sorted(invoice_ids):
+                self.finding(
+                    "outstanding_invoice",
+                    "Review the issued invoice before reopening checkout.",
+                    service=service.pk,
+                    invoice=invoice,
+                )
+            related = Q(draft_invoice_id__in=invoice_ids) | match
+            for sub in subscriptions:
+                related |= Q(pk__in=sub.list_payments().values("pk"))
+            payments = Payment.objects.filter(related).filter(
+                Q(state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED])
+                | Q(pk__in=unresolved_thepay_renewals().values("pk"))
+            )
+            for payment in payments.order_by("pk"):
+                self.finding(
+                    "website_renewal",
+                    "Reconcile the existing renewal with its payment processor.",
+                    service=service.pk,
+                    payment=str(payment.pk),
+                    state=payment.get_state_display(),
+                )
+
+    def verify_inventory(self, data: dict[str, Any]) -> None:
+        age = timezone.now() - datetime.fromisoformat(data["generated_at"])
+        if not timedelta(0) <= age <= timedelta(minutes=15):
+            self.finding(
+                "stale_inventory",
+                "Export a fresh inventory with synchronized clocks.",
+            )
+        if not data["checkout_paused"] or not data["snapshots_enabled"]:
+            self.finding(
+                "cutover_settings",
+                "Verify with checkout paused and snapshot synchronization enabled.",
+            )
+        local = {
+            (str(pk), state, customer)
+            for pk, state, customer in Payment.objects.filter(
+                customer__origin=HOSTED_ORIGIN,
+                state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED],
+            ).values_list("pk", "state", "customer_id")
+        }
+        states = {
+            "new": Payment.NEW,
+            "pending": Payment.PENDING,
+            "accepted": Payment.ACCEPTED,
+        }
+        exported = {
+            (item["payment"], states[item["state"]], item["customer"])
+            for item in data["outstanding"]
+        }
+        if local != exported:
+            self.finding(
+                "outstanding_changed",
+                "Check the shared payments database and export a fresh inventory.",
+                changed=sorted({key for key, _, _ in local ^ exported}),
+            )
+
+    def check_billings(self, rows: list[dict[str, Any]]) -> None:
+        ids = set()
+        claims: dict[str, set[int]] = defaultdict(set)
+        for row in rows:
+            if row["id"] in ids:
+                raise CommandError("Duplicate billing ID in inventory.")
+            ids.add(row["id"])
+            for key in {*row["references"], *row["received"]}:
+                claims[key].add(row["id"])
+            self.billing(row)
+        for key, billings in sorted(claims.items()):
+            if len(billings) > 1:
+                self.finding(
+                    "payment_billing_conflict",
+                    "Review the same payment claimed by multiple billings.",
+                    payment=key,
+                    billings=sorted(billings),
+                )
+        for service in Service.objects.filter(hosted_billing__gt=0).exclude(
+            hosted_billing__in=ids
+        ):
+            if service.hosted_billing is not None:
+                self.services[service.pk].add(service.hosted_billing)
+            metadata = service.hosted_snapshot or {}
+            revoked = (
+                service.hosted_snapshot_at is not None
+                and metadata.get("state") == "terminated"
+                and metadata.get("paid") is False
+                and not service.hosted_administrators.exists()
+            )
+            self.finding(
+                "website_only",
+                "Confirm deletion against Hosted before replaying a final snapshot."
+                if not revoked
+                else "Final snapshot recorded; retain the deletion evidence.",
+                blocking=not revoked,
+                billing=service.hosted_billing,
+            )
+
+    def run(self, data: dict[str, Any]) -> dict[str, Any]:
+        configured = set(map(str, settings.PAYMENT_LEGACY_PAYMENT_IDS))
+        hosted = set(data["legacy_payment_ids"])
+        if hosted != configured:
+            self.finding(
+                "legacy_settings",
+                "Configure the same reviewed UUIDs on both deployments.",
+                hosted_only=sorted(hosted - configured),
+                website_only=sorted(configured - hosted),
+            )
+        if self.verify:
+            self.verify_inventory(data)
+        self.check_billings(data["billings"])
+        predicted_payers = {
+            str(item["billing"]): item["customer"] for item in self.associations
+        }
+        candidates = []
+        for payment in data["outstanding"]:
+            key = payment["payment"]
+            candidate = payment["legacy_candidate"] and payment["state"] in {
+                "new",
+                "pending",
+            }
+            payer = predicted_payers.get(str(payment["billing"]))
+            if payer and payer != payment["customer"]:
+                self.finding(
+                    "outstanding_payer_mismatch",
+                    "Verify the historical payer before approving legacy access.",
+                    payment=key,
+                    billing=payment["billing"],
+                    expected_customer=payer,
+                    payment_customer=payment["customer"],
+                    blocking=not (candidate and key in hosted & configured),
+                )
+            if candidate:
+                candidates.append(key)
+            self.finding(
+                "outstanding_payment",
+                {
+                    "new": "Finish checkout or review eligibility for a legacy exception.",
+                    "pending": "Reconcile the provider attempt before retrying payment.",
+                    "accepted": "Wait for Hosted settlement.",
+                }[payment["state"]],
+                blocking=not (candidate and key in hosted & configured),
+                **payment,
+            )
+        for key in sorted(configured - set(candidates)):
+            self.finding(
+                "stale_exception",
+                "Review and remove obsolete or ineligible legacy access.",
+                payment=key,
+            )
+        self.renewals()
+        return {
+            "version": 1,
+            "associations": self.associations,
+            "findings": self.findings,
+            "review_references": self.repairs,
+            "legacy_candidates": sorted(candidates),
+        }
+
+
+class Command(BaseCommand):
+    help = "Audit a Hosted cutover inventory or verify readiness to reopen checkout."
+
+    def add_arguments(self, parser: ArgumentParser) -> None:
+        parser.add_argument("mode", choices=("audit", "verify"))
+        parser.add_argument("--hosted-inventory", type=Path, required=True)
+        parser.add_argument("--format", choices=("text", "json"), default="text")
+
+    @staticmethod
+    def load_inventory(path: Path) -> dict[str, Any]:
+        data = json.loads(path.read_text())
+        version = data["version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+            raise CommandError("Unsupported Hosted cutover inventory version.")
+        if not all(
+            isinstance(data[field], list)
+            for field in ("billings", "outstanding", "legacy_payment_ids")
+        ) or not all(
+            isinstance(data[field], bool)
+            for field in ("snapshots_enabled", "checkout_paused")
+        ):
+            raise CommandError("Invalid Hosted cutover inventory fields.")
+        return data
+
+    def handle(
+        self, *args: str, mode: str, hosted_inventory: Path, **options: object
+    ) -> None:
+        try:
+            data = self.load_inventory(hosted_inventory)
+            report = Audit(verify=mode == "verify").run(data)
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
+        if options["format"] == "json":
+            self.stdout.write(json.dumps(report, sort_keys=True))
+        else:
+            for section, entries in report.items():
+                if section != "version":
+                    self.stdout.write(section.replace("_", " ").capitalize())
+                    for entry in entries:
+                        self.stdout.write(json.dumps(entry, sort_keys=True))
+        if any(finding["blocking"] for finding in report["findings"]):
+            raise CommandError("Blocking cutover findings. See the report.")
