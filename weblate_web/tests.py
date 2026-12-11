@@ -1632,6 +1632,30 @@ class PaymentCustomerAccessTest(UserTestCase):
         customer.refresh_from_db()
         self.assertEqual(customer.name, "Original Customer")
 
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_hosted_owner_can_update_customer_and_pay(self) -> None:
+        owner = self.login()
+        for extra in (
+            {"billing": 42, "hosted_purchaser": 7},
+            {"billing": 42, "hosted_renewal": True},
+        ):
+            with self.subTest(extra=extra), override("en"):
+                customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+                payment, payment_url, customer_url = create_payment(
+                    user=owner, customer=customer, extra=extra
+                )
+                response = self.client.post(customer_url, self.edit_data)
+                self.assertRedirects(response, payment_url)
+                customer.refresh_from_db()
+                self.assertEqual(customer.name, self.edit_data["name"])
+                payment.refresh_from_db()
+                self.assertEqual(payment.state, Payment.NEW)
+
+                response = self.client.post(payment_url, {"method": "pay"})
+                self.assertEqual(response.status_code, 302)
+                payment.refresh_from_db()
+                self.assertEqual(payment.state, Payment.ACCEPTED)
+
     def test_hosted_automated_payment_scope(self) -> None:
         user = self.create_user()
         customer = self.create_customer(user, origin=HOSTED_ORIGIN)
