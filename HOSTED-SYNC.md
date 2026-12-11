@@ -220,7 +220,9 @@ PAYMENT_LEGACY_PAYMENT_IDS collection of UUID strings on both deployments.
 Deploy the website owner checks before enabling Hosted snapshots and verify
 customer ownership before reopening checkout. Remove settled UUIDs from the
 exception list. Interactive Hosted payments, including CRM renewals, require
-website sign-in and current customer ownership. New administrators can retry
+website sign-in and current customer ownership unless their UUID is listed in
+`PAYMENT_LEGACY_PAYMENT_IDS`. Those listed payments retain bearer access
+during cutover. New administrators can retry
 after their grant synchronizes. Revocation takes effect when the website accepts
 the administrator change. Automated Hosted renewals use the existing shared
 secret with the repeated payment's recorded backend.
