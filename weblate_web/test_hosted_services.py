@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -16,7 +17,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.messages import get_messages
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.core.signing import dumps
 from django.db import connections, transaction
 from django.test import Client, TestCase, TransactionTestCase, skipUnlessDBFeature
@@ -33,6 +34,7 @@ from weblate_web.invoices.models import (
     Invoice,
     InvoiceKind,
 )
+from weblate_web.management.commands.hosted_cutover import Audit
 from weblate_web.models import HostedIdentity, Package, Report, Service, Subscription
 from weblate_web.payments.backends import FioBank
 from weblate_web.payments.invitations import accept_invitation, get_invitation_token
@@ -64,6 +66,176 @@ def post_snapshot(client: Client, **changes):
 
 
 class HostedServiceTest(TestCase):
+    def test_cutover_readiness(self) -> None:
+        registered = post_snapshot(self.client).json()
+        stamp = registered["snapshot_at"]
+        row = {
+            "id": 42,
+            "references": {},
+            "received": [],
+            "invalid_sources": [],
+            "paid_history": False,
+            "administrators": ["123"],
+            "snapshot_at": stamp,
+            "acknowledged_at": None,
+            "customer_id": registered["customer_id"],
+            "deleted": False,
+            "terminated": False,
+        }
+        data = {
+            "version": 1,
+            "generated_at": timezone.now().isoformat(),
+            "legacy_payment_ids": [],
+            "checkout_paused": True,
+            "snapshots_enabled": True,
+            "outstanding": [],
+            "billings": [row],
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            args = [
+                "hosted_cutover",
+                "verify",
+                "--hosted-inventory",
+                str(path),
+                "--format=json",
+            ]
+            path.write_text(json.dumps(data))
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertIn("unacknowledged", output.getvalue())
+            row["acknowledged_at"] = stamp
+            path.write_text(json.dumps(data))
+            output = StringIO()
+            call_command(*args, stdout=output)
+            self.assertIn("pending_identity", output.getvalue())
+            user = User.objects.create_user(username="pending-owner")
+            HostedIdentity.objects.create(
+                provider=settings.HOSTED_IDENTITY_PROVIDER, external_id="123", user=user
+            )
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertIn("owner_missing", output.getvalue())
+            apply_pending_hosted_owners({"123"})
+            call_command(*args, stdout=StringIO())
+            row.update(deleted=True, terminated=True, administrators=[])
+            path.write_text(json.dumps(data))
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertIn("service_state", output.getvalue())
+            self.assertIn("administrator_set", output.getvalue())
+
+    def test_cutover_legacy_exceptions_and_inventory_age(self) -> None:
+        customer = Customer.objects.create(user_id=7, origin=HOSTED_ORIGIN)
+        payment = Payment.objects.create(customer=customer, amount=10)
+        key = str(payment.pk)
+        data = {
+            "generated_at": (timezone.now() - timedelta(hours=1)).isoformat(),
+            "checkout_paused": True,
+            "snapshots_enabled": True,
+            "legacy_payment_ids": [key],
+            "billings": [],
+            "outstanding": [
+                {
+                    "payment": key,
+                    "billing": None,
+                    "customer": customer.pk,
+                    "state": "new",
+                    "legacy_candidate": True,
+                }
+            ],
+        }
+        report = Audit(verify=True).run(data)
+        self.assertEqual(report["legacy_candidates"], [key])
+        self.assertEqual(
+            {item["code"] for item in report["findings"] if item["blocking"]},
+            {"stale_inventory", "legacy_settings", "outstanding_payment"},
+        )
+        with self.settings(PAYMENT_LEGACY_PAYMENT_IDS=[key]):
+            data["generated_at"] = timezone.now().isoformat()
+            report = Audit(verify=True).run(data)
+            self.assertFalse(any(item["blocking"] for item in report["findings"]))
+            payment.state = Payment.ACCEPTED
+            payment.save(update_fields=["state"])
+            report = Audit(verify=True).run(data)
+            self.assertIn(
+                "outstanding_changed", {item["code"] for item in report["findings"]}
+            )
+
+    def test_cutover_historical_evidence_and_unpaid_renewal(self) -> None:
+        customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        old = Payment.objects.create(
+            customer=customer, amount=20, state=Payment.PROCESSED
+        )
+        row = {
+            "id": 42,
+            "references": {},
+            "received": [str(old.pk)],
+            "invalid_sources": [],
+            "paid_history": True,
+        }
+        audit = Audit(verify=False)
+        audit.billing(row)
+        self.assertEqual(
+            audit.repairs,
+            [{"billing": 42, "payment": str(old.pk), "customer": customer.pk}],
+        )
+        self.assertFalse(Service.objects.exists())
+        child = Payment.objects.create(
+            customer=customer,
+            amount=20,
+            state=Payment.PROCESSED,
+            repeat=old,
+            extra={"billing": 42},
+        )
+        audit = Audit(verify=False)
+        audit.billing(row)
+        self.assertFalse(audit.repairs)
+        self.assertEqual(audit.associations[0]["customer"], customer.pk)
+        other = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        child.customer = other
+        child.save(update_fields=["customer"])
+        audit = Audit(verify=False)
+        audit.billing(row)
+        self.assertEqual(audit.findings[0]["code"], "multiple_payers")
+        service = Service.objects.create(customer=customer, hosted_billing=42)
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+            extra={
+                "service": service.pk,
+                "billing": 42,
+                "period": "m",
+                "hosted_renewal": True,
+            },
+        )
+        previous = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.PROFORMA,
+            category=ServiceCategory.SHARED,
+            extra=invoice.extra,
+        )
+        invoice.parent = previous
+        invoice.save(update_fields=["parent"])
+        child.backend = "thepay2-card"
+        child.extra = {"service": service.pk}
+        child.details = {"recurring_attempt": 1}
+        child.state = Payment.CANCELLED
+        child.save()
+        audit = Audit(verify=False)
+        audit.services[service.pk].add(42)
+        audit.renewals()
+        self.assertEqual(
+            {finding["code"] for finding in audit.findings},
+            {"outstanding_invoice", "website_renewal"},
+        )
+        self.assertEqual(audit.findings[0]["invoice"], invoice.pk)
+        self.assertEqual(audit.findings[1]["payment"], str(child.pk))
+
     def test_registration_and_ordering(self) -> None:
         response = post_snapshot(self.client)
         self.assertEqual(response.status_code, 200)

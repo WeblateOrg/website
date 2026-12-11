@@ -226,3 +226,24 @@ during cutover. New administrators can retry
 after their grant synchronizes. Revocation takes effect when the website accepts
 the administrator change. Automated Hosted renewals use the existing shared
 secret with the repeated payment's recorded backend.
+
+### Cutover inventory and readiness
+
+Run the website management command against the version 1 JSON inventory exported
+by `weblate hosted_cutover inventory --format=json`. The same command works from
+an operator process before switching the serving release.
+
+```sh
+python manage.py hosted_cutover audit --hosted-inventory hosted-inventory.json --format=json
+python manage.py hosted_cutover verify --hosted-inventory hosted-inventory.json
+```
+
+Audit uses the registration logic and reports proposed associations, missing
+payment references, outstanding invoices and provider attempts. Its
+`review_references` and `legacy_candidates` arrays are for operator review.
+Both modes are read-only and exit nonzero for blockers. For verification,
+pause interactive Hosted checkout using `PAYMENT_CHECKOUT_PAUSED`, enable
+snapshots, wait for the full sync, and export a fresh inventory. Verify again
+after settlement or repairs. Keep reports private because grandfathered payment
+UUIDs permit bearer access. The Hosted README contains the recovery commands
+and reopening procedure.
