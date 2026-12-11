@@ -160,7 +160,7 @@ if TYPE_CHECKING:
     from django import forms
     from django.contrib.auth.models import AnonymousUser, User
     from django.core.paginator import Page
-    from django.http import HttpRequest, HttpResponse
+    from django.http import HttpRequest, HttpResponse, HttpResponseBase
 
     from weblate_web.payments.backends import Backend
     from weblate_web.utils import AuthenticatedHttpRequest
@@ -596,7 +596,9 @@ class PaymentView(FormView, PaymentObjectMixin):
                 return redirect("payment-customer", pk=self.object.pk)
         return None
 
-    def dispatch(self, request: HttpRequest, *args, **kwargs):
+    def dispatch(
+        self, request: HttpRequest, *args: object, **kwargs: object
+    ) -> HttpResponseBase:
         with transaction.atomic():
             self.object = self.get_object()
             if requires_hosted_owner(self.object):
@@ -712,7 +714,9 @@ class CustomerView(FormView, PaymentObjectMixin):
         # Do not join related objects here: the lock must target just Payment.
         return Payment.objects.select_for_update()
 
-    def dispatch(self, request: HttpRequest, *args, **kwargs):
+    def dispatch(
+        self, request: HttpRequest, *args: object, **kwargs: object
+    ) -> HttpResponseBase:
         with transaction.atomic():
             payment = get_object_or_404(Payment, pk=kwargs["pk"])
             self.locked_invoices = {
