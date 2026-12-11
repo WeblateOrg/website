@@ -213,3 +213,14 @@ Website upgrade suggestions for legacy Hosted packages use
 the next tier by price and preserve the billing period. Basic moves to
 10k, Medium to 40k, Advanced and Advanced 20k to 640k, and Enterprise to 10M.
 Usage-aware suggestions are a follow-up.
+
+Coordinate website payment authorization with the Hosted snapshot cutover.
+Pause legacy checkout, inventory unfinished payments and configure the same
+PAYMENT_LEGACY_PAYMENT_IDS collection of UUID strings on both deployments.
+Deploy the website owner checks before enabling Hosted snapshots and verify
+customer ownership before reopening checkout. Remove settled UUIDs from the
+exception list. Interactive Hosted payments, including CRM renewals, require
+website sign-in and current customer ownership. New administrators can retry
+after their grant synchronizes. Revocation takes effect when the website accepts
+the administrator change. Automated Hosted renewals use the existing shared
+secret with the repeated payment's recorded backend.

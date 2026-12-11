@@ -31,7 +31,13 @@ import sentry_sdk
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
-from django.core.exceptions import BadRequest, SuspiciousOperation, ValidationError
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import (
+    BadRequest,
+    PermissionDenied,
+    SuspiciousOperation,
+    ValidationError,
+)
 from django.core.mail import mail_admins
 from django.core.signing import BadSignature, SignatureExpired, loads
 from django.db import DataError, IntegrityError, connection, transaction
@@ -39,6 +45,7 @@ from django.db.models import Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.http import (
     FileResponse,
     Http404,
+    HttpResponseForbidden,
     HttpResponseRedirect,
     JsonResponse,
 )
@@ -143,6 +150,7 @@ from weblate_web.utils import (
     AUTO_ORIGIN,
     HOSTED_ORIGIN,
     PAYMENTS_ORIGIN,
+    has_payment_secret,
     show_form_errors,
 )
 
@@ -430,21 +438,39 @@ class PaymentObjectMixin(SingleObjectMixin):
         return super().get_queryset().select_related("customer", "draft_invoice")
 
 
+def requires_hosted_owner(payment: Payment) -> bool:
+    return (
+        payment.customer.origin == HOSTED_ORIGIN
+        and str(payment.pk) not in settings.PAYMENT_LEGACY_PAYMENT_IDS
+    )
+
+
+def owns_payment_customer(payment: Payment, user: User | AnonymousUser) -> bool:
+    return user.is_authenticated and payment.customer.owners.filter(pk=user.pk).exists()
+
+
+def hosted_access_denied(request: HttpRequest) -> HttpResponse:
+    if not request.user.is_authenticated:
+        return redirect_to_login(request.get_full_path())
+    return HttpResponseForbidden(
+        gettext(
+            "Customer ownership is required. If your Hosted access just changed, retry after synchronization."
+        ),
+        content_type="text/plain; charset=utf-8",
+    )
+
+
 def can_edit_payment_customer(payment: Payment, user: User | AnonymousUser) -> bool:
     """Return whether user can edit customer through a payment."""
     if payment.state != Payment.NEW:
         return False
     if is_payment_customer_locked(payment):
         return False
-    if payment.customer.is_conference_guest:
-        return True
     if payment.customer.origin == HOSTED_ORIGIN:
-        # Hosted creates the payment in the shared database and redirects here
-        # with only its UUID. This remains bearer authorization for editing the
-        # shared customer until Hosted billing is merged into this application.
-        # TODO: Remove this exception after the Hosted billing merge.
-        return True
-    return user.is_authenticated and payment.customer.owners.filter(pk=user.pk).exists()
+        return not requires_hosted_owner(payment) or owns_payment_customer(
+            payment, user
+        )
+    return payment.customer.is_conference_guest or owns_payment_customer(payment, user)
 
 
 def is_payment_customer_locked(payment: Payment) -> bool:
@@ -573,6 +599,17 @@ class PaymentView(FormView, PaymentObjectMixin):
     def dispatch(self, request: HttpRequest, *args, **kwargs):
         with transaction.atomic():
             self.object = self.get_object()
+            if requires_hosted_owner(self.object):
+                if request.method == "POST" and "secret" in request.POST:
+                    if not (
+                        self.object.repeat_id
+                        and self.object.backend
+                        and request.POST.get("method") == self.object.backend
+                        and has_payment_secret(request)
+                    ):
+                        raise PermissionDenied
+                elif not owns_payment_customer(self.object, request.user):
+                    return hosted_access_denied(request)
             if self.object.state == Payment.NEW and self.is_draft_invoice_paid():
                 return self.redirect_paid_draft_invoice()
             if self.object.state == Payment.CANCELLED:
@@ -685,6 +722,10 @@ class CustomerView(FormView, PaymentObjectMixin):
                 .order_by("pk")
             }
             self.object = self.get_object()
+            if requires_hosted_owner(self.object) and not owns_payment_customer(
+                self.object, request.user
+            ):
+                return hosted_access_denied(request)
             if not can_edit_payment_customer(self.object, request.user):
                 raise Http404("Payment customer is not editable")
             return super().dispatch(request, *args, **kwargs)

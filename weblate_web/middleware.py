@@ -18,13 +18,14 @@
 #
 
 from base64 import b64encode
-from hmac import compare_digest
 from secrets import token_bytes
 
 from django.conf import settings
 from django.urls import reverse
 from django.utils.translation import get_language
 from weblate_language_data.docs import DOCUMENTATION_LANGUAGES
+
+from weblate_web.utils import has_payment_secret
 
 SENTRY_KEY = "5eb5194266692a262a4f8a6aad7a25b6"
 SENTRY_URL = f"https://o4507304895905792.ingest.de.sentry.io/api/4507486269866064/security/?sentry_key={SENTRY_KEY}"
@@ -141,8 +142,7 @@ class CSRFSecurityMiddleware:
         if (
             request.method == "POST"
             and request.resolver_match.view_name == "payment"
-            and settings.PAYMENT_SECRET
-            and compare_digest(request.POST.get("secret", ""), settings.PAYMENT_SECRET)
+            and has_payment_secret(request)
         ):
             request._dont_enforce_csrf_checks = True  # pylint: disable=protected-access
 
