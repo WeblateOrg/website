@@ -17,8 +17,11 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
+from __future__ import annotations
+
 from base64 import b64encode
 from secrets import token_bytes
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.urls import reverse
@@ -26,6 +29,12 @@ from django.utils.translation import get_language
 from weblate_language_data.docs import DOCUMENTATION_LANGUAGES
 
 from weblate_web.utils import has_payment_secret
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from django.http import HttpRequest, HttpResponseBase
+
 
 SENTRY_KEY = "5eb5194266692a262a4f8a6aad7a25b6"
 SENTRY_URL = f"https://o4507304895905792.ingest.de.sentry.io/api/4507486269866064/security/?sentry_key={SENTRY_KEY}"
@@ -137,14 +146,21 @@ class CSRFSecurityMiddleware:
     def __call__(self, request):
         return self.get_response(request)
 
-    def process_view(self, request, _view_func, _view_args, _view_kwargs) -> None:
+    def process_view(
+        self,
+        request: HttpRequest,
+        _view_func: Callable[..., HttpResponseBase] | None,
+        _view_args: tuple[object, ...],
+        _view_kwargs: dict[str, object],
+    ) -> None:
         """Skip CSRF validation for automatic payment requests."""
         if (
             request.method == "POST"
+            and request.resolver_match is not None
             and request.resolver_match.view_name == "payment"
             and has_payment_secret(request)
         ):
-            request._dont_enforce_csrf_checks = True  # pylint: disable=protected-access
+            request._dont_enforce_csrf_checks = True  # type: ignore[attr-defined]  # pylint: disable=protected-access
 
 
 class LocalizedDocumentationMiddleware:
