@@ -13,6 +13,7 @@ import requests
 import responses
 from django.conf import settings
 from django.contrib.auth.models import Permission, User
+from django.contrib.messages import get_messages
 from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import SuspiciousFileOperation, ValidationError
@@ -4881,6 +4882,66 @@ class IncomeTrackingTestCase(BaseCRMTestCase):
                 self.assertEqual(Invoice.objects.count(), invoice_count)
                 subscription.refresh_from_db()
                 self.assertEqual(subscription.package, package)
+
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_owner_can_pay_crm_hosted_renewal_invoice(self) -> None:
+        Package.objects.create(name="community", price=0)
+        customer = self.create_customer()
+        customer.origin = HOSTED_ORIGIN
+        customer.save(update_fields=["origin"])
+        service = Service.objects.create(customer=customer, hosted_billing=42)
+        package = Package.objects.create(
+            name="hosted:10k-m", price=100, category=ServiceCategory.SHARED
+        )
+        subscription = service.subscription_set.create(
+            package=package,
+            expires=timezone.now() + timedelta(days=30),
+            payment=Payment.objects.create(customer=customer, amount=100),
+        )
+        with patch.object(Invoice, "generate_files"):
+            response = self.client.post(
+                service.get_absolute_url(),
+                {
+                    "subscription": subscription.pk,
+                    "action": "renewal",
+                    "kind": InvoiceKind.INVOICE,
+                    "confirm_invoice": "1",
+                },
+            )
+        invoice = customer.invoice_set.get()
+        self.assertRedirects(
+            response, invoice.get_absolute_url(), fetch_redirect_response=False
+        )
+        self.assertTrue(invoice.is_final)
+        issued_amount = invoice.total_amount
+        self.assertGreater(issued_amount, 0)
+
+        owner = User.objects.create_user(username="renewal-owner")
+        customer.owners.add(owner)
+        self.client.force_login(owner)
+        response = self.client.post(reverse("invoice-pay", args=[invoice.pk]))
+        payment = invoice.draft_payment_set.get()
+        self.assertRedirects(response, payment.get_absolute_url())
+        self.assertTrue(payment.amount_fixed)
+        self.assertEqual(payment.amount, issued_amount)
+        customer_url = reverse("payment-customer", args=[payment.pk])
+        self.assertEqual(self.client.get(customer_url).status_code, 404)
+        response = self.client.post(customer_url, {**TEST_CUSTOMER, "name": "Changed"})
+        self.assertEqual(response.status_code, 404)
+        customer.refresh_from_db()
+        self.assertEqual(customer.name, "TEST CUSTOMER")
+
+        response = self.client.post(payment.get_absolute_url(), {"method": "pay"})
+        self.assertRedirects(response, reverse("user"), fetch_redirect_response=False)
+        self.assertIn(
+            "Payment received. Hosted Weblate is processing your renewal.",
+            [str(message) for message in get_messages(response.wsgi_request)],
+        )
+        call_command("process_payments")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.ACCEPTED)
+        self.assertEqual(payment.amount, issued_amount)
+        self.assertEqual(payment.requested_amount, issued_amount)
 
     def test_service_detail_upgrade_invoice(self):
         Package.objects.create(name="community", price=0)
