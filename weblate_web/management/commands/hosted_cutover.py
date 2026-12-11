@@ -158,12 +158,17 @@ class Audit:
                 Payment.objects.filter(state=Payment.PROCESSED).only("pk").in_bulk(refs)
             )
             for key in sorted(set(refs) - processed.keys()):
+                sources = row["references"][str(key)]
+                recurring = "billing.recurring" in sources and not row["terminated"]
                 self.finding(
                     "payment_unavailable",
-                    "Review the missing or unprocessed historical reference.",
+                    "Check the recurring pointer and the original payment in the shared database, then export a fresh inventory."
+                    if recurring
+                    else "Review the missing or unprocessed historical reference.",
                     billing=row["id"],
                     payment=str(key),
-                    blocking=False,
+                    sources=sources,
+                    blocking=recurring,
                 )
             for key in event_only:
                 self.finding(

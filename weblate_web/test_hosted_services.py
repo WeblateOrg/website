@@ -260,9 +260,10 @@ class HostedServiceTest(TestCase):
         event_payment = str(uuid4())
         row = {
             "id": 42,
-            "references": {str(payment.pk): ["billing.all"], missing: ["billing.all"]},
+            "references": {str(payment.pk): ["billing.all"], missing: ["invoice:1"]},
             "paid_history": True,
             "received": [event_payment],
+            "terminated": False,
             "invalid_sources": [],
         }
         inventory = {
@@ -321,6 +322,80 @@ class HostedServiceTest(TestCase):
                 json.loads(output.getvalue())["findings"][0]["code"],
                 "payment_customer_conflict",
             )
+
+    def test_cutover_recurring_pointer(self) -> None:
+        registered = post_snapshot(self.client, administrators=[]).json()
+        customer = Customer.objects.get(pk=registered["customer_id"])
+        payment = Payment.objects.create(
+            customer=customer, amount=20, state=Payment.REJECTED
+        )
+        missing = str(uuid4())
+        row = {
+            "id": 42,
+            "terminated": False,
+            "deleted": False,
+            "paid_history": True,
+            "references": {},
+            "received": [],
+            "invalid_sources": [],
+            "administrators": [],
+            "customer_id": customer.pk,
+            "snapshot_at": registered["snapshot_at"],
+            "acknowledged_at": registered["snapshot_at"],
+        }
+        inventory = {
+            "version": 1,
+            "generated_at": timezone.now().isoformat(),
+            "billings": [row],
+            "outstanding": [],
+            "legacy_payment_ids": [],
+            "snapshots_enabled": True,
+            "checkout_paused": True,
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            args = [
+                "hosted_cutover",
+                "verify",
+                "--hosted-inventory",
+                str(path),
+                "--format=json",
+            ]
+            recurring_sources = ["billing.all", "billing.recurring"]
+            for key in (missing, str(payment.pk)):
+                row["references"] = {key: recurring_sources}
+                path.write_text(json.dumps(inventory))
+                output = StringIO()
+                with self.assertRaises(CommandError):
+                    call_command(*args, stdout=output)
+                blockers = [
+                    item
+                    for item in json.loads(output.getvalue())["findings"]
+                    if item["blocking"]
+                ]
+                self.assertEqual(len(blockers), 1)
+                self.assertEqual(blockers[0]["billing"], 42)
+                self.assertEqual(blockers[0]["payment"], key)
+                self.assertEqual(blockers[0]["sources"], recurring_sources)
+            args[1] = "audit"
+            row["terminated"] = True
+            path.write_text(json.dumps(inventory))
+            output = StringIO()
+            call_command(*args, stdout=output)
+            self.assertFalse(
+                any(
+                    item["blocking"]
+                    for item in json.loads(output.getvalue())["findings"]
+                )
+            )
+            args[1] = "verify"
+            row["terminated"] = False
+            path.write_text(json.dumps(inventory))
+            payment.state = Payment.PROCESSED
+            payment.save(update_fields=["state"])
+            output = StringIO()
+            call_command(*args, stdout=output)
+            self.assertNotIn("payment_unavailable", output.getvalue())
 
     def test_cutover_outstanding_upgrade(self) -> None:
         customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)

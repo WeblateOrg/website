@@ -245,7 +245,9 @@ Both modes are read-only and exit nonzero for blockers. For verification,
 pause interactive Hosted checkout using `PAYMENT_CHECKOUT_PAUSED`, enable
 snapshots, wait for the full sync, and export a fresh inventory. Verify again
 after settlement or repairs. For established services, missing or unprocessed
-historical references are warnings. A processed reference to a different payer
+historical references are warnings. If a non-terminated billing uses that UUID
+as its recurring payment, both audit and verify block until the pointer refers
+to a processed payment for the linked customer. A processed reference to a different payer
 requires review. Verify requires the inventory capture, its acknowledgement and
 the website snapshot to have the same timestamp. If a payment, grant or snapshot
 changes during transfer, export a fresh inventory and retry. If timestamps still
