@@ -106,6 +106,15 @@ class HostedServiceTest(TestCase):
                 call_command(*args, stdout=output)
             self.assertIn("unacknowledged", output.getvalue())
             row["acknowledged_at"] = stamp
+            row["snapshot_at"] = (
+                datetime.fromisoformat(stamp) - timedelta(microseconds=1)
+            ).isoformat()
+            path.write_text(json.dumps(data))
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertIn("unacknowledged", output.getvalue())
+            row["snapshot_at"] = stamp
             path.write_text(json.dumps(data))
             output = StringIO()
             call_command(*args, stdout=output)
@@ -120,6 +129,9 @@ class HostedServiceTest(TestCase):
             self.assertIn("owner_missing", output.getvalue())
             apply_pending_hosted_owners({"123"})
             call_command(*args, stdout=StringIO())
+            service = Service.objects.get(hosted_billing=42)
+            service.hosted_snapshot.update(state="terminated", paid=True)
+            service.save(update_fields=["hosted_snapshot"])
             row.update(deleted=True, terminated=True, administrators=[])
             path.write_text(json.dumps(data))
             output = StringIO()
@@ -145,6 +157,9 @@ class HostedServiceTest(TestCase):
                     "customer": customer.pk,
                     "state": "new",
                     "legacy_candidate": True,
+                    "code": "ignored",
+                    "action": "ignored",
+                    "blocking": False,
                 }
             ],
         }
@@ -235,6 +250,97 @@ class HostedServiceTest(TestCase):
         )
         self.assertEqual(audit.findings[0]["invoice"], invoice.pk)
         self.assertEqual(audit.findings[1]["payment"], str(child.pk))
+
+    def test_cutover_audit_reference_policy(self) -> None:
+        customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        payment = Payment.objects.create(
+            customer=customer, amount=20, state=Payment.REJECTED
+        )
+        missing = str(uuid4())
+        event_payment = str(uuid4())
+        row = {
+            "id": 42,
+            "references": {str(payment.pk): ["billing.all"], missing: ["billing.all"]},
+            "paid_history": True,
+            "received": [event_payment],
+            "invalid_sources": [],
+        }
+        inventory = {
+            "version": 1,
+            "billings": [row],
+            "outstanding": [],
+            "legacy_payment_ids": [],
+            "snapshots_enabled": False,
+            "checkout_paused": False,
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_text(json.dumps(inventory))
+            args = [
+                "hosted_cutover",
+                "audit",
+                "--hosted-inventory",
+                str(path),
+                "--format=json",
+            ]
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertEqual(
+                json.loads(output.getvalue())["findings"][0]["code"],
+                "payment_unavailable",
+            )
+            Service.objects.create(customer=customer, hosted_billing=42)
+            output = StringIO()
+            call_command(*args, stdout=output)
+            findings = json.loads(output.getvalue())["findings"]
+            self.assertEqual(
+                {item["payment"] for item in findings},
+                {str(payment.pk), missing, event_payment},
+            )
+            self.assertFalse(any(item["blocking"] for item in findings))
+            payment.customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+            payment.state = Payment.PROCESSED
+            payment.save()
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(*args, stdout=output)
+            self.assertEqual(
+                json.loads(output.getvalue())["findings"][0]["code"],
+                "payment_customer_conflict",
+            )
+
+    def test_cutover_outstanding_upgrade(self) -> None:
+        customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        service = Service.objects.create(customer=customer, hosted_billing=42)
+        Package.objects.create(name="community", price=0)
+        subscription = Subscription.objects.create(
+            service=service,
+            package=Package.objects.create(
+                name="hosted:10k", price=100, category=ServiceCategory.SHARED
+            ),
+            expires=timezone.now(),
+            payment=Payment.objects.create(
+                customer=customer, amount=100, state=Payment.PROCESSED
+            ),
+        )
+        extra = {"subscription_upgrade": subscription.pk}
+        invoice = Invoice.objects.create(
+            customer=customer,
+            kind=InvoiceKind.INVOICE,
+            extra=extra,
+            category=ServiceCategory.SHARED,
+        )
+        payment = Payment.objects.create(customer=customer, amount=20, extra=extra)
+        audit = Audit(verify=False)
+        audit.services[service.pk].add(42)
+        audit.renewals()
+        self.assertEqual(
+            [item["code"] for item in audit.findings],
+            ["outstanding_invoice", "website_renewal"],
+        )
+        self.assertEqual(audit.findings[0]["invoice"], invoice.pk)
+        self.assertEqual(audit.findings[1]["payment"], str(payment.pk))
 
     def test_registration_and_ordering(self) -> None:
         response = post_snapshot(self.client)

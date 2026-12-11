@@ -94,7 +94,7 @@ class Audit:
         if not service or not row["acknowledged_at"] or not row["snapshot_at"]:
             return False
         acknowledged = datetime.fromisoformat(row["acknowledged_at"])
-        if acknowledged < datetime.fromisoformat(row["snapshot_at"]):
+        if acknowledged != datetime.fromisoformat(row["snapshot_at"]):
             return False
         return (
             service.customer_id == row["customer_id"]
@@ -105,18 +105,10 @@ class Audit:
         self,
         row: dict[str, Any],
         refs: list[UUID],
-        customer: int | None,
-        *,
-        linked: bool,
     ) -> None:
         billing = row["id"]
         discovered = historical_payments(billing, refs)
-        if (
-            not linked
-            and row["paid_history"]
-            and not discovered
-            and not row["received"]
-        ):
+        if row["paid_history"] and not discovered and not row["received"]:
             self.finding(
                 "unknown_payer",
                 "Inspect invoices and payment history.",
@@ -126,11 +118,7 @@ class Audit:
         if not missing:
             return
         combined = [*refs, *(UUID(key) for key in missing)]
-        if linked and customer is not None:
-            discovered_family = historical_payments(billing, combined)
-            validate_linked_payments(customer, list(discovered_family))
-        else:
-            historical_service(billing, combined)
+        historical_service(billing, combined)
         for key in missing:
             payment = Payment.objects.get(pk=key)
             if payment.customer.origin != HOSTED_ORIGIN or str(
@@ -163,10 +151,28 @@ class Audit:
         if service:
             customer = service.customer_id
             validate_linked_payments(customer, refs)
-            self.references(row, refs, customer, linked=True)
+            processed = (
+                Payment.objects.filter(state=Payment.PROCESSED).only("pk").in_bulk(refs)
+            )
+            for key in sorted(set(refs) - processed.keys()):
+                self.finding(
+                    "payment_unavailable",
+                    "Review the missing or unprocessed historical reference.",
+                    billing=row["id"],
+                    payment=str(key),
+                    blocking=False,
+                )
+            for key in sorted(set(row["received"]) - row["references"].keys()):
+                self.finding(
+                    "missing_reference",
+                    "Review the successful payment event missing from Hosted history.",
+                    billing=row["id"],
+                    payment=key,
+                    blocking=False,
+                )
             return service, customer
         predicted, payer = historical_service(row["id"], refs)
-        self.references(row, refs, payer, linked=False)
+        self.references(row, refs)
         return predicted, payer
 
     def billing(self, row: dict[str, Any]) -> None:
@@ -248,7 +254,11 @@ class Audit:
                 )
             subscriptions = list(service.subscription_set.all())
             ids = [sub.pk for sub in subscriptions]
-            match = Q(extra__service=service.pk) | Q(extra__subscription__in=ids)
+            match = (
+                Q(extra__service=service.pk)
+                | Q(extra__subscription__in=ids)
+                | Q(extra__subscription_upgrade__in=ids)
+            )
             # Drafts and pro formas remain in history after the backend issues their successor.
             superseded = Invoice.objects.filter(
                 parent_id__isnull=False,
@@ -417,7 +427,11 @@ class Audit:
                     "accepted": "Wait for Hosted settlement.",
                 }[payment["state"]],
                 blocking=not (candidate and key in hosted & configured),
-                **payment,
+                payment=key,
+                billing=payment["billing"],
+                customer=payment["customer"],
+                state=payment["state"],
+                legacy_candidate=payment["legacy_candidate"],
             )
         for key in sorted(configured - set(candidates)):
             self.finding(

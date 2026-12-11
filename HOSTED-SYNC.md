@@ -244,6 +244,11 @@ payment references, outstanding invoices and provider attempts. Its
 Both modes are read-only and exit nonzero for blockers. For verification,
 pause interactive Hosted checkout using `PAYMENT_CHECKOUT_PAUSED`, enable
 snapshots, wait for the full sync, and export a fresh inventory. Verify again
-after settlement or repairs. Keep reports private because grandfathered payment
+after settlement or repairs. For established services, missing or unprocessed
+historical references are warnings. A processed reference to a different payer
+requires review. Verify requires the inventory capture, its acknowledgement and
+the website snapshot to have the same timestamp. If a payment, grant or snapshot
+changes during transfer, export a fresh inventory and retry. If timestamps still
+differ, synchronize the billing before exporting again. Keep reports private because grandfathered payment
 UUIDs permit bearer access. The Hosted README contains the recovery commands
 and reopening procedure.
