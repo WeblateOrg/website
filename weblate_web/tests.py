@@ -1607,6 +1607,64 @@ class PaymentCustomerAccessTest(UserTestCase):
         customer.refresh_from_db()
         self.assertEqual(customer.name, self.edit_data["name"])
 
+    @override_settings(
+        PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=True, PAYMENT_DEBUG=True
+    )
+    def test_pre_cutover_hosted_purchases(self) -> None:
+        purchaser = self.create_user()
+        customer = self.create_customer(purchaser, origin=HOSTED_ORIGIN)
+        for extra in (
+            {"plan": 1, "period": "m"},
+            {"billing": 42, "plan": 1, "period": "y"},
+        ):
+            with self.subTest(extra=extra), override("en"):
+                payment, payment_url, customer_url = create_payment(
+                    user=purchaser, customer=customer, extra=extra
+                )
+                customer.owners.clear()
+                self.assertRedirects(
+                    self.client.post(customer_url, self.edit_data), payment_url
+                )
+                customer.refresh_from_db()
+                self.assertEqual(customer.name, self.edit_data["name"])
+                with override_settings(PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=False):
+                    self.assertTrue(
+                        self.client.get(payment_url)
+                        .headers["Location"]
+                        .startswith(settings.LOGIN_URL)
+                    )
+                    with override_settings(
+                        PAYMENT_LEGACY_PAYMENT_IDS=[str(payment.pk)]
+                    ):
+                        self.assertEqual(self.client.get(payment_url).status_code, 200)
+                response = self.client.post(payment_url, {"method": "pay"})
+                self.assertEqual(response.status_code, 302)
+                payment.refresh_from_db()
+                self.assertEqual(payment.state, Payment.ACCEPTED)
+
+    @override_settings(PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=True)
+    def test_pre_cutover_integrated_payments_require_ownership(self) -> None:
+        user = self.login()
+        for user_id, extra in (
+            (-1, {"billing": 42}),
+            (7, {"billing": 42, "hosted_purchaser": 7}),
+            (7, {"billing": 42, "hosted_renewal": True}),
+        ):
+            with self.subTest(user_id=user_id, extra=extra), override("en"):
+                customer = Customer.objects.create(
+                    origin=HOSTED_ORIGIN, user_id=user_id
+                )
+                _, payment_url, customer_url = create_payment(
+                    user=user, customer=customer, extra=extra
+                )
+                customer.owners.clear()
+                self.assertEqual(
+                    self.client.post(payment_url, {"method": "pay"}).status_code, 403
+                )
+                self.assertEqual(
+                    self.client.post(customer_url, self.edit_data).status_code, 403
+                )
+
     def test_hosted_payment_requires_current_owner(self) -> None:
         user = self.create_user()
         customer = self.create_customer(user, origin=HOSTED_ORIGIN)
@@ -1664,13 +1722,14 @@ class PaymentCustomerAccessTest(UserTestCase):
             )
         valid = {"method": "pay", "secret": settings.PAYMENT_SECRET}
         self.assertEqual(self.client.post(original_url, valid).status_code, 403)
-        self.assertEqual(
-            self.client.post(url, {**valid, "method": "other"}).status_code, 403
-        )
-        self.assertEqual(
-            self.client.post(url, {**valid, "secret": "invalid"}).status_code, 403
-        )
-        self.assertEqual(self.client.post(url, valid).status_code, 302)
+        with override_settings(PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=True):
+            self.assertEqual(
+                self.client.post(url, {**valid, "method": "other"}).status_code, 403
+            )
+            self.assertEqual(
+                self.client.post(url, {**valid, "secret": "invalid"}).status_code, 403
+            )
+            self.assertEqual(self.client.post(url, valid).status_code, 302)
         repeat.refresh_from_db()
         self.assertEqual(repeat.state, Payment.ACCEPTED)
 

@@ -214,12 +214,19 @@ the next tier by price and preserve the billing period. Basic moves to
 10k, Medium to 40k, Advanced and Advanced 20k to 640k, and Enterprise to 10M.
 Usage-aware suggestions are a follow-up.
 
-Coordinate website payment authorization with the Hosted snapshot cutover.
+To deploy both releases before cutover, set
+`PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=True` before starting the new website
+release. This opt-in defaults to false. Leave Hosted snapshots and the checkout
+pause disabled while running preliminary audits. Ordinary Hosted purchases for
+individual purchasers retain bearer access during this window. Shared-customer
+payments, purchases marked `hosted_purchaser`, and CRM renewals still require
+ownership. Automated repeats use the shared secret and recorded backend.
+
 Pause legacy checkout, inventory unfinished payments and configure the same
 PAYMENT_LEGACY_PAYMENT_IDS collection of UUID strings on both deployments.
-Deploy the website owner checks before enabling Hosted snapshots and verify
+Disable compatibility on every website instance before enabling Hosted snapshots and verify
 customer ownership before reopening checkout. Remove settled UUIDs from the
-exception list. Interactive Hosted payments, including CRM renewals, require
+exception list. After compatibility is disabled, interactive Hosted payments, including CRM renewals, require
 website sign-in and current customer ownership unless their UUID is listed in
 `PAYMENT_LEGACY_PAYMENT_IDS`. Those listed payments retain bearer access
 during cutover. New administrators can retry
@@ -241,16 +248,21 @@ python manage.py hosted_cutover verify --hosted-inventory hosted-inventory.json
 Audit uses the registration logic and reports proposed associations, missing
 payment references, outstanding invoices and provider attempts. Its
 `review_references` and `legacy_candidates` arrays are for operator review.
-Both modes are read-only and exit nonzero for blockers. For verification,
-pause interactive Hosted checkout using `PAYMENT_CHECKOUT_PAUSED`, enable
-snapshots, wait for the full sync, and export a fresh inventory. Verify again
-after settlement or repairs. For established services, missing or unprocessed
-historical references are warnings. If a non-terminated billing uses that UUID
-as its recurring payment, both audit and verify block until the pointer refers
-to a processed payment for the linked customer. A processed reference to a different payer
-requires review. Verify requires the inventory capture, its acknowledgement and
-the website snapshot to have the same timestamp. If a payment, grant or snapshot
-changes during transfer, export a fresh inventory and retry. If timestamps still
-differ, synchronize the billing before exporting again. Keep reports private because grandfathered payment
-UUIDs permit bearer access. The Hosted README contains the recovery commands
-and reopening procedure.
+Both modes are read-only and exit nonzero for blockers. Preliminary audit can
+run with website compatibility enabled. For final verification, pause Hosted
+checkout, disable website compatibility, enable snapshots, wait for the full
+sync, and transfer a fresh inventory. Verification blocks while compatibility
+is enabled.
+
+For established services, missing or unprocessed historical references are
+warnings. An unavailable recurring payment on a non-terminated billing blocks
+both audit and verify. Both commands also block if any referenced processed
+payment belongs to a different customer, including a recurring payment.
+
+Verify requires the inventory capture, its acknowledgement and the website
+snapshot to have the same timestamp. If a payment, grant or snapshot changes
+during transfer, export a fresh inventory and retry. If timestamps still
+differ, synchronize the billing before exporting again. Reopen checkout only
+after verification succeeds. Keep reports private because grandfathered
+payment UUIDs permit bearer access. The Hosted README contains the recovery
+commands and reopening procedure.
