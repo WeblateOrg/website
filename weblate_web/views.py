@@ -439,10 +439,18 @@ class PaymentObjectMixin(SingleObjectMixin):
 
 
 def requires_hosted_owner(payment: Payment) -> bool:
-    return (
-        payment.customer.origin == HOSTED_ORIGIN
-        and str(payment.pk) not in settings.PAYMENT_LEGACY_PAYMENT_IDS
-    )
+    if (
+        payment.customer.origin != HOSTED_ORIGIN
+        or str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS
+    ):
+        return False
+    if (
+        settings.PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY
+        and payment.customer.user_id > 0
+        and not payment.repeat_id
+    ):
+        return "hosted_purchaser" in payment.extra or "hosted_renewal" in payment.extra
+    return True
 
 
 def owns_payment_customer(payment: Payment, user: User | AnonymousUser) -> bool:

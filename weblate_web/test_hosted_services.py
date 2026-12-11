@@ -119,6 +119,12 @@ class HostedServiceTest(TestCase):
             output = StringIO()
             call_command(*args, stdout=output)
             self.assertIn("pending_identity", output.getvalue())
+            with self.settings(PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY=True):
+                call_command("hosted_cutover", "audit", *args[2:], stdout=StringIO())
+                output = StringIO()
+                with self.assertRaises(CommandError):
+                    call_command(*args, stdout=output)
+                self.assertIn("website_compatibility_enabled", output.getvalue())
             user = User.objects.create_user(username="pending-owner")
             HostedIdentity.objects.create(
                 provider=settings.HOSTED_IDENTITY_PROVIDER, external_id="123", user=user

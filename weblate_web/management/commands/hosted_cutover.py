@@ -318,6 +318,11 @@ class Audit:
                 )
 
     def verify_inventory(self, data: dict[str, Any]) -> None:
+        if settings.PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY:
+            self.finding(
+                "website_compatibility_enabled",
+                "Disable PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY on all website instances before reopening checkout.",
+            )
         age = timezone.now() - datetime.fromisoformat(data["generated_at"])
         if not timedelta(0) <= age <= timedelta(minutes=15):
             self.finding(
