@@ -1595,17 +1595,62 @@ class PaymentCustomerAccessTest(UserTestCase):
         hosted_user = self.create_user()
         customer = self.create_customer(hosted_user, origin=HOSTED_ORIGIN)
         customer.owners.clear()
-        _payment, payment_url, customer_url = self.create_payment(hosted_user, customer)
+        payment, payment_url, customer_url = self.create_payment(hosted_user, customer)
         customer.owners.clear()
-
-        self.assertEqual(self.client.get(customer_url).status_code, 200)
-        response = self.client.post(customer_url, self.edit_data, follow=True)
+        with override_settings(PAYMENT_LEGACY_PAYMENT_IDS=[str(payment.pk)]):
+            self.assertEqual(self.client.get(customer_url).status_code, 200)
+            response = self.client.post(customer_url, self.edit_data, follow=True)
         self.assertRedirects(response, payment_url)
         self.assertContains(response, "€121")
         self.assertContains(response, "(including VAT)")
 
         customer.refresh_from_db()
         self.assertEqual(customer.name, self.edit_data["name"])
+
+    def test_hosted_payment_requires_current_owner(self) -> None:
+        user = self.create_user()
+        customer = self.create_customer(user, origin=HOSTED_ORIGIN)
+        payment, payment_url, customer_url = self.create_payment(user, customer)
+        customer.owners.clear()
+        for url in (payment_url, customer_url):
+            response = self.client.get(url)
+            self.assertTrue(response.headers["Location"].startswith(settings.LOGIN_URL))
+        self.client.force_login(user)
+        for extra in (
+            {"billing": 42, "hosted_purchaser": 7},
+            {"billing": 42, "hosted_renewal": True},
+        ):
+            payment.extra = extra
+            payment.save(update_fields=["extra"])
+            for url in (payment_url, customer_url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+                self.assertEqual(self.client.post(url, self.edit_data).status_code, 403)
+            customer.owners.add(user)
+            self.assertEqual(self.client.get(customer_url).status_code, 200)
+            self.assertEqual(self.client.get(payment_url).status_code, 200)
+            customer.owners.remove(user)
+        customer.refresh_from_db()
+        self.assertEqual(customer.name, "Original Customer")
+
+    def test_hosted_automated_payment_scope(self) -> None:
+        user = self.create_user()
+        customer = self.create_customer(user, origin=HOSTED_ORIGIN)
+        original, original_url, _ = self.create_payment(user, customer)
+        with override("en"):
+            repeat, url, _ = create_payment(
+                user=user, customer=customer, repeat=original
+            )
+        valid = {"method": "pay", "secret": settings.PAYMENT_SECRET}
+        self.assertEqual(self.client.post(original_url, valid).status_code, 403)
+        self.assertEqual(
+            self.client.post(url, {**valid, "method": "other"}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.post(url, {**valid, "secret": "invalid"}).status_code, 403
+        )
+        self.assertEqual(self.client.post(url, valid).status_code, 302)
+        repeat.refresh_from_db()
+        self.assertEqual(repeat.state, Payment.ACCEPTED)
 
     def test_authenticated_fosdem_customer_is_linked_to_user(self) -> None:
         user = self.login()

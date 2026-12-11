@@ -25,6 +25,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.http import HttpRequest
 from django.urls import reverse
+from django.utils.crypto import constant_time_compare
 from django.utils.translation import gettext, override
 
 if TYPE_CHECKING:
@@ -50,6 +51,12 @@ def get_site_url(name: str, *, strip_language: bool = True, **kwargs) -> str:
 
 class AuthenticatedHttpRequest(HttpRequest):
     user: User
+
+
+def has_payment_secret(request: HttpRequest) -> bool:
+    return bool(settings.PAYMENT_SECRET) and constant_time_compare(
+        request.POST.get("secret", ""), settings.PAYMENT_SECRET
+    )
 
 
 def show_form_errors(request: HttpRequest, form: BaseForm) -> None:

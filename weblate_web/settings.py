@@ -389,6 +389,7 @@ THEPAY_SERVER: str
 THEPAY_PROJECT_ID: str
 
 # API authentication
+PAYMENT_LEGACY_PAYMENT_IDS: tuple[str, ...] = ()
 PAYMENT_SECRET: str
 ZAMMAD_TOKEN: str
 
