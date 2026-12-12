@@ -17,7 +17,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 
-from weblate_web.settings import *  # ruff: ignore[undefined-local-with-import-star]  # pylint: disable=wildcard-import,unused-wildcard-import
+from weblate_web.settings import *  # ruff: ignore[star-import]  # pylint: disable=wildcard-import,unused-wildcard-import
 
 # Keep test fixtures and cache.clear() away from the running website's cache.
 CACHES = {

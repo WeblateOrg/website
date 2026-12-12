@@ -487,7 +487,7 @@ class InvoiceEmailPreferenceTest(TestCase):
 
 class ModelTest(SimpleTestCase):
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     @patch("weblate_web.payments.backends.sentry_sdk.capture_exception")
     @patch("weblate_web.payments.backends.fiobank.FioBank.last_transactions")
@@ -954,7 +954,7 @@ class BackendTest(BackendBaseTestCase):
         invoice.generate_files()
         return invoice
 
-    def mock_fio_payment(  # ruff:ignore[too-many-arguments]
+    def mock_fio_payment(  # ruff:ignore[too-many-parameters]
         self,
         invoice: Invoice,
         payment_message: str = "",
@@ -1165,7 +1165,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_proforma(self) -> None:
         mock_vies()
@@ -1205,7 +1205,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank(self, format_string="{}") -> None:
         mock_vies()
@@ -1253,7 +1253,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_vs(self) -> None:
         # Czech bank notation
@@ -1261,7 +1261,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_matches_cent_amount(self) -> None:
         mock_vies()
@@ -1286,7 +1286,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_fully_credited_invoice_bank_transfer_needs_reconciliation(self) -> None:
         invoice = self.create_invoice()
@@ -1306,7 +1306,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_in_text(self) -> None:
         # Czech bank notation
@@ -1314,7 +1314,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_url(self) -> None:
         invoice = self.create_invoice()
@@ -1359,7 +1359,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_ignores_other_draft_backends(self) -> None:
         invoice = self.create_invoice()
@@ -1388,7 +1388,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_reuses_matching_draft_backend(self) -> None:
         invoice = self.create_invoice()
@@ -1420,7 +1420,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     @override_settings(**THEPAY2_MOCK_SETTINGS)
     def test_late_card_completion_after_bank_payment_records_duplicate(self) -> None:
@@ -1467,7 +1467,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     @override_settings(**THEPAY2_MOCK_SETTINGS)
     def test_late_card_failure_after_bank_payment_skips_failed_mail(self) -> None:
@@ -1514,7 +1514,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     @override_settings(**THEPAY2_MOCK_SETTINGS)
     def test_late_pending_card_after_bank_payment_hides_payment_link(self) -> None:
@@ -1552,7 +1552,7 @@ class BackendTest(BackendBaseTestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     @responses.activate
-    @override_settings(FIO_TOKEN="test-token")  # ruff: ignore[hardcoded-password-func-arg]
+    @override_settings(FIO_TOKEN="test-token")  # ruff: ignore[hardcoded-password-argument]
     def test_invalid_hosted_renewal_bank_match_is_recorded_only_if_unapplied(
         self,
     ) -> None:
@@ -1583,7 +1583,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_defers_duplicate_when_transfer_pays_other_invoice(
         self,
@@ -1613,7 +1613,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_records_duplicate_payment(self) -> None:
         invoice = self.create_invoice()
@@ -1677,7 +1677,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_skips_duplicate_with_wrong_amount(self) -> None:
         invoice = self.create_invoice()
@@ -1699,7 +1699,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_skips_duplicate_with_wrong_currency(self) -> None:
         invoice = self.create_invoice()
@@ -1721,7 +1721,7 @@ class BackendTest(BackendBaseTestCase):
 
     @responses.activate
     @override_settings(
-        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-func-arg]
+        FIO_TOKEN="test-token",  # ruff:ignore[hardcoded-password-argument]
     )
     def test_invoice_bank_records_fallback_duplicate_from_different_account(
         self,

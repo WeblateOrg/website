@@ -112,7 +112,7 @@ def cancel_related_payments(payments: list[Payment]) -> list[dict[str, str | int
 
 
 @transaction.atomic
-def issue_correction(  # ruff:ignore[too-many-arguments]
+def issue_correction(  # ruff:ignore[too-many-parameters]
     *,
     invoice: Invoice,
     user: User,

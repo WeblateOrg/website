@@ -93,7 +93,7 @@ class CorrectionConcurrencyTest(TransactionTestCase):
     def test_concurrent_replay_issues_one_document(self):
         self.run_corrections(repeat=True)
 
-    @override_settings(FIO_TOKEN="test-token")  # ruff:ignore[hardcoded-password-func-arg]
+    @override_settings(FIO_TOKEN="test-token")  # ruff:ignore[hardcoded-password-argument]
     def test_bank_reconciliation_waits_for_correction(self):
         customer = Customer.objects.create(name="Customer", country="CZ", user_id=-1)
         invoice = Invoice.objects.create(

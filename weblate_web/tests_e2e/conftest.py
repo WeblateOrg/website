@@ -117,7 +117,7 @@ def authenticated_user(db):
     user = User.objects.create_user(
         username="testuser",
         email="test@example.com",
-        password="testpassword123",  # ruff:ignore[hardcoded-password-func-arg]
+        password="testpassword123",  # ruff:ignore[hardcoded-password-argument]
     )
     # Make user staff so they can use admin login for E2E tests
     user.is_staff = True

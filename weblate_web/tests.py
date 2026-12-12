@@ -7973,7 +7973,7 @@ class ServiceTest(FakturaceTestCase):
             timezone.localdate() + timedelta(days=3) + relativedelta(years=1),
         )
 
-    @override_settings(ZAMMAD_TOKEN="test")  # ruff:ignore[hardcoded-password-func-arg]
+    @override_settings(ZAMMAD_TOKEN="test")  # ruff:ignore[hardcoded-password-argument]
     @responses.activate
     def test_dedicated_new(self) -> None:
         mock_vies()

@@ -3334,7 +3334,7 @@ class IncomeTrackingTestCase(BaseCRMTestCase):
             )
         return invoice
 
-    def create_historical_payment(  # ruff:ignore[too-many-arguments]
+    def create_historical_payment(  # ruff:ignore[too-many-parameters]
         self,
         payment_date: date,
         amount: int,

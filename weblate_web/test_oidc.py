@@ -41,7 +41,7 @@ ISSUER = "https://hosted.weblate.org/oidc"
 
 @override_settings(
     SOCIAL_AUTH_WEBLATE_KEY="website-test",
-    SOCIAL_AUTH_WEBLATE_SECRET="website-test-secret",  # ruff:ignore[hardcoded-password-func-arg]
+    SOCIAL_AUTH_WEBLATE_SECRET="website-test-secret",  # ruff:ignore[hardcoded-password-argument]
 )
 class HostedOIDCTest(TestCase):
     key: ClassVar[rsa.RSAPrivateKey]
@@ -193,7 +193,7 @@ class HostedOIDCTest(TestCase):
         self.assertTemplateUsed(self.client.get("/admin/login/"), "admin/login.html")
         user = User.objects.create_user(
             username="developer",
-            password="developer-test-password",  # ruff:ignore[hardcoded-password-func-arg]
+            password="developer-test-password",  # ruff:ignore[hardcoded-password-argument]
             is_staff=True,
         )
         response = self.client.post(
@@ -213,7 +213,7 @@ class HostedOIDCTest(TestCase):
                 self.assertEqual(self.client.get(path).status_code, 404)
 
     def test_existing_identity_oidc_and_sync_preserve_account(self) -> None:
-        user = self.create_identity(password="local-password", is_staff=True)  # ruff:ignore[hardcoded-password-func-arg]
+        user = self.create_identity(password="local-password", is_staff=True)  # ruff:ignore[hardcoded-password-argument]
         customer = Customer.objects.create(name="Test", user_id=user.pk)
         customer.owners.add(user)
         original_password = user.password
