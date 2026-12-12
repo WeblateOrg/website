@@ -315,7 +315,7 @@ def create_user(
 
 
 @transaction.atomic
-def sync_hosted_identity(  # ruff:ignore[too-many-arguments]
+def sync_hosted_identity(  # ruff:ignore[too-many-parameters]
     *,
     provider: str,
     external_id: str,

@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 @override_settings(
     INVOICES_WEBDAV_URL="https://archive.example/dav/files/archive",
     INVOICES_WEBDAV_USERNAME="archive",
-    INVOICES_WEBDAV_PASSWORD="app-password",  # ruff:ignore[hardcoded-password-func-arg]
+    INVOICES_WEBDAV_PASSWORD="app-password",  # ruff:ignore[hardcoded-password-argument]
 )
 class InvoiceArchiveTest(TestCase):
     def setUp(self) -> None:

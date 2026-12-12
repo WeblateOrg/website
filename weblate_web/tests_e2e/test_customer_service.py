@@ -84,7 +84,7 @@ class TestServiceManagement:  # pylint: disable=redefined-outer-name
         "provisioned", [False, True], ids=["unprovisioned", "provisioned"]
     )
     @pytest.mark.parametrize("expired", [False, True], ids=["active", "expired"])
-    def test_backup_setup_guidance(  # ruff: ignore[too-many-arguments]
+    def test_backup_setup_guidance(  # ruff: ignore[too-many-parameters]
         self,
         page: Page,
         live_server,

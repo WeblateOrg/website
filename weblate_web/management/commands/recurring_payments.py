@@ -245,7 +245,7 @@ class Command(BaseCommand):
             service.create_backup()
 
     @staticmethod
-    def peform_payment(  # ruff:ignore[too-many-arguments]
+    def peform_payment(  # ruff:ignore[too-many-parameters]
         payment: Payment,
         past_payments: PaymentQuerySet,
         *,

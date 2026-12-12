@@ -1918,7 +1918,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         )
 
     @classmethod
-    def _create_invoice(  # ruff:ignore[too-many-arguments]
+    def _create_invoice(  # ruff:ignore[too-many-parameters]
         cls,
         *,
         kind: InvoiceKind,
@@ -1958,7 +1958,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         return invoice
 
     @classmethod
-    def new_subscription_invoice(  # ruff:ignore[too-many-arguments]
+    def new_subscription_invoice(  # ruff:ignore[too-many-parameters]
         cls,
         *,
         kind: InvoiceKind,

@@ -170,7 +170,7 @@ InfoType = Literal["number", "short_number", "iban", "bic", "bank", "holder"]
 
 
 class BankAccountInfo:
-    def __init__(  # ruff:ignore[too-many-arguments]
+    def __init__(  # ruff:ignore[too-many-parameters]
         self,
         *,
         number: str,
@@ -1416,7 +1416,7 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
             attachments=attachments,
         )
 
-    def duplicate(  # ruff:ignore[too-many-arguments]
+    def duplicate(  # ruff:ignore[too-many-parameters]
         self,
         *,
         kind: InvoiceKind,

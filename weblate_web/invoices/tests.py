@@ -524,7 +524,7 @@ class InvoiceTestCase(UserTestCase):  # ruff:ignore[too-many-public-methods]
             customer.save(update_fields=["vat_validation_state"])
         return customer
 
-    def create_invoice_base(  # ruff:ignore[too-many-arguments]
+    def create_invoice_base(  # ruff:ignore[too-many-parameters]
         self,
         *,
         discount: Discount | None = None,
@@ -581,7 +581,7 @@ class InvoiceTestCase(UserTestCase):  # ruff:ignore[too-many-public-methods]
         invoice.invoiceitem_set.create(package=package)
         return invoice
 
-    def create_invoice(  # ruff:ignore[too-many-arguments]
+    def create_invoice(  # ruff:ignore[too-many-parameters]
         self,
         *,
         discount: Discount | None = None,
