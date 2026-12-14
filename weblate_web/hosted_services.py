@@ -18,6 +18,7 @@ from django.utils.dateparse import parse_datetime
 from weblate_web.hosted_association import (
     HostedAssociationConflict,
     historical_service,
+    registration_evidence,
     validate_linked_payments,
 )
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
@@ -57,6 +58,8 @@ class HostedSnapshot:
     metadata: dict[str, str | bool]
     usage: dict[str, int]
     version: str
+    registration: str
+    deleted: bool
 
 
 def read_string(value: object, max_length: int, *, empty: bool = False) -> str:
@@ -79,6 +82,12 @@ def read_counter(value: object, *, minimum: int = 0) -> int:
     ):
         raise ValueError("Invalid snapshot counter")
     return value
+
+
+def validate_lookup_billings(ids: object) -> list[int]:
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
+        raise ValueError("Invalid Hosted lookup batch")
+    return [read_counter(value, minimum=1) for value in ids]
 
 
 def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
@@ -124,6 +133,18 @@ def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
     ):
         raise ValueError("Invalid Hosted operational state")
 
+    registration = payload.get("registration", "create")
+    deleted = payload.get("deleted", False)
+    if registration not in {"create", "existing", "if_present"} or not isinstance(
+        deleted, bool
+    ):
+        raise ValueError("Invalid registration policy")
+    if deleted and registration == "create":
+        raise ValueError("Deletion cannot register a new payer")
+    if registration == "if_present" and not deleted:
+        raise ValueError("Expected a deletion snapshot")
+    if deleted and (state != "terminated" or paid or administrators):
+        raise ValueError("Invalid deletion snapshot")
     usage = payload["usage"]
     if not isinstance(usage, dict):
         raise TypeError("Invalid snapshot usage")
@@ -144,6 +165,8 @@ def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
             "paid": paid,
         },
         usage={field: read_counter(usage[field]) for field in USAGE_FIELDS},
+        registration=registration,
+        deleted=deleted,
         version=read_string(payload["version"], 32),
     )
 
@@ -233,7 +256,9 @@ def synchronize_hosted_owners(service: Service, external_ids: list[str]) -> None
 
 
 @transaction.atomic
-def synchronize_hosted_service(snapshot: HostedSnapshot) -> tuple[int, int, datetime]:
+def synchronize_hosted_service(
+    snapshot: HostedSnapshot,
+) -> tuple[int, int, datetime] | None:
     lock_hosted_sync()
     service = Service.objects.filter(hosted_billing=snapshot.billing).first()
     if (
@@ -243,6 +268,12 @@ def synchronize_hosted_service(snapshot: HostedSnapshot) -> tuple[int, int, date
     ):
         return service.pk, service.customer_id, service.hosted_snapshot_at
     if service is None:
+        tombstone = f"hosted-deleted-{snapshot.billing}"
+        if (
+            not snapshot.deleted
+            and ExternalSyncState.objects.filter(key=tombstone).exists()
+        ):
+            raise HostedAssociationConflict("billing_deleted")
         service, customer_id = historical_service(
             snapshot.billing, snapshot.payment_ids
         )
@@ -250,6 +281,20 @@ def synchronize_hosted_service(snapshot: HostedSnapshot) -> tuple[int, int, date
             Customer.objects.select_for_update().get(pk=customer_id)
         if service is None:
             if customer_id is None:
+                evidence = registration_evidence([snapshot.billing])[
+                    str(snapshot.billing)
+                ]
+                if evidence == "outstanding":
+                    raise HostedAssociationConflict("outstanding_payment")
+                if evidence != "none":
+                    # Settlement can commit between historical resolution and this check.
+                    raise HostedAssociationConflict("payment_unavailable")
+                if snapshot.deleted and snapshot.registration == "if_present":
+                    # Serialize with registration so a delayed checkout cannot recreate access.
+                    ExternalSyncState.objects.get_or_create(key=tombstone)
+                    return None
+                if snapshot.registration == "existing":
+                    raise HostedAssociationConflict("payer_required")
                 customer_id = Customer.objects.create(
                     user_id=-1,
                     name=snapshot.metadata["customer_name"],

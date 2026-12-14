@@ -87,10 +87,14 @@ from weblate_web.forms import (
     SupportReportForm,
     get_discovery_callback_url,
 )
-from weblate_web.hosted_association import HostedAssociationConflict
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    registration_evidence,
+)
 from weblate_web.hosted_services import (
     synchronize_hosted_service,
     validate_hosted_snapshot,
+    validate_lookup_billings,
 )
 from weblate_web.hosted_users import sync_hosted_payload
 from weblate_web.invoice_requests import submit_invoice_request
@@ -314,14 +318,22 @@ def api_hosted(request: HttpRequest) -> JsonResponse:
         raise BadRequest("Invalid signature") from error
 
     try:
+        if isinstance(payload, dict) and "lookup_billings" in payload:
+            ids = validate_lookup_billings(payload["lookup_billings"])
+            return JsonResponse({"evidence": registration_evidence(ids)})
         snapshot = validate_hosted_snapshot(payload)
     except (KeyError, TypeError, ValueError) as error:
         raise BadRequest("Invalid Hosted snapshot") from error
 
     try:
-        service_id, customer_id, snapshot_at = synchronize_hosted_service(snapshot)
+        result = synchronize_hosted_service(snapshot)
     except HostedAssociationConflict as error:
         return JsonResponse({"billing": snapshot.billing, **error.details}, status=409)
+    if result is None:
+        return JsonResponse(
+            {"deleted": True, "snapshot_at": snapshot.timestamp.isoformat()}
+        )
+    service_id, customer_id, snapshot_at = result
     return JsonResponse(
         {
             "service_id": service_id,
