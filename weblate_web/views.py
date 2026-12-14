@@ -317,10 +317,14 @@ def api_hosted(request: HttpRequest) -> JsonResponse:
         sentry_sdk.capture_exception()
         raise BadRequest("Invalid signature") from error
 
-    try:
-        if isinstance(payload, dict) and "lookup_billings" in payload:
+    if isinstance(payload, dict) and "lookup_billings" in payload:
+        try:
             ids = validate_lookup_billings(payload["lookup_billings"])
-            return JsonResponse({"evidence": registration_evidence(ids)})
+        except (TypeError, ValueError) as error:
+            raise BadRequest("Invalid Hosted lookup") from error
+        return JsonResponse({"evidence": registration_evidence(ids)})
+
+    try:
         snapshot = validate_hosted_snapshot(payload)
     except (KeyError, TypeError, ValueError) as error:
         raise BadRequest("Invalid Hosted snapshot") from error

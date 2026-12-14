@@ -91,16 +91,12 @@ class Audit:
                 )
 
     @staticmethod
-    def acknowledged(row: dict[str, Any], service: Service | None) -> bool:
-        if not service or not row["acknowledged_at"] or not row["snapshot_at"]:
-            return False
-        acknowledged = datetime.fromisoformat(row["acknowledged_at"])
-        if acknowledged != datetime.fromisoformat(row["snapshot_at"]):
-            return False
-        return (
-            service.customer_id == row["customer_id"]
-            and service.hosted_snapshot_at == acknowledged
-        )
+    def acknowledged_timestamp(row: dict[str, Any]) -> datetime | None:
+        if row["acknowledged_at"] and row["snapshot_at"]:
+            acknowledged = datetime.fromisoformat(row["acknowledged_at"])
+            if acknowledged == datetime.fromisoformat(row["snapshot_at"]):
+                return acknowledged
+        return None
 
     def references(
         self,
@@ -217,10 +213,7 @@ class Audit:
             if (
                 row.get("deleted")
                 and self.verify
-                and (
-                    not row["acknowledged_at"]
-                    or row["snapshot_at"] != row["acknowledged_at"]
-                )
+                and self.acknowledged_timestamp(row) is None
             ):
                 self.finding(
                     "unacknowledged", "Retry the deletion snapshot.", billing=billing
@@ -237,7 +230,12 @@ class Audit:
                 }
             )
             return
-        if self.verify and not self.acknowledged(row, service):
+        if self.verify and (
+            service is None
+            or service.customer_id != row["customer_id"]
+            or service.hosted_snapshot_at is None
+            or self.acknowledged_timestamp(row) != service.hosted_snapshot_at
+        ):
             self.finding(
                 "unacknowledged",
                 "Retry synchronization and export a fresh inventory.",

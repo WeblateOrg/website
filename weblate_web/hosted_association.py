@@ -29,26 +29,31 @@ def registration_evidence(billings: list[int]) -> dict[str, str]:
     """Look up website evidence without registering services or granting access."""
     evidence = dict.fromkeys(map(str, billings), "none")
     tags = [*billings, *map(str, billings)]
-    for tag, state in Payment.objects.filter(
-        extra__billing__in=tags,
-        state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED, Payment.PROCESSED],
-    ).values_list("extra__billing", "state"):
+    for tag, state in (
+        Payment.objects.filter(
+            extra__billing__in=tags,
+            state__in=[
+                Payment.NEW,
+                Payment.PENDING,
+                Payment.ACCEPTED,
+                Payment.PROCESSED,
+            ],
+        )
+        .order_by()
+        .values_list("extra__billing", "state")
+    ):
         key = str(tag)
         if key in evidence:
             if state == Payment.PROCESSED:
                 evidence[key] = "history"
             elif evidence[key] == "none":
                 evidence[key] = "outstanding"
-    for billing in Service.objects.filter(hosted_billing__in=billings).values_list(
-        "hosted_billing", flat=True
+    for billing in (
+        Service.objects.filter(hosted_billing__in=billings)
+        .order_by()
+        .values_list("hosted_billing", flat=True)
     ):
         evidence[str(billing)] = "linked"
-    for key, source in evidence.items():
-        if source == "history":
-            try:
-                historical_service(int(key), [])
-            except HostedAssociationConflict:
-                evidence[key] = "conflict"
     return evidence
 
 
