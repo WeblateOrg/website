@@ -27,6 +27,7 @@ from django.utils import timezone
 from django.utils.translation import override
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_association import registration_evidence
 from weblate_web.hosted_services import USAGE_FIELDS, apply_pending_hosted_owners
 from weblate_web.hosted_users import sync_hosted_identity
 from weblate_web.invoices.models import (
@@ -101,10 +102,14 @@ class HostedServiceTest(TestCase):
                 "41": "outstanding",
                 "42": "history",
                 "43": "linked",
-                "44": "conflict",
+                "44": "history",
             },
         )
-        for billing, reason in [(40, "payer_required"), (41, "outstanding_payment")]:
+        for billing, reason in [
+            (40, "payer_required"),
+            (41, "outstanding_payment"),
+            (44, "multiple_payers"),
+        ]:
             self.assertEqual(
                 post_snapshot(
                     self.client, billing=billing, registration="existing"
@@ -133,6 +138,47 @@ class HostedServiceTest(TestCase):
             post_snapshot(self.client, billing=40, registration="existing").json(),
             checkout,
         )
+
+    def test_batch_queries_with_processed_payments(self) -> None:
+        payer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        ids = list(range(1, 201))
+        Payment.objects.bulk_create(
+            [
+                Payment(
+                    customer=payer,
+                    amount=20,
+                    state=Payment.PROCESSED,
+                    extra={"billing": pk},
+                )
+                for pk in ids
+            ]
+        )
+        with self.assertNumQueries(2):
+            self.assertEqual(
+                registration_evidence(ids), dict.fromkeys(map(str, ids), "history")
+            )
+
+    def test_lookup_validation_and_internal_errors(self) -> None:
+        with patch(
+            "weblate_web.views.registration_evidence",
+            side_effect=ValueError("lookup failed"),
+        ) as lookup:
+            data = {
+                "payload": dumps(
+                    {"lookup_billings": []},
+                    key=settings.PAYMENT_SECRET,
+                    salt="weblate.hosted",
+                )
+            }
+            self.assertEqual(self.client.post("/api/hosted/", data).status_code, 400)
+            lookup.assert_not_called()
+            data["payload"] = dumps(
+                {"lookup_billings": [42]},
+                key=settings.PAYMENT_SECRET,
+                salt="weblate.hosted",
+            )
+            with self.assertRaisesMessage(ValueError, "lookup failed"):
+                self.client.post("/api/hosted/", data)
 
     def test_unregistered_deletion_prevents_delayed_checkout(self) -> None:
         response = post_snapshot(
@@ -175,6 +221,19 @@ class HostedServiceTest(TestCase):
             ["deferred_unpaid_trial", "deferred_unpaid_terminated"],
         )
         self.assertFalse(Customer.objects.exists())
+
+        row = {**rows[1], "deleted": True, "snapshot_at": "2026-10-01T00:00:00Z"}
+        for stamp, expected in [
+            ("2026-10-01T00:00:00+00:00", []),
+            (None, ["unacknowledged"]),
+            ("2026-10-01T00:00:01Z", ["unacknowledged"]),
+        ]:
+            with self.subTest(stamp=stamp):
+                audit = Audit(verify=True)
+                audit.billing({**row, "acknowledged_at": stamp})
+                self.assertEqual(
+                    [finding["code"] for finding in audit.findings], expected
+                )
 
     def test_cutover_readiness(self) -> None:
         registered = post_snapshot(self.client).json()

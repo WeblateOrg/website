@@ -5,7 +5,11 @@ field with Django signing's `dumps(snapshot, key=PAYMENT_SECRET,
 salt="weblate.hosted")`. Sign each delivery no more than five minutes
 before sending it.
 
-All fields shown here are required.
+Every snapshot, including a deletion, requires all fields in this example.
+Two additional fields are optional: `registration` defaults to `"create"` and
+`deleted` defaults to `false`. A deletion must explicitly select
+`"existing"` or `"if_present"` and send the full snapshot with `state` set to
+`"terminated"`, `paid` set to `false`, and an empty administrator list.
 
 ```json
 {
@@ -74,8 +78,9 @@ to check up to 200 IDs before computing usage. The read-only response maps each
 requested ID to its evidence, for example `{"evidence":{"42":"linked","43":"none"}}`.
 An existing service takes precedence over processed payment history (`history`),
 which takes precedence over an outstanding tagged payment (`outstanding`).
-Conflicting historical associations return `conflict`. Snapshot delivery rechecks
-association evidence and reports the specific conflict.
+The lookup reports `history` for processed payments even when their payers
+disagree. Snapshot delivery and cutover audit resolve the historical association
+and report the specific conflict.
 
 For local trials and terminated billings with no local payment evidence or
 acknowledged customer, defer background snapshots when the lookup returns
