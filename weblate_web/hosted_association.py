@@ -25,6 +25,33 @@ class HostedAssociationConflict(Exception):
         self.details = {"error": reason, **identifiers}
 
 
+def registration_evidence(billings: list[int]) -> dict[str, str]:
+    """Look up website evidence without registering services or granting access."""
+    evidence = dict.fromkeys(map(str, billings), "none")
+    tags = [*billings, *map(str, billings)]
+    for tag, state in Payment.objects.filter(
+        extra__billing__in=tags,
+        state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED, Payment.PROCESSED],
+    ).values_list("extra__billing", "state"):
+        key = str(tag)
+        if key in evidence:
+            if state == Payment.PROCESSED:
+                evidence[key] = "history"
+            elif evidence[key] == "none":
+                evidence[key] = "outstanding"
+    for billing in Service.objects.filter(hosted_billing__in=billings).values_list(
+        "hosted_billing", flat=True
+    ):
+        evidence[str(billing)] = "linked"
+    for key, source in evidence.items():
+        if source == "history":
+            try:
+                historical_service(int(key), [])
+            except HostedAssociationConflict:
+                evidence[key] = "conflict"
+    return evidence
+
+
 def validate_linked_payments(customer_id: int, references: list[UUID]) -> None:
     conflicts: list[tuple[UUID, int]] = []
     for batch in iter_chunks(references, BATCH_SIZE):

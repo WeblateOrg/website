@@ -11,6 +11,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from typing import Any
 from unittest.mock import PropertyMock, patch
 from uuid import uuid4
 
@@ -66,11 +67,122 @@ def post_snapshot(client: Client, **changes):
 
 
 class HostedServiceTest(TestCase):
+    def test_deferred_registration(self) -> None:
+        ids = [40, 41, 42, 43, 44]
+        payer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        Payment.objects.create(
+            customer=payer, amount=20, state=Payment.PENDING, extra={"billing": "41"}
+        )
+        Payment.objects.create(
+            customer=payer, amount=20, state=Payment.PROCESSED, extra={"billing": 42}
+        )
+        registered = post_snapshot(self.client, billing=43).json()
+        for payer_id in (payer.pk, registered["customer_id"]):
+            Payment.objects.create(
+                customer_id=payer_id,
+                amount=20,
+                state=Payment.PROCESSED,
+                extra={"billing": 44},
+            )
+        response = self.client.post(
+            "/api/hosted/",
+            {
+                "payload": dumps(
+                    {"lookup_billings": ids},
+                    key=settings.PAYMENT_SECRET,
+                    salt="weblate.hosted",
+                )
+            },
+        )
+        self.assertEqual(
+            response.json()["evidence"],
+            {
+                "40": "none",
+                "41": "outstanding",
+                "42": "history",
+                "43": "linked",
+                "44": "conflict",
+            },
+        )
+        for billing, reason in [(40, "payer_required"), (41, "outstanding_payment")]:
+            self.assertEqual(
+                post_snapshot(
+                    self.client, billing=billing, registration="existing"
+                ).json()["error"],
+                reason,
+            )
+        self.assertEqual(
+            post_snapshot(self.client, billing=41, registration="create").status_code,
+            409,
+        )
+        self.assertEqual(Service.objects.count(), 1)
+        self.assertEqual(Customer.objects.count(), 2)
+        self.assertEqual(Report.objects.count(), 1)
+        self.assertEqual(
+            post_snapshot(self.client, billing=42, registration="existing").json()[
+                "customer_id"
+            ],
+            payer.pk,
+        )
+        self.assertEqual(
+            post_snapshot(self.client, billing=43, registration="existing").json(),
+            registered,
+        )
+        checkout = post_snapshot(self.client, billing=40, registration="create").json()
+        self.assertEqual(
+            post_snapshot(self.client, billing=40, registration="existing").json(),
+            checkout,
+        )
+
+    def test_unregistered_deletion_prevents_delayed_checkout(self) -> None:
+        response = post_snapshot(
+            self.client,
+            deleted=True,
+            registration="if_present",
+            state="terminated",
+            administrators=[],
+            paid=False,
+        )
+        self.assertIs(response.json()["deleted"], True)
+        self.assertEqual(post_snapshot(self.client).json()["error"], "billing_deleted")
+        self.assertFalse(Service.objects.exists())
+        self.assertFalse(Customer.objects.exists())
+        self.assertFalse(Report.objects.exists())
+
+    def test_verify_deferred_trials(self) -> None:
+        rows: list[dict[str, Any]] = [
+            {
+                "id": billing,
+                "state": state,
+                "terminated": state == "terminated",
+                "payment_mode": "local",
+                "deleted": False,
+                "references": {},
+                "received": [],
+                "invalid_sources": [],
+                "paid_history": False,
+                "customer_id": None,
+                "acknowledged_at": None,
+                "snapshot_at": None,
+            }
+            for billing, state in enumerate(("trial", "terminated"), 1)
+        ]
+        audit = Audit(verify=True)
+        audit.check_billings(rows)
+        self.assertEqual(audit.findings, [])
+        self.assertEqual(
+            [item["outcome"] for item in audit.associations],
+            ["deferred_unpaid_trial", "deferred_unpaid_terminated"],
+        )
+        self.assertFalse(Customer.objects.exists())
+
     def test_cutover_readiness(self) -> None:
         registered = post_snapshot(self.client).json()
         stamp = registered["snapshot_at"]
         row = {
             "id": 42,
+            "state": "active",
+            "payment_mode": "local",
             "references": {},
             "received": [],
             "invalid_sources": [],
@@ -83,7 +195,7 @@ class HostedServiceTest(TestCase):
             "terminated": False,
         }
         data = {
-            "version": 1,
+            "version": 2,
             "generated_at": timezone.now().isoformat(),
             "legacy_payment_ids": [],
             "checkout_paused": True,
@@ -193,6 +305,8 @@ class HostedServiceTest(TestCase):
         )
         row = {
             "id": 42,
+            "state": "active",
+            "payment_mode": "local",
             "references": {},
             "received": [str(old.pk)],
             "invalid_sources": [],
@@ -266,6 +380,8 @@ class HostedServiceTest(TestCase):
         event_payment = str(uuid4())
         row = {
             "id": 42,
+            "state": "active",
+            "payment_mode": "local",
             "references": {str(payment.pk): ["billing.all"], missing: ["invoice:1"]},
             "paid_history": True,
             "received": [event_payment],
@@ -273,7 +389,7 @@ class HostedServiceTest(TestCase):
             "invalid_sources": [],
         }
         inventory = {
-            "version": 1,
+            "version": 2,
             "billings": [row],
             "outstanding": [],
             "legacy_payment_ids": [],
@@ -338,6 +454,8 @@ class HostedServiceTest(TestCase):
         missing = str(uuid4())
         row = {
             "id": 42,
+            "state": "active",
+            "payment_mode": "local",
             "terminated": False,
             "deleted": False,
             "paid_history": True,
@@ -350,7 +468,7 @@ class HostedServiceTest(TestCase):
             "acknowledged_at": registered["snapshot_at"],
         }
         inventory = {
-            "version": 1,
+            "version": 2,
             "generated_at": timezone.now().isoformat(),
             "billings": [row],
             "outstanding": [],
@@ -1259,7 +1377,7 @@ class ConcurrentHostedServiceTest(TransactionTestCase):
         def synchronize() -> tuple[int, int]:
             try:
                 barrier.wait()
-                response = post_snapshot(Client())
+                response = post_snapshot(Client(), registration="create")
                 self.assertEqual(response.status_code, 200)
                 result = response.json()
                 return result["service_id"], result["customer_id"]

@@ -67,6 +67,31 @@ the customer currently linked to the website service. A valid request with an eq
 older timestamp receives the same acknowledgement and leaves stored data
 unchanged. Invalid signatures or payloads return HTTP 400.
 
+## Deferred trial registration
+
+Use the same signed POST to `/api/hosted/` with `{"lookup_billings":[42,43]}`
+to check up to 200 IDs before computing usage. The read-only response maps each
+requested ID to its evidence, for example `{"evidence":{"42":"linked","43":"none"}}`.
+An existing service takes precedence over processed payment history (`history`),
+which takes precedence over an outstanding tagged payment (`outstanding`).
+Conflicting historical associations return `conflict`. Snapshot delivery rechecks
+association evidence and reports the specific conflict.
+
+For local trials and terminated billings with no local payment evidence or
+acknowledged customer, defer background snapshots when the lookup returns
+`none`. First checkout may send `registration: "create"` (the default).
+Send `registration: "existing"` to require an established link or recoverable
+payer. HTTP 409 `payer_required` means the website could find neither.
+An outstanding tagged payment blocks creating a fresh customer with HTTP 409
+`outstanding_payment`. Check its settlement or attribution before retrying.
+
+Send `deleted: true` on a final terminated, unpaid snapshot with no
+administrators. Use `registration: "if_present"` when there is no known
+association or payment evidence. If the website finds no payer or service,
+it records the deletion and returns `{"deleted":true,"snapshot_at":"…"}`.
+A later attempt to register that billing receives HTTP 409 `billing_deleted`.
+Linked services receive the usual customer acknowledgement after revocation.
+
 ## Customer association and rollout
 
 On first registration, the website combines signed payment references with
@@ -115,9 +140,8 @@ references were lost, recover explicit payment references before the first
 snapshot if preserving the existing payer is required.
 
 The producer must deliver administrator removals using complete snapshots and
-synchronize terminated billings. Future reconciliation must account for billing
-records deleted from Hosted so their grants can be revoked. A record that
-disappears produces no snapshot by itself.
+synchronize linked terminated billings. Hosted retains deletion snapshots until
+the website acknowledges revocation or confirms that the billing was unlinked.
 
 Newly reported Hosted administrators become website customer owners. When the
 last linked workspace removes an administrator, the website removes their
@@ -236,7 +260,7 @@ secret with the repeated payment's recorded backend.
 
 ### Cutover inventory and readiness
 
-Run the website management command against the version 1 JSON inventory exported
+Run the website management command against the version 2 JSON inventory exported
 by `weblate hosted_cutover inventory --format=json`. The same command works from
 an operator process before switching the serving release.
 
@@ -259,7 +283,8 @@ warnings. An unavailable recurring payment on a non-terminated billing blocks
 both audit and verify. Both commands also block if any referenced processed
 payment belongs to a different customer, including a recurring payment.
 
-Verify requires the inventory capture, its acknowledgement and the website
+The summary counts `deferred_unpaid_trial` and `deferred_unpaid_terminated` separately.
+These rows need no snapshot acknowledgement. For linked services, verify requires the inventory capture, its acknowledgement and the website
 snapshot to have the same timestamp. If a payment, grant or snapshot changes
 during transfer, export a fresh inventory and retry. If timestamps still
 differ, synchronize the billing before exporting again. Reopen checkout only

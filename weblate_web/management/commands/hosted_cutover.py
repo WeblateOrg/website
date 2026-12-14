@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,9 +20,10 @@ from weblate_web.hosted_association import (
     HostedAssociationConflict,
     historical_payments,
     historical_service,
+    registration_evidence,
     validate_linked_payments,
 )
-from weblate_web.hosted_users import get_default_hosted_provider
+from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
@@ -183,7 +184,7 @@ class Audit:
         self.references(row, refs)
         return predicted, payer
 
-    def billing(self, row: dict[str, Any]) -> None:
+    def billing(self, row: dict[str, Any], evidence: str | None = None) -> None:
         billing = row["id"]
         service = Service.objects.filter(hosted_billing=billing).first()
         linked = service is not None
@@ -197,6 +198,45 @@ class Audit:
                 billing=billing,
                 source=source,
             )
+        if evidence is None:
+            evidence = registration_evidence([billing])[str(billing)]
+        local_trial = (
+            row["state"] in {"trial", "terminated"} and row["payment_mode"] == "local"
+        )
+        may_defer = local_trial or row.get("deleted")
+        has_history = any(
+            (refs, row["paid_history"], row["received"], row["invalid_sources"])
+        )
+        if (
+            service is None
+            and not row.get("customer_id")
+            and evidence == "none"
+            and may_defer
+            and not has_history
+        ):
+            if (
+                row.get("deleted")
+                and self.verify
+                and (
+                    not row["acknowledged_at"]
+                    or row["snapshot_at"] != row["acknowledged_at"]
+                )
+            ):
+                self.finding(
+                    "unacknowledged", "Retry the deletion snapshot.", billing=billing
+                )
+            outcome = (
+                "deleted" if row.get("deleted") else f"deferred_unpaid_{row['state']}"
+            )
+            self.associations.append(
+                {
+                    "billing": billing,
+                    "service": None,
+                    "customer": None,
+                    "outcome": outcome,
+                }
+            )
+            return
         if self.verify and not self.acknowledged(row, service):
             self.finding(
                 "unacknowledged",
@@ -211,6 +251,15 @@ class Audit:
                 "Review the historical association and rerun the audit.",
                 billing=billing,
                 evidence=exc.details,
+            )
+            return
+        if customer is None and (
+            evidence == "outstanding" or row.get("customer_id") or may_defer
+        ):
+            self.finding(
+                "payer_required",
+                "Resolve the previous payer before registering a customer.",
+                billing=billing,
             )
             return
         self.associations.append(
@@ -360,13 +409,16 @@ class Audit:
     def check_billings(self, rows: list[dict[str, Any]]) -> None:
         ids = set()
         claims: dict[str, set[int]] = defaultdict(set)
+        evidence = {}
+        for batch in iter_chunks((row["id"] for row in rows), 200):
+            evidence.update(registration_evidence(batch))
         for row in rows:
             if row["id"] in ids:
                 raise CommandError("Duplicate billing ID in inventory.")
             ids.add(row["id"])
             for key in {*row["references"], *row["received"]}:
                 claims[key].add(row["id"])
-            self.billing(row)
+            self.billing(row, evidence[str(row["id"])])
         for key, billings in sorted(claims.items()):
             if len(billings) > 1:
                 self.finding(
@@ -455,6 +507,7 @@ class Audit:
         self.renewals()
         return {
             "version": 1,
+            "summary": dict(Counter(item["outcome"] for item in self.associations)),
             "associations": self.associations,
             "findings": self.findings,
             "review_references": self.repairs,
@@ -474,8 +527,8 @@ class Command(BaseCommand):
     def load_inventory(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text())
         version = data["version"]
-        if isinstance(version, bool) or not isinstance(version, int) or version != 1:
-            raise CommandError("Unsupported Hosted cutover inventory version.")
+        if isinstance(version, bool) or not isinstance(version, int) or version != 2:
+            raise CommandError("Export a fresh version 2 Hosted cutover inventory.")
         if not all(
             isinstance(data[field], list)
             for field in ("billings", "outstanding", "legacy_payment_ids")
@@ -498,7 +551,11 @@ class Command(BaseCommand):
             self.stdout.write(json.dumps(report, sort_keys=True))
         else:
             for section, entries in report.items():
-                if section != "version":
+                if section == "summary":
+                    self.stdout.write(
+                        f"Association counts: {json.dumps(entries, sort_keys=True)}"
+                    )
+                elif section != "version":
                     self.stdout.write(section.replace("_", " ").capitalize())
                     for entry in entries:
                         self.stdout.write(json.dumps(entry, sort_keys=True))
