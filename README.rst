@@ -296,3 +296,18 @@ historical pro forma and customer and no current invoice, transaction or
 payment marker. The old importer wrote a .paid marker even for partial
 transfers. Missing documents, unreadable archives and inconsistent
 references require review. Cancellation preserves the payment and reference.
+
+Overdue Hosted invoices
+~~~~~~~~~~~~~~~~~~~~~~~
+
+After 90 days overdue, an unpaid Hosted pro forma bank transfer can expire
+when a later processed purchase identifies the same billing. An overdue draft
+can expire without a later purchase. Cleanup preserves the invoice and marks
+the checkout cancelled. Bank statement processing records a late transfer
+against an expired pro forma for CRM follow-up without creating a payment.
+Review the receipt manually, including the amount, currency and service period.
+
+Cleanup also closes unstarted redundant attempts on settled invoices. For
+pending ThePay attempts on overdue drafts or settled invoices it requires
+an explicit failed or closed provider result. A paid duplicate requires CRM
+review. Cleanup never writes off a final invoice or closes a CRM renewal.

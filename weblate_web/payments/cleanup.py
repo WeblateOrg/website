@@ -26,8 +26,25 @@ from weblate_web.models import Subscription, SubscriptionPastPayment
 from weblate_web.utils import HOSTED_ORIGIN
 
 from .backends import PaymentError, ThePay2Card
-from .cleanup_invoices import CANCEL_FIO, RENEWAL_KEYS, historical_fio
-from .cleanup_report import RETIRED_THEPAY, CleanupReport, Disposition, with_diagnostics
+from .cleanup_invoices import (
+    CANCEL_DRAFT,
+    CANCEL_DUPLICATE,
+    CANCEL_FIO,
+    CANCEL_PROFORMA,
+    CHECK_DRAFT,
+    CHECK_DUPLICATE,
+    RENEWAL_KEYS,
+    flag_duplicate_receipt,
+    historical_fio,
+    invoice_action,
+)
+from .cleanup_report import (
+    RETIRED_THEPAY,
+    CleanupReport,
+    Disposition,
+    with_diagnostics,
+    with_invoice_evidence,
+)
 from .models import Payment, ThePayNotification
 from .notifications import thepay_backend
 
@@ -44,20 +61,33 @@ CHECK = "Check ThePay status"
 CHECK_REPEAT = "Check stale recurring attempt"
 CANCEL_REPEAT = "Cancel stale recurring attempt"
 EXPIRE = "Expire retired ThePay attempt"
+CHECK_ACTIONS = {CHECK, CHECK_REPEAT, CHECK_DRAFT, CHECK_DUPLICATE}
+CANCEL_ACTIONS = {
+    CANCEL,
+    CANCEL_REPEAT,
+    CANCEL_FIO,
+    CANCEL_PROFORMA,
+    CANCEL_DRAFT,
+    CANCEL_DUPLICATE,
+}
 
 
 def with_cleanup_evidence() -> QuerySet[Payment]:
-    return Payment.objects.annotate(
-        hosted_origin=Q(customer__origin=HOSTED_ORIGIN),
-        current_invoice=Exists(Invoice.objects.filter(number=OuterRef("invoice"))),
-        notification_queued=Exists(
-            ThePayNotification.objects.filter(pk=OuterRef("pk"))
-        ),
-        referenced=(
-            Exists(Subscription.objects.filter(payment_id=OuterRef("pk")))
-            | Exists(SubscriptionPastPayment.objects.filter(payment_id=OuterRef("pk")))
-            | Exists(Payment.objects.filter(repeat_id=OuterRef("pk")))
-        ),
+    return with_invoice_evidence(
+        Payment.objects.annotate(
+            hosted_origin=Q(customer__origin=HOSTED_ORIGIN),
+            current_invoice=Exists(Invoice.objects.filter(number=OuterRef("invoice"))),
+            notification_queued=Exists(
+                ThePayNotification.objects.filter(pk=OuterRef("pk"))
+            ),
+            referenced=(
+                Exists(Subscription.objects.filter(payment_id=OuterRef("pk")))
+                | Exists(
+                    SubscriptionPastPayment.objects.filter(payment_id=OuterRef("pk"))
+                )
+                | Exists(Payment.objects.filter(repeat_id=OuterRef("pk")))
+            ),
+        )
     )
 
 
@@ -221,6 +251,7 @@ def cleanup_action(
         reason := settlement_hold(payment)
         or protected_reference(payment)
         or historical_fio(payment, now)
+        or invoice_action(payment, now, later)
         or protected_payment(payment)
     ):
         return reason
@@ -315,7 +346,11 @@ def outcome(action: str, state: str) -> str:
         in ThePay2Card.failed_payment_states
         | ThePay2Card.closed_preauthorization_states
     ):
-        return CANCEL_REPEAT if action == CHECK_REPEAT else "Reject"
+        return {
+            CHECK_REPEAT: CANCEL_REPEAT,
+            CHECK_DUPLICATE: CANCEL_DUPLICATE,
+            CHECK_DRAFT: CANCEL_DRAFT,
+        }.get(action, "Reject")
     if state in ThePay2Card.pending_payment_states:
         return "Keep pending"
     return "Manual review"
@@ -345,14 +380,20 @@ def apply_result(
 ) -> str:
     # The payment can change while waiting for the gateway. Lock first, then
     # read related rows again, including notifications committed during lookup.
+    if (
+        original.draft_invoice_id
+        and not Invoice.objects.select_for_update()
+        .filter(pk=original.draft_invoice_id)
+        .exists()
+    ):
+        return "Changed during cleanup"
     locked = Payment.objects.select_for_update().filter(pk=original.pk).first()
     if not locked:
         return "Already removed"
     payment = with_cleanup_evidence().get(pk=original.pk)
-    if action == CANCEL and not still_superseded(payment, later):
-        return "Changed during cleanup"
     if (
-        any(
+        (action in {CANCEL, CANCEL_PROFORMA} and not still_superseded(payment, later))
+        or any(
             getattr(payment, field) != getattr(original, field)
             for field in (
                 "state",
@@ -373,9 +414,13 @@ def apply_result(
     ):
         return "Changed during cleanup"
     result = outcome(action, state) if state else action
-    if result in {CANCEL, CANCEL_REPEAT, CANCEL_FIO}:
+    if result in CANCEL_ACTIONS:
         payment.state = Payment.CANCELLED
         payment.details.pop("cleanup_review", None)
+        if result in {CANCEL_DRAFT, CANCEL_PROFORMA}:
+            payment.details["hosted_invoice_expired"] = now.isoformat()
+        if result in {CANCEL_DRAFT, CANCEL_PROFORMA, CANCEL_DUPLICATE}:
+            payment.details["cleanup_reason"] = result
         payment.save(update_fields=["state", "details"])
         return result
     if action == DELETE:
@@ -394,6 +439,8 @@ def apply_result(
         payment.details["cleanup_review"] = state
         payment.save(update_fields=["details"])
     elif result == "Manual review":
+        if action == CHECK_DUPLICATE and state == "paid":
+            flag_duplicate_receipt(payment)
         payment.details["cleanup_review"] = state
         payment.save(update_fields=["details"])
         transaction.on_commit(
@@ -440,7 +487,7 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
                 payment, later, action, recurring_exclusion(payment, now)
             )
         state = "expired" if action == EXPIRE else ""
-        if action in {CHECK, CHECK_REPEAT}:
+        if action in CHECK_ACTIONS:
             if failures >= 3:
                 report.record(payment, "Deferred provider checks", Disposition.DEFER)
                 continue
@@ -459,13 +506,13 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         result = outcome(action, state) if state else action
         if (
             apply
-            and action in {CHECK, CHECK_REPEAT, DELETE, EXPIRE, CANCEL, CANCEL_FIO}
+            and action in CHECK_ACTIONS | CANCEL_ACTIONS | {DELETE, EXPIRE}
             and (result != "Keep pending" or action == CHECK_REPEAT)
         ):
             result = apply_result(payment, action, state, now, later)
         if result == DELETE:
             report.record(payment, result, Disposition.DELETE)
-        elif result in {CANCEL, CANCEL_FIO, CANCEL_REPEAT}:
+        elif result in CANCEL_ACTIONS:
             report.record(
                 payment, f"{result} ({state})" if state else result, Disposition(result)
             )
