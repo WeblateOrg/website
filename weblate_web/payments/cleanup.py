@@ -21,10 +21,12 @@ from django.utils import timezone
 from django.utils.http import parse_http_date_safe
 
 from weblate_web.hosted_users import iter_chunks
+from weblate_web.invoices.models import Invoice
 from weblate_web.models import Subscription, SubscriptionPastPayment
 from weblate_web.utils import HOSTED_ORIGIN
 
 from .backends import PaymentError, ThePay2Card
+from .cleanup_invoices import CANCEL_FIO, RENEWAL_KEYS, historical_fio
 from .cleanup_report import RETIRED_THEPAY, CleanupReport, Disposition, with_diagnostics
 from .models import Payment, ThePayNotification
 from .notifications import thepay_backend
@@ -47,6 +49,7 @@ EXPIRE = "Expire retired ThePay attempt"
 def with_cleanup_evidence() -> QuerySet[Payment]:
     return Payment.objects.annotate(
         hosted_origin=Q(customer__origin=HOSTED_ORIGIN),
+        current_invoice=Exists(Invoice.objects.filter(number=OuterRef("invoice"))),
         notification_queued=Exists(
             ThePayNotification.objects.filter(pk=OuterRef("pk"))
         ),
@@ -135,6 +138,18 @@ def settlement_hold(payment: Payment, *, recheck_missing: bool = False) -> str:
     return ""
 
 
+def protected_reference(payment: Payment) -> str:
+    if getattr(payment, "hosted_origin", False) and RENEWAL_KEYS.intersection(
+        payment.extra
+    ):
+        return "Review renewal"
+    if getattr(payment, "referenced", False):
+        return "Review payment references"
+    if str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS:
+        return "Review legacy exception"
+    return ""
+
+
 def protected_payment(payment: Payment) -> str:
     if (
         payment.invoice
@@ -146,11 +161,7 @@ def protected_payment(payment: Payment) -> str:
         )
     ):
         return "Review invoice"
-    if getattr(payment, "referenced", False):
-        return "Review payment references"
-    if str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS:
-        return "Review legacy exception"
-    return ""
+    return protected_reference(payment)
 
 
 def recurring_source_exclusion(payment: Payment) -> str:
@@ -194,7 +205,12 @@ def cleanup_action(
         if not exclusion:
             return CHECK_REPEAT
         return settlement_hold(payment) or "Reconcile recurring attempt"
-    if reason := settlement_hold(payment) or protected_payment(payment):
+    if (
+        reason := settlement_hold(payment)
+        or protected_reference(payment)
+        or historical_fio(payment, now)
+        or protected_payment(payment)
+    ):
         return reason
     if payment.state == Payment.NEW:
         return checkout_action(payment, now, later)
@@ -332,6 +348,9 @@ def apply_result(
                 "backend",
                 "customer_id",
                 "repeat_id",
+                "invoice",
+                "draft_invoice_id",
+                "paid_invoice_id",
                 "amount",
                 "currency",
                 "details",
@@ -342,7 +361,7 @@ def apply_result(
     ):
         return "Changed during cleanup"
     result = outcome(action, state) if state else action
-    if result in {CANCEL, CANCEL_REPEAT}:
+    if result in {CANCEL, CANCEL_REPEAT, CANCEL_FIO}:
         payment.state = Payment.CANCELLED
         payment.details.pop("cleanup_review", None)
         payment.save(update_fields=["state", "details"])
@@ -428,12 +447,14 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         result = outcome(action, state) if state else action
         if (
             apply
-            and action in {CHECK, CHECK_REPEAT, DELETE, EXPIRE, CANCEL}
+            and action in {CHECK, CHECK_REPEAT, DELETE, EXPIRE, CANCEL, CANCEL_FIO}
             and (result != "Keep pending" or action == CHECK_REPEAT)
         ):
             result = apply_result(payment, action, state, now, later)
         if result == CANCEL:
             report.record(payment, result, Disposition.CANCEL)
+        elif result == CANCEL_FIO:
+            report.record(payment, result, Disposition.CANCEL_FIO)
         elif result == CANCEL_REPEAT:
             report.record(payment, f"{result} ({state})", Disposition.CANCEL_REPEAT)
         elif result == DELETE:

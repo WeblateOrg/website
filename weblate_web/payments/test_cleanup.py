@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import timedelta
 from io import StringIO
 from itertools import product
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
@@ -787,3 +789,54 @@ class CleanupTest(TestCase):
         attempt.refresh_from_db()
         self.assertEqual(attempt.state, Payment.NEW)
         self.assertEqual(attempt.details, {"cleanup_review": "not_found"})
+
+    def test_historical_fio(self) -> None:
+        with TemporaryDirectory() as root, self.settings(PAYMENT_FAKTURACE=root):
+            directory = Path(root) / "proforma"
+            reference = "P202300001"
+            payment = self.pending(
+                730,
+                backend="fio-bank",
+                invoice=reference,
+                details={"proforma": reference},
+            )
+            self.assertIn("Historical archive unavailable", self.cleanup())
+            directory.mkdir()
+            self.assertIn("Historical pro forma missing", self.cleanup())
+            document = directory / f"{reference}.ini"
+            document.write_text("[invoice]\ncontact=other\n")
+            self.assertIn("Conflicting historical customer", self.cleanup())
+            document.write_text(f"[invoice]\ncontact=web-{self.customer.pk}\n")
+            marker = document.with_suffix(".paid")
+            marker.write_text("partial")
+            self.assertIn("Historical payment marker found", self.cleanup())
+            marker.unlink()
+            self.assertIn(
+                "Cancel historical bank transfer: 1", self.cleanup(apply=False)
+            )
+            payment.refresh_from_db()
+            self.assertEqual(payment.state, Payment.PENDING)
+            self.cleanup()
+            payment.refresh_from_db()
+            self.assertEqual(payment.state, Payment.CANCELLED)
+            self.assertEqual(payment.invoice, reference)
+            self.assertEqual(payment.details, {"proforma": reference})
+            self.assertIn("Inspected: 0", self.cleanup())
+
+    def test_historical_fio_exclusions(self) -> None:
+        reference = "P202300001"
+        details: dict[str, Any]
+        for details in (
+            {"proforma": "P202300002"},
+            {"transaction": {}},
+            {"settlement_review": {"reason": "partial"}},
+        ):
+            self.pending(900, backend="fio-bank", invoice=reference, details=details)
+        self.pending(900, backend="fio-bank", invoice="../unsafe")
+        self.pending(729, backend="fio-bank", invoice=reference)
+        self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        self.pending(900, backend="fio-bank", invoice=reference)
+        with patch("weblate_web.payments.cleanup_invoices.archive_status") as check:
+            self.cleanup()
+            check.assert_not_called()
+        self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 6)
