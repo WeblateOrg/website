@@ -135,6 +135,9 @@ class CleanupTest(TestCase):
                 )
                 preview = self.cleanup(apply=False)
                 request.assert_called_once_with("get", f"payments/{payment.pk}")
+                self.assertIn(
+                    f"thepay2-{backend} / Reject (expired): 1", preview.splitlines()
+                )
                 self.assertNotIn(str(payment.pk), preview)
                 payment.refresh_from_db()
                 self.assertEqual(payment.state, Payment.PENDING)

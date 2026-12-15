@@ -108,6 +108,7 @@ class ReconciliationTest(TestCase):
                     "legacy_candidate": False,
                 }
             )
+        self.data["outstanding"][1]["billing"] = "42"
         report = json.loads(self.report(mode="payments"))
         by_id = {row["payment"]: row for row in report["payments"]}
         purchase = by_id[str(initial.pk)]
@@ -127,6 +128,31 @@ class ReconciliationTest(TestCase):
         pending.state = Payment.ACCEPTED
         pending.save(update_fields=["state"])
         with self.assertRaisesMessage(CommandError, "Payment changed"):
+            self.report(mode="payments")
+
+    def test_payment_review_billing_ids(self) -> None:
+        self.second.delete()
+        payment = Payment.objects.create(
+            customer=self.left, amount=10, extra={"billing": "42"}
+        )
+        self.data["outstanding"] = [
+            {
+                "payment": str(payment.pk),
+                "state": "new",
+                "customer": self.left.pk,
+                "billing": 42,
+                "legacy_candidate": False,
+            }
+        ]
+        report = json.loads(self.report(mode="payments"))
+        self.assertEqual(report["payments"][0]["expected_customer"], self.left.pk)
+        for billing in (43, None):
+            with self.subTest(billing=billing):
+                self.data["outstanding"][0]["billing"] = billing
+                with self.assertRaisesMessage(CommandError, "Payment changed"):
+                    self.report(mode="payments")
+        self.data["outstanding"][0]["billing"] = True
+        with self.assertRaisesMessage(CommandError, "Invalid billing ID"):
             self.report(mode="payments")
 
     def test_identity(self) -> None:

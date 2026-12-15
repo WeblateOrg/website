@@ -267,9 +267,10 @@ secret with the repeated payment's recorded backend.
 
 ### Reconcile unfinished payments
 
-Drain ThePay notifications with `python manage.py process_payments`. Each
-notification triggers an authenticated status lookup on the next run, including
-expiry notifications for recent payments. The weekly `cleanup_services --delete`
+Drain ThePay notifications with `python manage.py process_payments`. On the
+next run, the worker verifies queued notifications for pending, rejected or
+cancelled ThePay payments through an authenticated status lookup. This includes
+expiry notifications regardless of payment age. The weekly `cleanup_services --delete`
 job also checks for missed notifications across all payment origins. Preview
 the [payment cleanup](README.rst#payment-cleanup) before the next scheduled run.
 

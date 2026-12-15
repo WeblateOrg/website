@@ -20,6 +20,16 @@ from weblate_web.payments.models import Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
 
+def billing_key(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) not in {int, str}:
+        raise CommandError(
+            "Invalid billing ID. Check the payment and Hosted inventory."
+        )
+    return str(value)
+
+
 def payment_kind(payment: Payment) -> str:
     if payment.repeat_id:
         return "Recurring attempt"
@@ -51,11 +61,11 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
         )
         for payment in payments:
             item = attempts[str(payment.pk)]
-            billing = item["billing"]
+            billing = billing_key(item["billing"])
             if (
                 states.get(payment.state) != item["state"]
                 or payment.customer_id != item["customer"]
-                or payment.extra.get("billing") != billing
+                or billing_key(payment.extra.get("billing")) != billing
             ):
                 raise CommandError("Payment changed. Export a fresh Hosted inventory.")
             invoice = payment.paid_invoice or payment.draft_invoice
@@ -74,7 +84,7 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "currency": payment.get_currency_display(),
                     "name": payment.customer.name,
                     "customer_url": url + payment.customer.get_absolute_url(),
-                    "expected_customer": expected.get(str(billing)),
+                    "expected_customer": expected.get(billing) if billing else None,
                     "invoice": str(invoice.number) if invoice else payment.invoice,
                     "invoice_url": url + invoice.get_absolute_url() if invoice else "",
                     "notification_queued": getattr(
