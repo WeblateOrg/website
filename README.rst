@@ -203,9 +203,10 @@ worker prints a summary after each batch.
 Payment cleanup
 ---------------
 
-The existing weekly ``python manage.py cleanup_services --delete`` job applies
-these rules across all origins as soon as the release is deployed. To preview
-payment cleanup alone, run the following command with the normal ThePay
+The existing weekly ``python manage.py cleanup_services --delete`` job starts
+using these rules on its first run after deployment. Rules marked Hosted
+apply only to that origin. To preview payment cleanup alone, run the
+following command with the normal ThePay
 configuration. The preview makes authenticated status requests without writing
 to the database. Add ``--delete`` to apply the results.
 
@@ -258,8 +259,9 @@ purchase from those without one and groups them by origin, backend, invoice
 status and age. A later purchase alone never closes a bank transfer.
 
 For Hosted ``NEW`` recurring card attempts at least 90 days old, cleanup
-checks ThePay even without a later purchase for the same billing. The website can send a charge before saving ``PENDING``, so both
-dry runs and weekly cleanup look up the attempt by its own payment UUID.
+checks ThePay even without a later purchase for the same billing. The
+website can send a charge before saving ``PENDING``, so both dry runs and
+weekly cleanup look up the attempt by its own payment UUID.
 For these attempts, a fresh HTTP 404 (``not_found``), explicit failure,
 cancellation, expiry or closed preauthorization results in ``CANCELLED``.
 This preserves the record without counting another failed renewal.
@@ -277,9 +279,9 @@ latency or retries. On HTTP 429 cleanup retries once after ``Retry-After``
 (default 60 seconds). A delay above 120 seconds or another HTTP 429 on
 retry defers the remaining checks until a later run.
 
-Cleanup skips recurring attempts with prior initiation evidence, invoice
-or subscription links, queued notifications, settlement holds or legacy
-exceptions. It also skips website-managed renewals. The verbose
+Cleanup skips ``NEW`` recurring attempts with prior initiation evidence.
+All recurring attempts with invoice or subscription links, queued
+notifications, settlement holds or legacy exceptions remain protected. It also skips website-managed renewals. The verbose
 ``Recurring exclusions`` section groups skipped attempts by origin and
 reason. Hosted pending recurring card attempts follow the 14-day rule
 even without a subsequent purchase. A confirmed failure leads to rejection.
@@ -290,10 +292,10 @@ Historical Hosted bank transfers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For pending Hosted FIO transfers at least 730 days old, cleanup checks the
-original Fakturace archive under PAYMENT_FAKTURACE/proforma. Mount the
+original Fakturace archive under ``PAYMENT_FAKTURACE/proforma``. Mount the
 complete archive, including payment markers. Cleanup requires a matching
 historical pro forma and customer and no current invoice, transaction or
-payment marker. The old importer wrote a .paid marker even for partial
+payment marker. The old importer wrote a ``.paid`` marker even for partial
 transfers. Missing documents, unreadable archives and inconsistent
 references require review. Cancellation preserves the payment and reference.
 
@@ -311,3 +313,22 @@ Cleanup also closes unstarted redundant attempts on settled invoices. For
 pending ThePay attempts on overdue drafts or settled invoices it requires
 an explicit failed or closed provider result. A paid duplicate requires CRM
 review. Cleanup never writes off a final invoice or closes a CRM renewal.
+
+Manual Hosted exceptions
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the private Hosted payment report to investigate missing backends and
+settlement holds. Check provider and bank records and any CRM follow-up
+before resolving a payment. For a reviewed Hosted payment at least 730 days
+old that is still pending with no backend or transaction evidence, preview
+the cancellation with this command.
+
+.. code-block:: sh
+
+   python manage.py cancel_hosted_payment PAYMENT_UUID --reason "Reviewed bank and provider records"
+
+Add ``--apply`` to cancel that single payment and store the reason and time.
+The command refuses invoice links, recurring attempts, protected references,
+queued notifications, CRM payment follow-ups and evidence of settlement.
+It never changes an accepted or processed payment. Keep personal information
+out of the reason.

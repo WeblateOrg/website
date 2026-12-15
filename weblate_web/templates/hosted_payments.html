@@ -50,11 +50,15 @@
                        rel="noreferrer">{{ item.customer }} · {{ item.name|default:"Unnamed" }}</a>
                   {% if item.expected_customer and item.expected_customer != item.customer %}<strong>Expected customer {{ item.expected_customer }}</strong>{% endif %}</td>
                   <td>{% if item.invoice_url %}<a href="{{ item.invoice_url }}" rel="noreferrer">{{ item.invoice }}</a>{% else %}{{ item.invoice|default:"—" }}{% endif %}
+                    {% if item.invoice_due %}<small>Due {{ item.invoice_due }}</small>{% endif %}
                     {% if item.invoice_status %}<small>{% if item.invoice_kind %}{{ item.invoice_kind }} · {% endif %}{{ item.invoice_status }}</small>{% endif %}
                   </td>
                   <td>{{ item.state }} · {{ item.backend|default:"No backend" }}<small>Provider {{ item.provider_state|default:"unknown" }}</small>{% if item.notification_queued %}<strong>Notification queued</strong>{% endif %}</td>
                   <td>
                     {{ item.action }}
+                    {% if item.settlement_reason %}<small>Recorded evidence · {{ item.settlement_reason }}</small>{% endif %}
+                    {% if item.crm_followup %}<strong>CRM follow-up recorded</strong>{% endif %}
+                    {% if item.manual_candidate %}<small>Review transaction history before using cancel_hosted_payment.</small>{% endif %}
                     {% if item.recurring_eligible %}
                       <small>Eligible for ThePay status check</small>
                     {% elif item.recurring_exclusion %}
