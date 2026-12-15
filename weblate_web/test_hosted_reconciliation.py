@@ -1,0 +1,243 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from django.contrib.auth.models import User
+from django.core.management import CommandError, call_command
+from django.db import connection
+from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_reconciliation import compare, reconciliation
+from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.management.commands.hosted_cutover import Audit
+from weblate_web.models import Package, Service, Subscription
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+
+class ReconciliationTest(TestCase):
+    def setUp(self) -> None:
+        self.left, self.right = [
+            Customer.objects.create(
+                user_id=-1, name=name, origin=HOSTED_ORIGIN, country="US", tax="ABC"
+            )
+            for name in ("<Alice>", "Alice")
+        ]
+        self.first = Payment.objects.create(
+            customer=self.left,
+            amount=10,
+            state=Payment.PROCESSED,
+            invoice="INV-42",
+            extra={"billing": 42},
+        )
+        self.second = Payment.objects.create(
+            customer=self.right, amount=12, state=Payment.PROCESSED, repeat=self.first
+        )
+        self.row: dict[str, Any] = {
+            "id": 42,
+            "active_libre": False,
+            "state": "active",
+            "payment_mode": "local",
+            "references": {str(self.first.pk): ["billing.all"]},
+            "received": [],
+            "invalid_sources": [],
+            "paid_history": True,
+            "customer_id": None,
+        }
+        self.data: dict[str, Any] = {
+            "version": 3,
+            "generated_at": timezone.now().isoformat(),
+            "legacy_payment_ids": [],
+            "checkout_paused": True,
+            "snapshots_enabled": False,
+            "billings": [self.row],
+            "outstanding": [],
+        }
+
+    def report(self, fmt: str = "json", mode: str = "reconcile") -> str:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_text(json.dumps(self.data))
+            output = StringIO()
+            call_command(
+                "hosted_cutover",
+                mode,
+                "--hosted-inventory",
+                str(path),
+                "--format",
+                fmt,
+                stdout=output,
+            )
+            return output.getvalue()
+
+    def test_identity(self) -> None:
+        first = Customer(
+            country="DE",
+            vat="DE 123-456",
+            name="ACME  inc",
+            email="test@EXAMPLE.org",
+            address=" Main St ",
+        )
+        other = Customer(
+            country="DE",
+            vat="de123456",
+            name="Acme Inc",
+            email="test@example.org",
+            address="main st",
+        )
+        self.assertEqual(compare(first, other)["classification"], "Strong duplicate")
+        other.vat = ""
+        result = compare(first, other)
+        self.assertEqual(result["classification"], "Possible duplicate")
+        self.assertEqual(result["matches"], ["country", "name", "address", "email"])
+        other.end_client = "A"
+        first.end_client = "B"
+        self.assertEqual(
+            compare(first, other)["classification"], "Conflicting identity"
+        )
+        self.assertEqual(
+            compare(Customer(), Customer())["classification"], "Insufficient evidence"
+        )
+
+    def test_formats_and_read_only(self) -> None:
+        with CaptureQueriesContext(connection) as queries:
+            result = self.report()
+        self.assertFalse(
+            any(
+                q["sql"].lstrip().startswith(("INSERT", "UPDATE", "DELETE"))
+                for q in queries
+            )
+        )
+        self.assertEqual(result, self.report())
+        group = json.loads(result)["groups"][0]
+        self.assertEqual(group["pairs"][0]["decision"], "Ready for manual review")
+        self.assertEqual(group["pairs"][0]["survivor"], self.right.pk)
+        self.assertEqual(group["payments"][0]["invoice"], "INV-42")
+        self.assertIn("Repeat crosses payers", group["payments"][1]["flags"])
+        html = self.report("html")
+        self.assertIn("&lt;Alice&gt;", html)
+        self.assertNotIn("<Alice>", html)
+        self.assertIn(self.left.get_absolute_url(), html)
+        self.assertIn("Billing 42", self.report("text"))
+        with self.assertRaisesMessage(CommandError, "Blocking cutover findings"):
+            self.report(mode="audit")
+
+    def test_pairwise_comparison(self) -> None:
+        third = Customer.objects.create(
+            user_id=-1, name="Alice", country="US", tax="DEF", origin=HOSTED_ORIGIN
+        )
+        Payment.objects.create(
+            customer=third, state=Payment.PROCESSED, amount=10, extra={"billing": "42"}
+        )
+        pairs = json.loads(self.report())["groups"][0]["pairs"]
+        self.assertEqual(
+            [pair["classification"] for pair in pairs],
+            ["Strong duplicate", "Conflicting identity", "Conflicting identity"],
+        )
+        self.assertIsNone(pairs[-1]["survivor"])
+
+    def test_account_risks(self) -> None:
+        self.left.owners.add(User.objects.create(username="owner"))
+        self.row["references"][str(self.first.pk)].append("billing.recurring")
+        Payment.objects.create(customer=self.left, amount=12, state=Payment.PENDING)
+        pair = json.loads(self.report())["groups"][0]["pairs"][0]
+        self.assertEqual(pair["survivor"], self.left.pk)
+        self.assertCountEqual(
+            pair["concerns"],
+            ["Outstanding payments", "Different owners", "Recurring payment"],
+        )
+        self.assertEqual(pair["decision"], "Requires reconciliation")
+        self.right.origin = "https://example.org/"
+        self.right.save()
+        pair = json.loads(self.report())["groups"][0]["pairs"][0]
+        self.assertIsNone(pair["survivor"])
+        self.assertEqual(pair["decision"], "Incompatible")
+
+    def test_services_and_invoice(self) -> None:
+        service = Service.objects.create(customer=self.left, hosted_billing=100)
+        Package.objects.create(name="community", price=0)
+        sub = Subscription.objects.create(
+            service=service,
+            package=Package.objects.create(
+                name="hosted:10k", price=100, category=ServiceCategory.SHARED
+            ),
+            expires=timezone.now(),
+            payment=self.first,
+        )
+        invoice = Invoice.objects.create(
+            customer=self.left,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+            extra={"subscription": sub.pk},
+        )
+        group = json.loads(self.report())["groups"][0]
+        self.assertEqual(group["customers"][0]["unpaid"][0]["id"], str(invoice.pk))
+        self.assertEqual(group["customers"][0]["subscriptions"], [sub.pk])
+        self.assertIsNone(group["pairs"][0]["survivor"])
+        self.assertIn("Other billing claims", group["pairs"][0]["concerns"])
+        self.first.paid_invoice = invoice
+        self.first.save(update_fields=["paid_invoice"])
+        self.assertIn(invoice.get_absolute_url(), self.report("html"))
+
+    def test_shared_claim_and_open_checkout(self) -> None:
+        self.data["outstanding"] = [
+            {
+                "billing": "42",
+                "customer": 12345,
+                "state": "pending",
+                "legacy_candidate": False,
+                "payment": "pending",
+            }
+        ]
+        group = json.loads(self.report())["groups"][0]
+        self.assertEqual(group["other_open_payers"], [12345])
+        self.assertIsNone(group["pairs"][0]["survivor"])
+        self.assertEqual(group["pairs"][0]["decision"], "Requires reconciliation")
+        self.data["outstanding"] = []
+        self.data["billings"].append({**self.row, "id": 43})
+        group = json.loads(self.report())["groups"][0]
+        self.assertIn("Billing conflict", group["payments"][0]["flags"])
+        self.assertIn("Other billing claims", group["pairs"][0]["concerns"])
+        self.assertIsNone(group["pairs"][0]["survivor"])
+
+    def test_linked_and_legacy_payers(self) -> None:
+        self.row["customer_id"] = self.left.pk
+        self.left.user_id = 123
+        self.left.save()
+        pair = json.loads(self.report())["groups"][0]["pairs"][0]
+        self.assertIn("Different legacy purchasers", pair["concerns"])
+        self.assertIn("Existing association", pair["concerns"])
+        self.assertEqual(pair["survivor"], self.left.pk)
+
+    def test_clean_inventory(self) -> None:
+        self.second.customer = self.left
+        self.second.save(update_fields=["customer"])
+        self.assertEqual(json.loads(self.report())["groups"], [])
+
+    def test_batched_enrichment(self) -> None:
+        Payment.objects.bulk_create(
+            [
+                Payment(
+                    customer=self.left,
+                    amount=10,
+                    state=Payment.PROCESSED,
+                    extra={"billing": 42},
+                )
+                for _ in range(50)
+            ]
+        )
+        audit = Audit(verify=False).run(self.data)
+        with self.assertNumQueries(8):
+            report = reconciliation(self.data, audit)
+        self.assertEqual(len(report["groups"][0]["payments"]), 52)

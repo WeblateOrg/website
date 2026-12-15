@@ -14,6 +14,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 from weblate_web.hosted_association import (
@@ -23,8 +24,8 @@ from weblate_web.hosted_association import (
     registration_evidence,
     validate_linked_payments,
 )
+from weblate_web.hosted_reconciliation import reconciliation, unpaid_invoices
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
-from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
@@ -313,28 +314,7 @@ class Audit:
                 | Q(extra__subscription__in=ids)
                 | Q(extra__subscription_upgrade__in=ids)
             )
-            # Drafts and pro formas remain in history after the backend issues their successor.
-            superseded = Invoice.objects.filter(
-                parent_id__isnull=False,
-                correction_of=None,
-                kind__in=[InvoiceKind.PROFORMA, InvoiceKind.INVOICE],
-            ).values("parent_id")
-            unpaid = (
-                Invoice.objects.filter(
-                    match,
-                    kind__in=[
-                        InvoiceKind.DRAFT,
-                        InvoiceKind.INVOICE,
-                        InvoiceKind.PROFORMA,
-                    ],
-                    paid_payment_set__isnull=True,
-                    prepaid=False,
-                    fully_credited=False,
-                    correction_of=None,
-                )
-                .exclude(pk__in=superseded)
-                .exclude(draft_payment_set__paid_invoice__isnull=False)
-            )
+            unpaid = unpaid_invoices(match)
             invoice_ids = set(unpaid.values_list("pk", flat=True))
             for sub in subscriptions:
                 invoice_ids.update(
@@ -513,12 +493,14 @@ class Audit:
 
 
 class Command(BaseCommand):
-    help = "Audit a Hosted cutover inventory or verify readiness to reopen checkout."
+    help = "Audit Hosted cutover, reconcile historical payers or verify checkout readiness."
 
     def add_arguments(self, parser: ArgumentParser) -> None:
-        parser.add_argument("mode", choices=("audit", "verify"))
+        parser.add_argument("mode", choices=("audit", "verify", "reconcile"))
         parser.add_argument("--hosted-inventory", type=Path, required=True)
-        parser.add_argument("--format", choices=("text", "json"), default="text")
+        parser.add_argument(
+            "--format", choices=("text", "json", "html"), default="text"
+        )
 
     @staticmethod
     def load_inventory(path: Path) -> dict[str, Any]:
@@ -545,13 +527,28 @@ class Command(BaseCommand):
     def handle(
         self, *args: str, mode: str, hosted_inventory: Path, **options: object
     ) -> None:
+        if options["format"] == "html" and mode != "reconcile":
+            raise CommandError("HTML output requires reconcile mode.")
         try:
             data = self.load_inventory(hosted_inventory)
             report = Audit(verify=mode == "verify").run(data)
+            if mode == "reconcile":
+                report = reconciliation(data, report)
         except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
             raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
-        if options["format"] == "json":
+        if options["format"] == "html":
+            self.stdout.write(render_to_string("hosted_reconciliation.html", report))
+        elif options["format"] == "json":
             self.stdout.write(json.dumps(report, sort_keys=True))
+        elif mode == "reconcile":
+            self.stdout.write(
+                f"Customer pairs: {json.dumps(report['summary'], sort_keys=True)}"
+            )
+            for group in report["groups"]:
+                self.stdout.write(f"Billing {group['billing']}")
+                for section in ("pairs", "customers", "payments"):
+                    for entry in group[section]:
+                        self.stdout.write(json.dumps(entry, sort_keys=True))
         else:
             for section, entries in report.items():
                 if section == "summary":
@@ -562,5 +559,7 @@ class Command(BaseCommand):
                     self.stdout.write(section.replace("_", " ").capitalize())
                     for entry in entries:
                         self.stdout.write(json.dumps(entry, sort_keys=True))
-        if any(finding["blocking"] for finding in report["findings"]):
+        if mode != "reconcile" and any(
+            finding["blocking"] for finding in report["findings"]
+        ):
             raise CommandError("Blocking cutover findings. See the report.")
