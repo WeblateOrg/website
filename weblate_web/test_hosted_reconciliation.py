@@ -27,7 +27,7 @@ from weblate_web.models import (
     Subscription,
     add_subscription_past_payments,
 )
-from weblate_web.payments.models import Customer, Payment
+from weblate_web.payments.models import Customer, Payment, ThePayNotification
 from weblate_web.utils import HOSTED_ORIGIN
 
 
@@ -85,6 +85,49 @@ class ReconciliationTest(TestCase):
                 stdout=output,
             )
             return output.getvalue()
+
+    def test_payment_review(self) -> None:
+        self.second.delete()
+        initial = Payment.objects.create(customer=self.left, amount=10)
+        pending = Payment.objects.create(
+            customer=self.right,
+            amount=12,
+            state=Payment.PENDING,
+            backend="thepay2-card",
+            extra={"billing": 42},
+            details={"response": {"state": "waiting_for_payment"}},
+        )
+        ThePayNotification.enqueue(pending.pk)
+        for payment in (initial, pending):
+            self.data["outstanding"].append(
+                {
+                    "payment": str(payment.pk),
+                    "state": "new" if payment == initial else "pending",
+                    "customer": payment.customer_id,
+                    "billing": payment.extra.get("billing"),
+                    "legacy_candidate": False,
+                }
+            )
+        report = json.loads(self.report(mode="payments"))
+        by_id = {row["payment"]: row for row in report["payments"]}
+        purchase = by_id[str(initial.pk)]
+        self.assertEqual(purchase["kind"], "Initial purchase")
+        self.assertIsNone(purchase["billing"])
+        attempt = by_id[str(pending.pk)]
+        self.assertTrue(attempt["notification_queued"])
+        self.assertEqual(attempt["expected_customer"], self.left.pk)
+        self.assertEqual(attempt["action"], "Await notification processing")
+        self.assertIn("waiting_for_payment", self.report("text", "payments"))
+        html = self.report("html", "payments")
+        self.assertIn("&lt;Alice&gt;", html)
+        self.assertIn(self.left.get_absolute_url(), html)
+        self.assertIn("Notification queued", html)
+        pending.refresh_from_db()
+        self.assertEqual(pending.state, Payment.PENDING)
+        pending.state = Payment.ACCEPTED
+        pending.save(update_fields=["state"])
+        with self.assertRaisesMessage(CommandError, "Payment changed"):
+            self.report(mode="payments")
 
     def test_identity(self) -> None:
         first = Customer(

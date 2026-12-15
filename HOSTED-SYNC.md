@@ -83,8 +83,10 @@ disagree. Snapshot delivery and cutover audit resolve the historical association
 and report the specific conflict.
 
 For locally managed trials, terminated billings, and active Libre hosting
-with no local payment evidence or acknowledged customer, defer background snapshots when the lookup returns
-`none`. First checkout may send `registration: "create"` (the default).
+with no local payment evidence or acknowledged customer, defer background
+snapshots when the lookup returns `none` or `outstanding`. An unfinished attempt
+does not establish the payer. Audit and verify still check each outstanding
+payment separately. Deletions still require acknowledgement. First checkout may send `registration: "create"` (the default).
 Send `registration: "existing"` to require an established link or recoverable
 payer. HTTP 409 `payer_required` means the website could find neither.
 An outstanding tagged payment blocks creating a fresh customer with HTTP 409
@@ -262,6 +264,34 @@ during cutover. New administrators can retry
 after their grant synchronizes. Revocation takes effect when the website accepts
 the administrator change. Automated Hosted renewals use the existing shared
 secret with the repeated payment's recorded backend.
+
+### Reconcile unfinished payments
+
+Drain ThePay notifications with `python manage.py process_payments`. Each
+notification triggers an authenticated status lookup on the next run, including
+expiry notifications for recent payments. The weekly `cleanup_services --delete`
+job also checks for missed notifications across all payment origins. Preview
+the [payment cleanup](README.rst#payment-cleanup) before the next scheduled run.
+
+After cleanup, export a fresh version 3 inventory. Generate a private report
+before merging customers or selecting legacy exceptions.
+
+```sh
+(
+  set -e
+  report=$(mktemp ./payments.html.XXXXXXXX)
+  trap 'rm -f -- "$report"' EXIT
+  python manage.py hosted_cutover payments --hosted-inventory hosted-inventory.json --format=html > "$report"
+  mv -f -- "$report" payments.html
+)
+```
+
+The report also supports `--format=text` and `--format=json`. It reads local
+records without contacting the provider. Keep all formats private because they
+contain payment UUIDs. An initial purchase can lack a billing ID. Review
+unexpected paid transactions, mismatched payers, invoices, transfers and
+unresolved provider attempts before allowing legacy access. Export a fresh
+inventory if payments change. Generating this report does not verify readiness.
 
 ### Cutover inventory and readiness
 

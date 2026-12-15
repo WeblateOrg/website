@@ -24,6 +24,7 @@ from weblate_web.hosted_association import (
     registration_evidence,
     validate_linked_payments,
 )
+from weblate_web.hosted_payment_report import payment_report
 from weblate_web.hosted_reconciliation import reconciliation, unpaid_invoices
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
 from weblate_web.management.commands.recurring_payments import (
@@ -205,10 +206,13 @@ class Audit:
         has_history = any(
             (refs, row["paid_history"], row["received"], row["invalid_sources"])
         )
+        defer_evidence = evidence == "none" or (
+            evidence == "outstanding" and not row.get("deleted")
+        )
         if (
             service is None
             and not row.get("customer_id")
-            and evidence == "none"
+            and defer_evidence
             and may_defer
             and not has_history
         ):
@@ -496,7 +500,9 @@ class Command(BaseCommand):
     help = "Audit Hosted cutover, reconcile historical payers or verify checkout readiness."
 
     def add_arguments(self, parser: ArgumentParser) -> None:
-        parser.add_argument("mode", choices=("audit", "verify", "reconcile"))
+        parser.add_argument(
+            "mode", choices=("audit", "verify", "reconcile", "payments")
+        )
         parser.add_argument("--hosted-inventory", type=Path, required=True)
         parser.add_argument(
             "--format", choices=("text", "json", "html"), default="text"
@@ -527,19 +533,40 @@ class Command(BaseCommand):
     def handle(
         self, *args: str, mode: str, hosted_inventory: Path, **options: object
     ) -> None:
-        if options["format"] == "html" and mode != "reconcile":
-            raise CommandError("HTML output requires reconcile mode.")
+        if options["format"] == "html" and mode not in {"reconcile", "payments"}:
+            raise CommandError("HTML output requires reconcile or payments mode.")
         try:
             data = self.load_inventory(hosted_inventory)
             report = Audit(verify=mode == "verify").run(data)
-            if mode == "reconcile":
-                report = reconciliation(data, report)
+            enrich = {"reconcile": reconciliation, "payments": payment_report}.get(mode)
+            if enrich:
+                report = enrich(data, report)
         except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
             raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
-        if options["format"] == "html":
-            self.stdout.write(render_to_string("hosted_reconciliation.html", report))
-        elif options["format"] == "json":
+        self.write_report(mode, report, options["format"])
+        if mode in {"audit", "verify"} and any(
+            finding["blocking"] for finding in report["findings"]
+        ):
+            raise CommandError("Blocking cutover findings. See the report.")
+
+    def write_report(
+        self, mode: str, report: dict[str, Any], output_format: object
+    ) -> None:
+        if output_format == "html":
+            template = (
+                "hosted_payments.html"
+                if mode == "payments"
+                else "hosted_reconciliation.html"
+            )
+            self.stdout.write(render_to_string(template, report))
+        elif output_format == "json":
             self.stdout.write(json.dumps(report, sort_keys=True))
+        elif mode == "payments":
+            self.stdout.write(
+                f"Payment counts: {json.dumps(report['summary'], sort_keys=True)}"
+            )
+            for entry in report["payments"]:
+                self.stdout.write(json.dumps(entry, sort_keys=True))
         elif mode == "reconcile":
             self.stdout.write(
                 f"Customer pairs: {json.dumps(report['summary'], sort_keys=True)}"
@@ -568,7 +595,3 @@ class Command(BaseCommand):
                     self.stdout.write(section.replace("_", " ").capitalize())
                     for entry in entries:
                         self.stdout.write(json.dumps(entry, sort_keys=True))
-        if mode != "reconcile" and any(
-            finding["blocking"] for finding in report["findings"]
-        ):
-            raise CommandError("Blocking cutover findings. See the report.")

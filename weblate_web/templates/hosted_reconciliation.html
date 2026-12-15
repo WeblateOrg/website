@@ -10,25 +10,7 @@
       <meta name="description"
             content="Private Hosted billing customer comparisons and payment histories.">
       <title>Hosted payer reconciliation</title>
-      <style>
-      body { margin: 2rem auto; padding: 0 2%; max-width: 90rem; color: #192f41; background: #f4f6f8; font: 15px/1.5 system-ui, sans-serif; }
-      article { background: white; border: 1px solid #d5dee6; margin: 1rem 0; padding: 1rem; border-radius: .5rem; }
-      h1,h2 { margin: 0 0 .4rem; }
-      nav { display:flex; flex-wrap:wrap; gap:1rem; background:#e2ebef; padding:1rem; align-items:end; }
-      select,input,button { display:block; font:inherit; padding:.3rem; max-width:100%; }
-      button,summary { cursor:pointer; }
-      table { width:100%; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums; }
-      td,th { vertical-align:top; border-bottom:1px solid #dde4ea; padding:.6rem; }
-      th { background:#edf3f7; }
-      a { color:#005c88; }
-      summary { font-weight:600; padding:.7rem 0; }
-      .scroll { overflow:auto; }
-      small,code { display:block; overflow-wrap:anywhere; }
-      code { user-select:all; min-width:12rem; }
-      strong { color:#984510; }
-      tr.changed { border-top:2px solid #387a85; }
-      .pairs td:first-child { white-space:nowrap; }
-      </style>
+      {% include "hosted_report_style.html" %}
     </head>
     <body>
       <main>
