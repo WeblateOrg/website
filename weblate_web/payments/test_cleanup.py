@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from io import StringIO
+from itertools import product
 from typing import Any
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from django.core import mail
 from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
+from django.utils.http import http_date
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.invoices.models import Invoice, InvoiceKind
@@ -32,8 +34,21 @@ from .models import Customer, Payment, ThePayNotification
 
 class CleanupTest(TestCase):
     def setUp(self) -> None:
-        self.now = timezone.now()
+        self.elapsed = 0.0
+        self.enterContext(
+            patch(
+                "weblate_web.payments.cleanup.monotonic",
+                side_effect=lambda: self.elapsed,
+            )
+        )
+        self.sleep = self.enterContext(
+            patch("weblate_web.payments.cleanup.sleep", side_effect=self.advance)
+        )
+        self.now = timezone.now().replace(microsecond=0)
         self.customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+
+    def advance(self, seconds: float) -> None:
+        self.elapsed += seconds
 
     def checkout(self, days: int = 90, **kwargs: Any) -> Payment:
         payment = Payment.objects.create(customer=self.customer, amount=10, **kwargs)
@@ -232,7 +247,9 @@ class CleanupTest(TestCase):
             output = self.cleanup(verbosity=2)
             self.assertIn("Deferred or failed checks: 5", output)
             self.assertIn("Inspected: 5", output)
-            request.assert_called_once()
+            self.assertEqual(request.call_count, 2)
+            self.sleep.assert_called_once_with(60)
+            self.assertIn("Provider rate limited: 1", output)
         with patch.object(
             ThePay2Card, "request", side_effect=PaymentError("down", status_code=503)
         ) as request:
@@ -531,7 +548,8 @@ class CleanupTest(TestCase):
             ThePay2Card.failed_payment_states
             | ThePay2Card.closed_preauthorization_states
         )
-        for state in sorted(
+        for previous, state in product(
+            (False, True),
             closed
             | {
                 "paid",
@@ -540,15 +558,16 @@ class CleanupTest(TestCase):
                 "not_found",
                 "unknown",
                 "waiting_for_payment",
-            }
+            },
         ):
             with (
-                self.subTest(state=state),
+                self.subTest(previous=previous, state=state),
                 patch.object(
                     ThePay2Card, "request", return_value={"state": state}
                 ) as request,
             ):
-                attempt = self.recurring_candidate()
+                details = {"cleanup_review": "not_found"} if previous else {}
+                attempt = self.recurring_candidate(details=details)
                 parent = attempt.repeat_id
                 if state == "not_found":
                     request.side_effect = PaymentError("missing", status_code=404)
@@ -556,22 +575,19 @@ class CleanupTest(TestCase):
                 request.assert_called_once_with("get", f"payments/{attempt.pk}")
                 attempt.refresh_from_db()
                 self.assertEqual(attempt.state, Payment.NEW)
-                self.assertEqual(attempt.details, {})
+                self.assertEqual(attempt.details, details)
                 result = self.cleanup()
                 self.assertIn(f"({state})", preview)
                 self.assertIn(f"({state})", result)
                 attempt.refresh_from_db()
                 self.assertEqual(attempt.repeat_id, parent)
-                if state in closed:
+                if state in closed or state == "not_found":
+                    self.assertEqual(attempt.details, {})
                     self.assertIn("Cancel superseded recurring attempt: 1", result)
                     self.assertEqual(attempt.state, Payment.CANCELLED)
                 else:
                     self.assertEqual(attempt.state, Payment.NEW)
-                    if state == "waiting_for_payment":
-                        self.assertEqual(attempt.details, {})
-                        attempt.delete()
-                    else:
-                        self.assertEqual(attempt.details, {"cleanup_review": state})
+                    self.assertEqual(attempt.details, {"cleanup_review": state})
                 self.cleanup()
                 self.assertEqual(request.call_count, 2)
         self.assertFalse(mail.outbox)
@@ -615,7 +631,12 @@ class CleanupTest(TestCase):
         self.recurring_candidate(extra={"billing": 43})
         self.recurring_candidate(extra={"billing": 43})
         self.recurring_candidate(details={"repeat_response": {"state": "error"}})
-        self.recurring_candidate(details={"cleanup_review": "not_found"})
+        self.recurring_candidate(
+            details={
+                "cleanup_review": "not_found",
+                "repeat_response": {"state": "error"},
+            }
+        )
         self.recurring_candidate()
         with patch.object(
             ThePay2Card, "request", return_value={"state": "expired"}
@@ -661,7 +682,7 @@ class CleanupTest(TestCase):
             ThePay2Card, "request", side_effect=PaymentError("busy", status_code=429)
         ) as request:
             self.assertIn("Deferred or failed checks: 2", self.cleanup())
-            self.assertEqual(request.call_count, 1)
+            self.assertEqual(request.call_count, 2)
         self.assertEqual(Payment.objects.filter(state=Payment.NEW).count(), 2)
 
     def test_invoice_purchase_groups(self) -> None:
@@ -681,3 +702,88 @@ class CleanupTest(TestCase):
             2,
         )
         self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 2)
+
+    def test_provider_pacing(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        self.recurring_candidate()
+        self.pending()
+        self.pending()
+        starts: list[float] = []
+
+        def lookup(method: str, url: str) -> dict[str, str]:
+            starts.append(self.elapsed)
+            self.advance(0.3 if len(starts) == 1 else 2.0)
+            return {"state": "expired"}
+
+        with patch.object(ThePay2Card, "request", side_effect=lookup):
+            self.cleanup(apply=False)
+        self.assertEqual(starts, [0.0, 1.1, 3.1])
+        self.sleep.assert_called_once_with(0.8)
+
+    def test_rate_limit_retry(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        for header, delay in (
+            ("7", 7),
+            (http_date(self.now.timestamp() + 15), 15),
+            ("invalid", 60),
+            (None, 60),
+            ("0", 1.1),
+        ):
+            with self.subTest(header=header):
+                self.elapsed = 0.0
+                attempt = self.recurring_candidate(
+                    details={"cleanup_review": "not_found"}
+                )
+                with patch.object(
+                    ThePay2Card,
+                    "request",
+                    side_effect=[
+                        PaymentError("busy", status_code=429, retry_after=header),
+                        PaymentError("missing", status_code=404),
+                    ],
+                ) as request:
+                    self.cleanup()
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(self.elapsed, delay)
+                attempt.refresh_from_db()
+                self.assertEqual(attempt.state, Payment.CANCELLED)
+                self.assertEqual(attempt.details, {})
+
+    def test_long_retry_keeps_review_flag(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        attempts = [
+            self.recurring_candidate(details={"cleanup_review": "not_found"})
+            for _ in range(2)
+        ]
+        with patch.object(
+            ThePay2Card,
+            "request",
+            side_effect=PaymentError("busy", status_code=429, retry_after="121"),
+        ) as request:
+            result = self.cleanup()
+            request.assert_called_once()
+            self.sleep.assert_not_called()
+        self.assertIn("Provider rate limited: 1", result)
+        self.assertIn("Deferred provider checks: 1", result)
+        for attempt in attempts:
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.details, {"cleanup_review": "not_found"})
+            self.assertEqual(attempt.state, Payment.NEW)
+        with patch.object(
+            ThePay2Card, "request", side_effect=PaymentError("missing", status_code=404)
+        ):
+            self.assertIn("Cancel superseded recurring attempt: 2", self.cleanup())
+
+    def test_missing_recheck_notification(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        attempt = self.recurring_candidate(details={"cleanup_review": "not_found"})
+
+        def enqueue(method: str, url: str) -> None:
+            ThePayNotification.enqueue(attempt.pk)
+            raise PaymentError("missing", status_code=404)
+
+        with patch.object(ThePay2Card, "request", side_effect=enqueue):
+            self.assertIn("Changed during cleanup", self.cleanup())
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.state, Payment.NEW)
+        self.assertEqual(attempt.details, {"cleanup_review": "not_found"})

@@ -302,10 +302,12 @@ class PaymentError(Exception):
         status_code: int | None = None,
         provider_message: str | None = None,
         unavailable_until: str | None = None,
+        retry_after: str | None = None,
     ) -> None:
         self.status_code = status_code
         self.provider_message = provider_message
         self.unavailable_until = unavailable_until
+        self.retry_after = retry_after
         if status_code is not None:
             message = f"{message} (HTTP {status_code})"
         if provider_message:
@@ -1175,6 +1177,7 @@ class ThePay2Card(Backend):
             if isinstance(message, str) and message.strip()
             else None,
             unavailable_until=response.headers.get("Unavailable-Until"),
+            retry_after=response.headers.get("Retry-After"),
         ) from (transport_error or decode_error)
 
     @classmethod
