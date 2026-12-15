@@ -128,6 +128,20 @@ class ThePayNotificationTest(TestCase):
         self.assertEqual(backend.payment.details["thepay_language"], "cs")
 
     @responses.activate
+    def test_expiry_notification(self) -> None:
+        responses.get(self.detail_url, json={"state": "expired"})
+        self.assertEqual(self.client.get(self.url, self.query).status_code, 200)
+        self.assertEqual(len(responses.calls), 0)
+        call_command("process_payments")
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.state, Payment.REJECTED)
+        self.assertEqual(self.payment.details["reject_reason"], "expired")
+        self.assertIsNone(self.payment.paid_invoice_id)
+        self.assertFalse(Subscription.objects.filter(payment=self.payment).exists())
+        self.assertFalse(ThePayNotification.objects.exists())
+        self.assertEqual(len(responses.calls), 1)
+
+    @responses.activate
     def test_duplicate_delivery(self) -> None:
         thepay_mock_payment(self.payment.pk)
         for _ in range(2):

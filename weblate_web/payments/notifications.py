@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 RETRY_DELAY = timedelta(minutes=1)
 
 
-def _thepay_backend(name: str) -> type[ThePay2Card] | None:
+def thepay_backend(name: str) -> type[ThePay2Card] | None:
     try:
         backend = get_backend(name)
     except KeyError:
@@ -51,7 +51,7 @@ def _thepay_backend(name: str) -> type[ThePay2Card] | None:
 
 def is_thepay_payment(pk: UUID) -> bool:
     backend = Payment.objects.filter(pk=pk).values_list("backend", flat=True).first()
-    return backend is not None and _thepay_backend(backend) is not None
+    return backend is not None and thepay_backend(backend) is not None
 
 
 @never_cache
@@ -98,7 +98,7 @@ def _process_thepay_notification(notification: ThePayNotification) -> None:
         pk=notification.pk, revision=notification.revision
     )
     payment = Payment.objects.filter(pk=notification.pk).first()
-    if payment is None or (backend_class := _thepay_backend(payment.backend)) is None:
+    if payment is None or (backend_class := thepay_backend(payment.backend)) is None:
         work.delete()
         return
 
