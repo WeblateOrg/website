@@ -18,48 +18,55 @@
 #
 
 
+from __future__ import annotations
+
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from weblate_web.conference_donations import CONFERENCE_DONATIONS_BY_ORIGIN
 from weblate_web.models import Service
-from weblate_web.payments.models import Customer, Payment
+from weblate_web.payments.cleanup import cleanup_payments
+from weblate_web.payments.models import Customer
 from weblate_web.utils import PAYMENTS_ORIGIN
+
+if TYPE_CHECKING:
+    from argparse import ArgumentParser
 
 
 class Command(BaseCommand):
-    help = "cleanups services"
+    help = "Clean up stale payments, services and customers."
 
-    def add_arguments(self, parser) -> None:
+    def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument(
             "--delete",
             default=False,
             action="store_true",
-            help="Delete stale services",
+            help="Apply cleanup, including stale payment reconciliation",
         )
 
-    def handle(self, delete: bool, **kwargs) -> None:
+        parser.add_argument(
+            "--payments-only", action="store_true", help="Only check stale payments"
+        )
+
+    def handle(self, delete: bool, payments_only: bool, **kwargs: object) -> None:
+        self.stdout.write("Payment cleanup" if delete else "Payment cleanup (dry run)")
+        for (backend, action), count in sorted(cleanup_payments(apply=delete).items()):
+            self.stdout.write(f"{backend} / {action}: {count}")
+        if payments_only:
+            return
+
         # Remove services without subscription and report older than 30 days
         for service in Service.objects.filter(
             subscription__isnull=True,
             report__isnull=True,
             created__lte=timezone.now() - timedelta(days=30),
         ):
-            self.stdout.write(f"Removing blank service: {service}")
+            self.stdout.write(f"Removing blank service: {service.pk}")
             if delete:
                 service.delete()
-
-        for payment in Payment.objects.filter(
-            state=Payment.NEW,
-            created__lte=timezone.now() - timedelta(days=365),
-        ):
-            self.stdout.write(
-                f"Removing not paid payment for {payment.customer}: {payment.description}"
-            )
-            if delete:
-                payment.delete()
 
         for customer in Customer.objects.filter(
             service__isnull=True,
@@ -71,6 +78,6 @@ class Command(BaseCommand):
             origin__in={*CONFERENCE_DONATIONS_BY_ORIGIN, PAYMENTS_ORIGIN},
             created__lte=timezone.now() - timedelta(days=365),
         ):
-            self.stdout.write(f"Removing not used customer {customer}")
+            self.stdout.write(f"Removing unused customer: {customer.pk}")
             if delete:
                 customer.delete()

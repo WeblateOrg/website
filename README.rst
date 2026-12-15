@@ -199,3 +199,33 @@ previous batch is still processing. Reports beyond the batch limit wait for the
 next run.
 Failed checks retry every five minutes until the report is one hour old. The
 worker prints a summary after each batch.
+
+Payment cleanup
+---------------
+
+The existing weekly ``python manage.py cleanup_services --delete`` job applies
+these rules across all origins as soon as the release is deployed. To preview
+payment cleanup alone, run the following command with the normal ThePay
+configuration. The preview makes authenticated status requests without writing
+to the database. Add ``--delete`` to apply the results.
+
+.. code-block:: sh
+
+   python manage.py cleanup_services --payments-only
+
+Unused checkouts in ``NEW`` state are deleted after 90 days if there is no
+evidence of gateway activity. Keep invoice and subscription references,
+automatic renewal attempts, queued notifications, settlement reviews and
+explicit Hosted legacy exceptions out of automatic cleanup.
+
+Run ``process_payments`` regularly. It verifies queued ThePay notifications,
+including expiry, without an age limit. For missed notifications, weekly
+cleanup checks ThePay attempts still pending 14 days after local creation.
+Only confirmed failures, cancellations and expirations lead to rejection.
+Cleanup sends no failure emails and never issues invoices or applies payments.
+
+Check the cleanup summary for deferred requests during provider outages.
+Investigate pending rows with ``details__cleanup_review`` set. These include
+unexpected paid or refunded transactions, missing provider records and
+unknown states. Compare them with settlement and invoice records before
+resolving them manually. Cleanup skips flagged attempts on later runs.
