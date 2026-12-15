@@ -221,7 +221,11 @@ explicit Hosted legacy exceptions out of automatic cleanup.
 Run ``process_payments`` regularly. It verifies queued ThePay notifications,
 including expiry, without an age limit. For missed notifications, weekly
 cleanup checks ThePay attempts still pending 14 days after local creation.
-Only confirmed failures, cancellations and expirations lead to rejection.
+For current ThePay backends, only confirmed failures, cancellations and
+expirations lead to rejection. The retired ``thepay-card`` and ``thepay-bitcoin``
+backends have no working API. Cleanup marks eligible pending attempts on these
+two backends as rejected with reason ``expired``, preserving payment history.
+Evidence of payment, underpayment or a confirmed deposit requires review.
 Cleanup sends no failure emails and never issues invoices or applies payments.
 
 Check the cleanup summary for deferred requests during provider outages.
@@ -229,3 +233,20 @@ Investigate pending rows with ``details__cleanup_review`` set. These include
 unexpected paid or refunded transactions, missing provider records and
 unknown states. Compare them with settlement and invoice records before
 resolving them manually. Cleanup skips flagged attempts on later runs.
+
+For a detailed dry run, use the following command. Add ``--delete`` to apply
+the same rules with the same diagnostics.
+
+.. code-block:: sh
+
+   python manage.py cleanup_services --payments-only --verbosity 2
+
+The summary counts each inspected payment once. Verbose output groups the
+same candidates by origin and age, highlights unused checkouts at least a
+year old, and breaks down invoice status and recurring attempts. The exception
+counts can overlap. A missing backend on a pending payment needs investigation.
+An overdue pro forma alone does not establish that a payment expired.
+
+Check the recurring section for Hosted and unclassified attempts outside
+the website renewal job. These remain protected. The extra diagnostics use
+local records and make no additional provider requests.

@@ -17,7 +17,13 @@ from django.utils import timezone
 from weblate_web.categories import ServiceCategory
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import Package, Service, Subscription
-from weblate_web.utils import FOSDEM_ORIGIN, HOSTED_ORIGIN, PAYMENTS_ORIGIN
+from weblate_web.utils import (
+    AUTO_ORIGIN,
+    FOSDEM_ORIGIN,
+    FOST_ORIGIN,
+    HOSTED_ORIGIN,
+    PAYMENTS_ORIGIN,
+)
 
 from .backends import PaymentError, ThePay2Card
 from .models import Customer, Payment, ThePayNotification
@@ -39,11 +45,17 @@ class CleanupTest(TestCase):
     ) -> Payment:
         return self.checkout(days, backend=backend, state=Payment.PENDING, **kwargs)
 
-    def cleanup(self, *, apply: bool = True, only: bool = True) -> str:
+    def cleanup(
+        self, *, apply: bool = True, only: bool = True, verbosity: int = 1
+    ) -> str:
         stdout = StringIO()
         with patch("django.utils.timezone.now", return_value=self.now):
             call_command(
-                "cleanup_services", delete=apply, payments_only=only, stdout=stdout
+                "cleanup_services",
+                delete=apply,
+                payments_only=only,
+                verbosity=verbosity,
+                stdout=stdout,
             )
         return stdout.getvalue()
 
@@ -216,7 +228,9 @@ class CleanupTest(TestCase):
         with patch.object(
             ThePay2Card, "request", side_effect=PaymentError("busy", status_code=429)
         ) as request:
-            self.cleanup()
+            output = self.cleanup(verbosity=2)
+            self.assertIn("Deferred or failed checks: 5", output)
+            self.assertIn("Inspected: 5", output)
             request.assert_called_once()
         with patch.object(
             ThePay2Card, "request", side_effect=PaymentError("down", status_code=503)
@@ -237,3 +251,189 @@ class CleanupTest(TestCase):
         payment.refresh_from_db()
         self.assertEqual(payment.state, Payment.PENDING)
         self.assertTrue(ThePayNotification.objects.filter(pk=payment.pk).exists())
+
+    def test_retired_thepay(self) -> None:
+        payments = [
+            self.pending(900, backend=backend, details={"state": "7"})
+            for backend in ("thepay-card", "thepay-bitcoin")
+        ]
+        with patch.object(ThePay2Card, "request") as request:
+            preview = self.cleanup(apply=False)
+            self.assertIn("Retired ThePay expiry: 2", preview)
+            self.assertIn("Provider rejection: 0", preview)
+            self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 2)
+            result = self.cleanup(verbosity=2)
+            for payment in payments:
+                self.assertIn(
+                    f"{payment.backend} / Expire retired ThePay attempt: 1", result
+                )
+                payment.refresh_from_db()
+                self.assertEqual(payment.state, Payment.REJECTED)
+                self.assertEqual(
+                    payment.details, {"state": "7", "reject_reason": "expired"}
+                )
+            self.assertIn("Inspected: 0", self.cleanup())
+            request.assert_not_called()
+        self.assertFalse(mail.outbox)
+        self.assertFalse(Invoice.objects.exists())
+
+    def test_retired_protections(self) -> None:
+        for details in (
+            {"state": 2},
+            {"status": "6"},
+            {"paymentStatus": "9"},
+            {"reject_reason": "Underpaid"},
+            {"response": {"state": "paid"}},
+            {"settlement_review": {"reason": "refund"}},
+        ):
+            self.pending(900, backend="thepay-card", details=details)
+        self.pending(900, backend="thepay-card", invoice="old")
+        self.pending(900, backend="thepay-card", repeat=self.checkout(1))
+        ThePayNotification.enqueue(self.pending(900, backend="thepay-card").pk)
+        legacy = self.pending(900, backend="thepay-bitcoin")
+        self.pending(900, backend="thepay-unknown")
+        self.pending(13, backend="thepay-card")
+        self.checkout(900, backend="thepay-card")
+        with (
+            self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(str(legacy.pk),)),
+            patch.object(ThePay2Card, "request") as request,
+        ):
+            output = self.cleanup(verbosity=2)
+            request.assert_not_called()
+        self.assertIn("Retired ThePay expiry: 0", output)
+        self.assertIn("thepay-card / Review settlement: 6", output)
+        self.assertIn("Queued notification: 1", output)
+        self.assertIn("Legacy access exception: 1", output)
+        self.assertFalse(Payment.objects.filter(state=Payment.REJECTED).exists())
+
+    def test_verbose_origins(self) -> None:
+        origins = {
+            FOSDEM_ORIGIN: "FOSDEM",
+            FOST_ORIGIN: "FOST",
+            AUTO_ORIGIN: "Automatic",
+            HOSTED_ORIGIN: "Hosted",
+            PAYMENTS_ORIGIN: "Website",
+            "https://example.com/": "Other",
+        }
+        for origin in origins:
+            self.customer = Customer.objects.create(user_id=-1, origin=origin)
+            self.checkout()
+        output = self.cleanup(apply=False, verbosity=2)
+        for label in origins.values():
+            self.assertIn(f"{label} / Delete abandoned checkout: 1", output)
+        self.assertNotIn("https://example.com/", output)
+
+    def test_verbose_summary(self) -> None:
+        self.customer.name = "Sensitive name"
+        self.customer.email = "secret@example.com"
+        self.customer.save(update_fields=["name", "email"])
+        old = self.checkout(365)
+        self.checkout(90)
+        self.checkout(180)
+        self.pending(backend="")
+        self.pending(backend="thepay-card")
+        self.pending(30, backend="unknown-value")
+        self.pending(730, backend="fio-bank")
+        self.pending(1825, backend="fio-bank")
+        self.pending(14)
+        with patch.object(
+            ThePay2Card, "request", return_value={"state": "expired"}
+        ) as request:
+            normal = self.cleanup(apply=False)
+            with self.assertNumQueries(1):
+                verbose = self.cleanup(apply=False, verbosity=2)
+            self.assertEqual(request.call_count, 2)
+        self.assertTrue(verbose.startswith(normal))
+        self.assertIn("Inspected: 9", normal)
+        self.assertIn("Delete: 3", normal)
+        self.assertIn("Provider rejection: 1", normal)
+        self.assertIn("Retired ThePay expiry: 1", normal)
+        self.assertIn("Retain or review: 4", normal)
+        self.assertIn("missing-backend / Review missing backend: 1", normal)
+        self.assertIn("unknown-backend / Reconcile with provider: 1", normal)
+        self.assertNotIn("Hosted /", normal)
+        self.assertIn("Hosted / Delete abandoned checkout: 3", verbose)
+        self.assertIn("Unstarted at least 365 days old: 1", verbose)
+        for label in (
+            "14-29 days",
+            "30-89 days",
+            "90-179 days",
+            "180-364 days",
+            "1-2 years",
+            "2-5 years",
+            "5+ years",
+        ):
+            self.assertIn(label, verbose)
+        for value in (
+            str(old.pk),
+            self.customer.name,
+            self.customer.email,
+            "unknown-value",
+        ):
+            self.assertNotIn(value, verbose)
+
+    def test_verbose_renewals(self) -> None:
+        parent = self.checkout(1)
+        self.pending(repeat=parent, extra={"billing": 42})
+        self.pending(repeat=parent)
+        self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        for key in ("subscription", "donation_service"):
+            self.pending(
+                repeat=parent, details={"recurring_attempt": 1}, extra={key: 1}
+            )
+        self.pending(repeat=parent, extra={"subscription": 2})
+        with patch.object(ThePay2Card, "request") as request:
+            result = self.cleanup(verbosity=2)
+            request.assert_not_called()
+        self.assertIn(
+            "Hosted / outside website job / thepay2-card / Hosted / PENDING / 14-29 days: 1",
+            result,
+        )
+        self.assertIn("Website subscription / website job", result)
+        self.assertIn("Website donation / website job", result)
+        self.assertIn(
+            "Unclassified / outside website job / thepay2-card / Website", result
+        )
+        self.assertIn("Retain or review: 5", result)
+        self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 5)
+
+    def test_verbose_invoices(self) -> None:
+        def make_invoice(kind: InvoiceKind, **kwargs: Any) -> Invoice:
+            return Invoice.objects.create(
+                customer=self.customer,
+                kind=kind,
+                category=ServiceCategory.SHARED,
+                **kwargs,
+            )
+
+        draft = make_invoice(InvoiceKind.DRAFT)
+        final = make_invoice(InvoiceKind.INVOICE, parent=draft)
+        paid = make_invoice(InvoiceKind.PROFORMA)
+        self.checkout(
+            1, draft_invoice=paid, paid_invoice=final, state=Payment.PROCESSED
+        )
+        for invoice in (
+            draft,
+            paid,
+            make_invoice(InvoiceKind.QUOTE),
+            make_invoice(InvoiceKind.INVOICE, fully_credited=True),
+            make_invoice(InvoiceKind.INVOICE, uncollectible=True),
+            make_invoice(
+                InvoiceKind.PROFORMA, due_date=self.now.date() - timedelta(days=2)
+            ),
+        ):
+            self.checkout(draft_invoice=invoice)
+        self.checkout(invoice="I-OLD")
+        with self.assertNumQueries(1):
+            result = self.cleanup(verbosity=2)
+        for label in (
+            "Draft / Superseded",
+            "Pro Forma Invoice / Paid through another payment",
+            "Quote / Outstanding",
+            "Invoice / Credited or corrected",
+            "Invoice / Uncollectible",
+            "Pro Forma Invoice / Overdue",
+            "Historical reference without invoice",
+        ):
+            self.assertIn(label, result)
+        self.assertIn("Retain or review: 7", result)

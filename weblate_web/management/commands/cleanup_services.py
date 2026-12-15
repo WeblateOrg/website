@@ -51,10 +51,13 @@ class Command(BaseCommand):
             "--payments-only", action="store_true", help="Only check stale payments"
         )
 
-    def handle(self, delete: bool, payments_only: bool, **kwargs: object) -> None:
+    def handle(
+        self, delete: bool, payments_only: bool, verbosity: int, **kwargs: object
+    ) -> None:
         self.stdout.write("Payment cleanup" if delete else "Payment cleanup (dry run)")
-        for (backend, action), count in sorted(cleanup_payments(apply=delete).items()):
-            self.stdout.write(f"{backend} / {action}: {count}")
+        report = cleanup_payments(apply=delete, verbose=verbosity >= 2)
+        for line in report.lines():
+            self.stdout.write(line)
         if payments_only:
             return
 

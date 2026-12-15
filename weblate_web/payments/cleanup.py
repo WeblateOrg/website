@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import hashlib
-from collections import Counter
 from datetime import datetime, timedelta
 from http import HTTPStatus
 
@@ -20,6 +19,7 @@ from django.utils import timezone
 from weblate_web.models import Subscription, SubscriptionPastPayment
 
 from .backends import PaymentError, ThePay2Card
+from .cleanup_report import RETIRED_THEPAY, CleanupReport, Disposition, with_diagnostics
 from .models import Payment, ThePayNotification
 from .notifications import thepay_backend
 
@@ -27,6 +27,7 @@ NEW_RETENTION = timedelta(days=90)
 THEPAY_DELAY = timedelta(days=14)
 DELETE = "Delete abandoned checkout"
 CHECK = "Check ThePay status"
+EXPIRE = "Expire retired ThePay attempt"
 
 
 def with_cleanup_evidence() -> QuerySet[Payment]:
@@ -42,9 +43,21 @@ def with_cleanup_evidence() -> QuerySet[Payment]:
     )
 
 
+def legacy_settlement(payment: Payment) -> bool:
+    # The retired API used numeric states for paid, underpaid and deposit confirmed.
+    return payment.backend in RETIRED_THEPAY and any(
+        str(value).casefold()
+        in {"2", "6", "9", "paid", "underpaid", "deposit confirmed"}
+        for key, value in payment.details.items()
+        if key.casefold() in {"state", "status", "paymentstatus", "reject_reason"}
+    )
+
+
 def settlement_hold(payment: Payment) -> str:
     if payment.state == Payment.ACCEPTED:
         return "Await settlement"
+    if legacy_settlement(payment):
+        return "Review settlement"
     response = payment.details.get("response")
     state = response.get("state") if isinstance(response, dict) else None
     if getattr(payment, "notification_queued", False):
@@ -57,7 +70,15 @@ def settlement_hold(payment: Payment) -> str:
     ):
         return "Review settlement"
     if payment.details.get("cleanup_review"):
-        return "Review ThePay result"
+        state = payment.details["cleanup_review"]
+        if not isinstance(state, str) or state not in {
+            "paid",
+            "refunded",
+            "partially_refunded",
+            "not_found",
+        }:
+            state = "unknown"
+        return f"Review ThePay result ({state})"
     return ""
 
 
@@ -93,11 +114,19 @@ def cleanup_action(payment: Payment, now: datetime) -> str:
             if now - payment.created >= NEW_RETENTION
             else "Retain recent checkout"
         )
-    if payment.state != Payment.PENDING or not thepay_backend(payment.backend):
+    return pending_action(payment, now)
+
+
+def pending_action(payment: Payment, now: datetime) -> str:
+    if payment.state != Payment.PENDING:
+        return "Review changed payment"
+    if not payment.backend:
+        return "Review missing backend"
+    if payment.backend not in RETIRED_THEPAY and not thepay_backend(payment.backend):
         return "Reconcile with provider"
     if now - payment.created < THEPAY_DELAY:
         return "Await ThePay notification"
-    return CHECK
+    return EXPIRE if payment.backend in RETIRED_THEPAY else CHECK
 
 
 def provider_result(payment: Payment) -> str:
@@ -187,7 +216,7 @@ def apply_result(original: Payment, action: str, state: str, now: datetime) -> s
     return result
 
 
-def cleanup_payments(*, apply: bool) -> Counter[tuple[str, str]]:
+def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
     now = timezone.now()
     candidates = (
         with_cleanup_evidence()
@@ -197,15 +226,16 @@ def cleanup_payments(*, apply: bool) -> Counter[tuple[str, str]]:
         )
         .order_by("pk")
     )
-    counts: Counter[tuple[str, str]] = Counter()
+    if verbose:
+        candidates = with_diagnostics(candidates)
+    report = CleanupReport(verbose=verbose, now=now)
     failures = 0
     for payment in candidates.iterator(chunk_size=200):
-        backend = payment.backend or "unstarted"
         action = cleanup_action(payment, now)
-        state = ""
+        state = "expired" if action == EXPIRE else ""
         if action == CHECK:
             if failures >= 3:
-                counts[backend, "Deferred provider checks"] += 1
+                report.record(payment, "Deferred provider checks", Disposition.DEFER)
                 continue
             try:
                 state = provider_result(payment)
@@ -213,11 +243,20 @@ def cleanup_payments(*, apply: bool) -> Counter[tuple[str, str]]:
                 failures += 1
                 if error.status_code == HTTPStatus.TOO_MANY_REQUESTS:
                     failures = 3
-                counts[backend, "Provider unavailable"] += 1
+                report.record(payment, "Provider unavailable", Disposition.DEFER)
                 continue
             failures = 0
         result = outcome(state) if state else action
-        if apply and action in {CHECK, DELETE} and result != "Keep pending":
+        if apply and action in {CHECK, DELETE, EXPIRE} and result != "Keep pending":
             result = apply_result(payment, action, state, now)
-        counts[backend, f"{result} ({state})" if state else result] += 1
-    return counts
+        if result == DELETE:
+            report.record(payment, result, Disposition.DELETE)
+        elif result == "Reject" and action == EXPIRE:
+            report.record(payment, EXPIRE, Disposition.EXPIRE)
+        else:
+            report.record(
+                payment,
+                f"{result} ({state})" if state else result,
+                Disposition.REJECT if result == "Reject" else Disposition.RETAIN,
+            )
+    return report
