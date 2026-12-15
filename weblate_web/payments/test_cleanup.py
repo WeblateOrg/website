@@ -609,6 +609,31 @@ class CleanupTest(TestCase):
             request.assert_not_called()
         self.assertFalse(Payment.objects.filter(state=Payment.CANCELLED).exists())
 
+    def test_verbose_recurring_exclusions(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        self.recurring_candidate(89)
+        self.recurring_candidate(extra={"billing": 43})
+        self.recurring_candidate(extra={"billing": 43})
+        self.recurring_candidate(details={"repeat_response": {"state": "error"}})
+        self.recurring_candidate(details={"cleanup_review": "not_found"})
+        self.recurring_candidate()
+        with patch.object(
+            ThePay2Card, "request", return_value={"state": "expired"}
+        ) as request:
+            normal = self.cleanup(apply=False)
+            with self.assertNumQueries(2):
+                verbose = self.cleanup(apply=False, verbosity=2)
+            self.assertEqual(request.call_count, 2)
+        self.assertIn("Reconcile recurring attempt: 4", normal)
+        self.assertNotIn("Recurring exclusions", normal)
+        self.assertNotIn("Less than 90 days old", normal)
+        self.assertIn("Recurring exclusions", verbose)
+        self.assertIn("Hosted / Less than 90 days old: 1", verbose)
+        self.assertIn("Hosted / No later processed Hosted purchase: 2", verbose)
+        self.assertIn("Hosted / Review initiation evidence: 1", verbose)
+        self.assertIn("Hosted / Review ThePay result (not_found): 1", verbose)
+        self.assertIn("Cancel superseded recurring attempt: 1", verbose)
+
     def test_recurring_revalidation(self) -> None:
         later = self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
         attempt = self.recurring_candidate()

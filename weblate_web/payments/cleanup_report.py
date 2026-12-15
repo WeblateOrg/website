@@ -181,6 +181,20 @@ class CleanupReport:
                 f"{owner} / {coverage} / {backend} / {origin} / {state} / {age}"
             ] += 1
 
+    def record_diagnostics(
+        self,
+        payment: Payment,
+        later: Payment | None,
+        action: str,
+        exclusion: str | None,
+    ) -> None:
+        self.record_invoices(payment, later)
+        if later is not None:
+            self.record_later_purchase(payment, action)
+        if exclusion:
+            origin = ORIGINS.get(payment.customer.origin, "Other")
+            self.groups["Recurring exclusions"][f"{origin} / {exclusion}"] += 1
+
     def record_invoices(self, payment: Payment, later: Payment | None) -> None:
         kind, status = invoice_evidence(payment, self.now.date())
         if not status:

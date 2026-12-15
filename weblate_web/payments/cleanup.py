@@ -356,9 +356,9 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
             continue
         action = cleanup_action(payment, now, later)
         if verbose:
-            report.record_invoices(payment, later)
-            if later is not None:
-                report.record_later_purchase(payment, action)
+            report.record_diagnostics(
+                payment, later, action, recurring_exclusion(payment, now, later)
+            )
         state = "expired" if action == EXPIRE else ""
         if action in {CHECK, CHECK_REPEAT}:
             if failures >= 3:
