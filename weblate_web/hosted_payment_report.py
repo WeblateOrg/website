@@ -17,9 +17,11 @@ from django.utils import timezone
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.payments.cleanup import (
     cleanup_action,
+    recurring_exclusion,
     with_cleanup_evidence,
     with_later_purchases,
 )
+from weblate_web.payments.cleanup_report import invoice_evidence, with_diagnostics
 from weblate_web.payments.models import Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -58,10 +60,8 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
         Payment.ACCEPTED: "accepted",
     }
     for batch in iter_chunks(attempts, 400):
-        payments = (
-            with_cleanup_evidence()
-            .select_related("customer", "draft_invoice", "paid_invoice")
-            .filter(pk__in=batch, customer__origin=HOSTED_ORIGIN)
+        payments = with_diagnostics(with_cleanup_evidence()).filter(
+            pk__in=batch, customer__origin=HOSTED_ORIGIN
         )
         for payment, later in with_later_purchases(payments):
             item = attempts[str(payment.pk)]
@@ -73,6 +73,8 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
             ):
                 raise CommandError("Payment changed. Export a fresh Hosted inventory.")
             invoice = payment.paid_invoice or payment.draft_invoice
+            kind, status = invoice_evidence(payment, now.date())
+            exclusion = recurring_exclusion(payment, now, later)
             response = payment.details.get("response")
             provider = payment.details.get("cleanup_review") or (
                 response.get("state") if isinstance(response, dict) else None
@@ -94,6 +96,10 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "notification_queued": getattr(
                         payment, "notification_queued", False
                     ),
+                    "invoice_kind": kind,
+                    "invoice_status": status,
+                    "recurring_eligible": exclusion is not None and not exclusion,
+                    "recurring_exclusion": exclusion,
                     "provider_state": provider,
                     "later_payment": str(later.pk) if later else None,
                     "later_created": later.created.isoformat() if later else None,

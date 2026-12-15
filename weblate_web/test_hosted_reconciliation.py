@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -165,6 +166,31 @@ class ReconciliationTest(TestCase):
         self.assertIn(str(later.pk), self.report("html", "payments"))
         checkout.refresh_from_db()
         self.assertEqual(checkout.state, Payment.NEW)
+        renewal.created = timezone.now() - timedelta(days=100)
+        renewal.backend = "thepay2-card"
+        renewal.save(update_fields=["created", "backend"])
+        checkout.invoice = "OLD"
+        checkout.save(update_fields=["invoice"])
+        rows = {
+            item["payment"]: item
+            for item in json.loads(self.report(mode="payments"))["payments"]
+        }
+        self.assertTrue(rows[str(renewal.pk)]["recurring_eligible"])
+        self.assertEqual(
+            rows[str(checkout.pk)]["invoice_status"],
+            "Historical reference without invoice",
+        )
+        self.assertFalse(rows[str(checkout.pk)]["recurring_eligible"])
+        checkout.draft_invoice = Invoice.objects.create(
+            customer=self.left, kind=InvoiceKind.DRAFT, category=ServiceCategory.SHARED
+        )
+        checkout.save(update_fields=["draft_invoice"])
+        renewal.details = {"cleanup_review": "not_found"}
+        renewal.save(update_fields=["details"])
+        for fmt in ("json", "text", "html"):
+            output = self.report(fmt, "payments")
+            self.assertIn("Review ThePay result (not_found)", output)
+            self.assertIn("Draft", output)
 
     def test_payment_review_billing_ids(self) -> None:
         self.second.delete()

@@ -519,3 +519,140 @@ class CleanupTest(TestCase):
         )
         checkout.refresh_from_db()
         self.assertEqual(checkout.state, Payment.NEW)
+
+    def recurring_candidate(self, days: int = 90, **kwargs: Any) -> Payment:
+        parent = self.checkout(200, state=Payment.PROCESSED, backend="thepay2-card")
+        kwargs.setdefault("extra", {"billing": "42", "plan": 1})
+        return self.checkout(days, repeat=parent, backend="thepay2-card", **kwargs)
+
+    def test_recurring_provider_results(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42, "plan": 2})
+        closed = (
+            ThePay2Card.failed_payment_states
+            | ThePay2Card.closed_preauthorization_states
+        )
+        for state in sorted(
+            closed
+            | {
+                "paid",
+                "refunded",
+                "partially_refunded",
+                "not_found",
+                "unknown",
+                "waiting_for_payment",
+            }
+        ):
+            with (
+                self.subTest(state=state),
+                patch.object(
+                    ThePay2Card, "request", return_value={"state": state}
+                ) as request,
+            ):
+                attempt = self.recurring_candidate()
+                parent = attempt.repeat_id
+                if state == "not_found":
+                    request.side_effect = PaymentError("missing", status_code=404)
+                preview = self.cleanup(apply=False)
+                request.assert_called_once_with("get", f"payments/{attempt.pk}")
+                attempt.refresh_from_db()
+                self.assertEqual(attempt.state, Payment.NEW)
+                self.assertEqual(attempt.details, {})
+                result = self.cleanup()
+                self.assertIn(f"({state})", preview)
+                self.assertIn(f"({state})", result)
+                attempt.refresh_from_db()
+                self.assertEqual(attempt.repeat_id, parent)
+                if state in closed:
+                    self.assertIn("Cancel superseded recurring attempt: 1", result)
+                    self.assertEqual(attempt.state, Payment.CANCELLED)
+                else:
+                    self.assertEqual(attempt.state, Payment.NEW)
+                    if state == "waiting_for_payment":
+                        self.assertEqual(attempt.details, {})
+                        attempt.delete()
+                    else:
+                        self.assertEqual(attempt.details, {"cleanup_review": state})
+                self.cleanup()
+                self.assertEqual(request.call_count, 2)
+        self.assertFalse(mail.outbox)
+        self.assertFalse(Invoice.objects.exists())
+
+    def test_recurring_same_plan(self) -> None:
+        attempt = self.recurring_candidate(91)
+        self.checkout(1, state=Payment.PROCESSED, extra=attempt.extra)
+        with patch.object(ThePay2Card, "request", return_value={"state": "expired"}):
+            self.cleanup()
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.state, Payment.CANCELLED)
+
+    def test_recurring_exclusions(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        self.recurring_candidate(89)
+        self.recurring_candidate(extra={})
+        self.recurring_candidate(extra={"billing": 43})
+        self.recurring_candidate(extra={"billing": 42, "subscription": 99})
+        self.recurring_candidate(details={"recurring_attempt": 1})
+        self.recurring_candidate(details={"repeat_response": {"state": "error"}})
+        self.recurring_candidate(details={"settlement_review": {"reason": "refund"}})
+        self.recurring_candidate(invoice="INV-42")
+        self.recurring_candidate(state=Payment.PENDING)
+        self.checkout(1, repeat=self.recurring_candidate())
+        ThePayNotification.enqueue(self.recurring_candidate().pk)
+        legacy = self.recurring_candidate()
+        self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        self.recurring_candidate()
+        with (
+            self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(str(legacy.pk),)),
+            patch.object(ThePay2Card, "request") as request,
+        ):
+            self.cleanup()
+            request.assert_not_called()
+        self.assertFalse(Payment.objects.filter(state=Payment.CANCELLED).exists())
+
+    def test_recurring_revalidation(self) -> None:
+        later = self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        attempt = self.recurring_candidate()
+        other = self.checkout(200, state=Payment.PROCESSED)
+
+        def change_parent(method: str, url: str) -> dict[str, str]:
+            Payment.objects.filter(pk=attempt.pk).update(repeat=other)
+            return {"state": "expired"}
+
+        def change_purchase(method: str, url: str) -> dict[str, str]:
+            Payment.objects.filter(pk=later.pk).update(state=Payment.ACCEPTED)
+            return {"state": "expired"}
+
+        for change in (change_parent, change_purchase):
+            with patch.object(ThePay2Card, "request", side_effect=change):
+                self.assertIn("Changed during cleanup", self.cleanup())
+                attempt.refresh_from_db()
+                self.assertEqual(attempt.state, Payment.NEW)
+
+    def test_recurring_rate_limit(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42, "plan": 1})
+        self.recurring_candidate()
+        self.recurring_candidate()
+        with patch.object(
+            ThePay2Card, "request", side_effect=PaymentError("busy", status_code=429)
+        ) as request:
+            self.assertIn("Deferred or failed checks: 2", self.cleanup())
+            self.assertEqual(request.call_count, 1)
+        self.assertEqual(Payment.objects.filter(state=Payment.NEW).count(), 2)
+
+    def test_invoice_purchase_groups(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        for billing in (42, 43):
+            self.pending(
+                100, backend="fio-bank", invoice="old", extra={"billing": billing}
+            )
+        with self.assertNumQueries(2):
+            report = self.cleanup(verbosity=2)
+        self.assertIn("Invoices with later Hosted purchase", report)
+        self.assertIn("Invoices without later Hosted purchase", report)
+        self.assertEqual(
+            report.count(
+                "Hosted / fio-bank / Historical reference without invoice / 90-179 days: 1"
+            ),
+            2,
+        )
+        self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 2)

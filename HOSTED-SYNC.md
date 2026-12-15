@@ -295,6 +295,14 @@ Cleanup cancels superseded unstarted checkouts without waiting 90 days.
 A later purchase alone never closes a pending, recurring or invoice-linked
 payment. An initial purchase can lack a billing ID.
 
+Use the invoice type and status, recurring check eligibility and exclusion
+reason to investigate remaining attempts. Run
+`cleanup_services --payments-only --verbosity 2` to preview provider checks
+for superseded Hosted recurring card attempts at least 90 days old.
+Only confirmed failures or closed authorizations permit cancellation.
+Review `not_found` (HTTP 404) separately. After weekly cleanup applies the
+results, export a fresh inventory and rerun the cutover audit.
+
 Review unexpected paid transactions, mismatched payers, invoices, transfers and
 unresolved provider attempts before allowing legacy access. Export a fresh
 inventory if payments change. Generating this report does not verify readiness.
