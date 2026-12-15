@@ -267,6 +267,11 @@ counting another failed renewal. No charge is submitted.
 
 A provider 404 appears as ``not_found``. Applying cleanup flags it for
 manual review and leaves the attempt ``NEW``. Pending provider results
-are checked again on subsequent runs. Attempts with gateway activity,
-invoice or subscription links, queued notifications, settlement holds,
-legacy exceptions and website-managed renewals remain protected.
+are checked again on subsequent runs.
+
+Cleanup skips recurring attempts with prior initiation evidence, invoice
+or subscription links, queued notifications, settlement holds or legacy
+exceptions. It also skips website-managed renewals. The verbose
+``Recurring exclusions`` section groups skipped attempts by origin and
+reason. Ordinary pending ThePay payments still follow the 14-day rule
+described above.
