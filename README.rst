@@ -284,3 +284,14 @@ exceptions. It also skips website-managed renewals. The verbose
 ``Recurring exclusions`` section groups skipped attempts by origin and
 reason. Ordinary pending ThePay payments still follow the 14-day rule
 described above.
+
+Historical Hosted bank transfers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For pending Hosted FIO transfers at least 730 days old, cleanup checks the
+original Fakturace archive under PAYMENT_FAKTURACE/proforma. Mount the
+complete archive, including payment markers. Cleanup requires a matching
+historical pro forma and customer and no current invoice, transaction or
+payment marker. The old importer wrote a .paid marker even for partial
+transfers. Missing documents, unreadable archives and inconsistent
+references require review. Cancellation preserves the payment and reference.
