@@ -1,0 +1,96 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Private, read-only review of Hosted payment attempts."""
+
+from __future__ import annotations
+
+from collections import Counter
+from operator import itemgetter
+from typing import Any
+
+from django.conf import settings
+from django.core.management import CommandError
+from django.utils import timezone
+
+from weblate_web.hosted_users import iter_chunks
+from weblate_web.payments.cleanup import cleanup_action, with_cleanup_evidence
+from weblate_web.payments.models import Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+
+def payment_kind(payment: Payment) -> str:
+    if payment.repeat_id:
+        return "Recurring attempt"
+    if payment.extra.get("hosted_renewal"):
+        return "CRM renewal"
+    if "billing" in payment.extra:
+        return "Existing billing"
+    return "Initial purchase"
+
+
+def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any]:
+    now = timezone.now()
+    expected = {
+        str(item["billing"]): item["customer"] for item in audit["associations"]
+    }
+    url = settings.SITE_URL.rstrip("/")
+    rows = []
+    attempts = {item["payment"]: item for item in data["outstanding"]}
+    states = {
+        Payment.NEW: "new",
+        Payment.PENDING: "pending",
+        Payment.ACCEPTED: "accepted",
+    }
+    for batch in iter_chunks(attempts, 400):
+        payments = (
+            with_cleanup_evidence()
+            .select_related("customer", "draft_invoice", "paid_invoice")
+            .filter(pk__in=batch, customer__origin=HOSTED_ORIGIN)
+        )
+        for payment in payments:
+            item = attempts[str(payment.pk)]
+            billing = item["billing"]
+            if (
+                states.get(payment.state) != item["state"]
+                or payment.customer_id != item["customer"]
+                or payment.extra.get("billing") != billing
+            ):
+                raise CommandError("Payment changed. Export a fresh Hosted inventory.")
+            invoice = payment.paid_invoice or payment.draft_invoice
+            response = payment.details.get("response")
+            provider = payment.details.get("cleanup_review") or (
+                response.get("state") if isinstance(response, dict) else None
+            )
+            rows.append(
+                {
+                    **item,
+                    "kind": payment_kind(payment),
+                    "created": payment.created.isoformat(),
+                    "age_days": (now - payment.created).days,
+                    "backend": payment.backend,
+                    "amount": str(payment.amount),
+                    "currency": payment.get_currency_display(),
+                    "name": payment.customer.name,
+                    "customer_url": url + payment.customer.get_absolute_url(),
+                    "expected_customer": expected.get(str(billing)),
+                    "invoice": str(invoice.number) if invoice else payment.invoice,
+                    "invoice_url": url + invoice.get_absolute_url() if invoice else "",
+                    "notification_queued": getattr(
+                        payment, "notification_queued", False
+                    ),
+                    "provider_state": provider,
+                    "action": cleanup_action(payment, now),
+                }
+            )
+    if len(rows) != len(data["outstanding"]):
+        raise CommandError(
+            "Payment missing or duplicated. Export a fresh Hosted inventory."
+        )
+    rows.sort(key=itemgetter("created", "payment"))
+    return {
+        "generated_at": data["generated_at"],
+        "summary": dict(sorted(Counter(row["action"] for row in rows).items())),
+        "payments": rows,
+    }

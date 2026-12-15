@@ -68,6 +68,24 @@ def post_snapshot(client: Client, **changes):
 
 
 class HostedServiceTest(TestCase):
+    def test_checkout_after_cleanup(self) -> None:
+        payer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        payment = Payment.objects.create(
+            customer=payer, amount=20, extra={"billing": 42}
+        )
+        Payment.objects.filter(pk=payment.pk).update(
+            created=timezone.now() - timedelta(days=100)
+        )
+        self.assertEqual(
+            post_snapshot(self.client).json()["error"], "outstanding_payment"
+        )
+        self.assertFalse(Service.objects.exists())
+        call_command(
+            "cleanup_services", "--payments-only", "--delete", stdout=StringIO()
+        )
+        self.assertEqual(post_snapshot(self.client).status_code, 200)
+        self.assertEqual(Service.objects.count(), 1)
+
     def test_deferred_registration(self) -> None:
         ids = [40, 41, 42, 43, 44]
         payer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
@@ -241,6 +259,15 @@ class HostedServiceTest(TestCase):
         )
         audit = Audit(verify=False)
         audit.billing(libre)
+        self.assertEqual(audit.findings, [])
+        self.assertEqual(audit.associations[0]["outcome"], "deferred_unpaid_libre")
+        for row in rows:
+            audit = Audit(verify=True)
+            audit.billing(row, "outstanding")
+            self.assertEqual(audit.findings, [])
+            self.assertIsNone(audit.associations[0]["customer"])
+        audit = Audit(verify=False)
+        audit.billing({**libre, "paid_history": True}, "outstanding")
         self.assertIn("payer_required", [item["code"] for item in audit.findings])
         payment.state = Payment.PROCESSED
         payment.save(update_fields=["state"])

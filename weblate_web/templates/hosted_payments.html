@@ -1,0 +1,82 @@
+{% load l10n %}
+
+{% localize off %}
+  <!DOCTYPE html>
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="referrer" content="no-referrer">
+      <meta name="description" content="Private review of unfinished Hosted checkouts.">
+      <title>Hosted payment review</title>
+      {% include "hosted_report_style.html" %}
+    </head>
+    <body>
+      <main>
+        <h1>Hosted payment review</h1>
+        <p>Inventory from {{ generated_at }} · {{ payments|length }} attempts. Provider states are the last recorded results. Review mismatched payers before granting legacy access.</p>
+        <nav aria-label="Filter and sort payments">
+          <label>Action<select id="action"><option value="">All actions</option>{% for action,count in summary.items %}<option value="{{ action }}">{{ action }} ({{ count }})</option>{% endfor %}</select></label>
+          <label>
+            Search<input type="search" id="search">
+          </label>
+          <label>
+            Order<select id="order">
+            <option value="oldest">Oldest first</option>
+            <option value="newest">Newest first</option>
+            </select>
+          </label>
+          <output id="count" aria-live="polite">{{ payments|length }} shown</output>
+        </nav>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Payment</th>
+                <th>Checkout</th>
+                <th>Customer</th>
+                <th>Invoice</th>
+                <th>State</th>
+                <th>Next step</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in payments %}
+                <tr data-action="{{ item.action }}">
+                  <td>{{ item.age_days }} days old<small>{{ item.created }}</small><code>{{ item.payment }}</code>{{ item.amount }} {{ item.currency }}</td>
+                  <td>{{ item.kind }}{% if item.billing != None %}<small>Billing {{ item.billing }}</small>{% endif %}</td>
+                  <td>
+                    <a href="{{ item.customer_url }}"
+                       rel="noreferrer">{{ item.customer }} · {{ item.name|default:"Unnamed" }}</a>
+                  {% if item.expected_customer and item.expected_customer != item.customer %}<strong>Expected customer {{ item.expected_customer }}</strong>{% endif %}</td>
+                  <td>{% if item.invoice_url %}<a href="{{ item.invoice_url }}" rel="noreferrer">{{ item.invoice }}</a>{% else %}{{ item.invoice|default:"—" }}{% endif %}</td>
+                  <td>{{ item.state }} · {{ item.backend|default:"No backend" }}<small>Provider {{ item.provider_state|default:"unknown" }}</small>{% if item.notification_queued %}<strong>Notification queued</strong>{% endif %}</td>
+                  <td>{{ item.action }}<small>Legacy candidate {{ item.legacy_candidate|yesno:"yes,no" }}</small></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </main>
+      <script>
+const body = document.querySelector("tbody");
+const rows = Array.from(body.rows);
+const action = document.querySelector("#action");
+const search = document.querySelector("#search");
+const order = document.querySelector("#order");
+function filter() {
+  const query = search.value.toLowerCase();
+  let count = 0;
+  for (const row of rows) {
+    row.hidden = (action.value && row.dataset.action !== action.value) || !row.textContent.toLowerCase().includes(query);
+    if (!row.hidden) count++;
+  }
+  document.querySelector("#count").textContent = count + " shown";
+}
+search.addEventListener("input", filter);
+action.addEventListener("change", filter);
+order.addEventListener("change", () => body.replaceChildren(...(order.value === "newest" ? [...rows].reverse() : rows)));
+      </script>
+    </body>
+  </html>
+{% endlocalize %}
