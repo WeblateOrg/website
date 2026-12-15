@@ -261,13 +261,22 @@ For Hosted ``NEW`` recurring card attempts at least 90 days old, cleanup
 checks ThePay when a newer processed Hosted purchase identifies the same
 billing. The website can send a charge before saving ``PENDING``, so both
 dry runs and weekly cleanup look up the attempt by its own payment UUID.
-Only explicit failure, cancellation, expiry or closed preauthorization
-allows cleanup to mark it ``CANCELLED``. This preserves the record without
-counting another failed renewal. No charge is submitted.
+For these attempts, a fresh HTTP 404 (``not_found``), explicit failure,
+cancellation, expiry or closed preauthorization results in ``CANCELLED``.
+This preserves the record without counting another failed renewal.
+No charge is submitted.
 
-A provider 404 appears as ``not_found``. Applying cleanup flags it for
-manual review and leaves the attempt ``NEW``. Pending provider results
-are checked again on subsequent runs.
+Cleanup rechecks previously flagged attempts when ``cleanup_review``
+set to ``not_found`` is their only recorded detail. A stored 404 alone
+never triggers cancellation. A fresh pending result is retained as
+evidence of gateway activity for review. Ordinary ``PENDING`` payments
+that return HTTP 404 still require manual review.
+
+Cleanup spaces ThePay requests at least 1.1 seconds apart within each
+run. Allow about 100 seconds for 93 lookups, plus any additional provider
+latency or retries. On HTTP 429 cleanup retries once after ``Retry-After``
+(default 60 seconds). A delay above 120 seconds or another HTTP 429 on
+retry defers the remaining checks until a later run.
 
 Cleanup skips recurring attempts with prior initiation evidence, invoice
 or subscription links, queued notifications, settlement holds or legacy

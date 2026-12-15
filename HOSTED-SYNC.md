@@ -299,9 +299,14 @@ Use the invoice type and status, recurring check eligibility and exclusion
 reason to investigate remaining attempts. Run
 `cleanup_services --payments-only --verbosity 2` to preview provider checks
 for superseded Hosted recurring card attempts at least 90 days old.
-Only confirmed failures or closed authorizations permit cancellation.
-Review `not_found` (HTTP 404) separately. After weekly cleanup applies the
-results, export a fresh inventory and rerun the cutover audit.
+Cleanup rechecks eligible attempts previously flagged `not_found`.
+A fresh HTTP 404, confirmed failure or closed authorization permits
+cancellation of these superseded `NEW` attempts. Ordinary `PENDING`
+payments returning 404 still require review. Both preview and apply
+runs pace provider lookups at 1.1-second intervals and retry HTTP 429
+once for delays up to 120 seconds. Check the summary for deferred
+lookups and rerun after the limit resets. After applying cleanup,
+export a fresh inventory and rerun the cutover audit.
 
 Review unexpected paid transactions, mismatched payers, invoices, transfers and
 unresolved provider attempts before allowing legacy access. Export a fresh

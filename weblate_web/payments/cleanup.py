@@ -10,6 +10,7 @@ import hashlib
 import re
 from datetime import datetime, timedelta
 from http import HTTPStatus
+from time import monotonic, sleep
 from typing import TYPE_CHECKING
 
 import sentry_sdk
@@ -17,6 +18,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
+from django.utils.http import parse_http_date_safe
 
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.models import Subscription, SubscriptionPastPayment
@@ -32,6 +34,8 @@ if TYPE_CHECKING:
 
 NEW_RETENTION = timedelta(days=90)
 THEPAY_DELAY = timedelta(days=14)
+REQUEST_INTERVAL = 1.1
+MAX_RETRY_DELAY = 120
 DELETE = "Delete abandoned checkout"
 CANCEL = "Cancel superseded checkout"
 CHECK = "Check ThePay status"
@@ -101,7 +105,7 @@ def legacy_settlement(payment: Payment) -> bool:
     )
 
 
-def settlement_hold(payment: Payment) -> str:
+def settlement_hold(payment: Payment, *, recheck_missing: bool = False) -> str:
     if payment.state == Payment.ACCEPTED:
         return "Await settlement"
     if legacy_settlement(payment):
@@ -117,13 +121,14 @@ def settlement_hold(payment: Payment) -> str:
         or (isinstance(state, str) and state in ThePay2Card.refund_states)
     ):
         return "Review settlement"
-    if payment.details.get("cleanup_review"):
+    if not recheck_missing and payment.details.get("cleanup_review"):
         state = payment.details["cleanup_review"]
         if not isinstance(state, str) or state not in {
             "paid",
             "refunded",
             "partially_refunded",
             "not_found",
+            *ThePay2Card.pending_payment_states,
         }:
             state = "unknown"
         return f"Review ThePay result ({state})"
@@ -166,13 +171,15 @@ def recurring_exclusion(
     """Return None for ordinary payments and an empty reason for eligible repeats."""
     if not payment.repeat_id and "recurring_attempt" not in payment.details:
         return None
+    # Older cleanup runs stored this flag even for unsubmitted attempts.
+    missing = payment.details == {"cleanup_review": "not_found"}
     if (
-        reason := settlement_hold(payment)
+        reason := settlement_hold(payment, recheck_missing=missing)
         or protected_payment(payment)
         or recurring_source_exclusion(payment)
     ):
         return reason
-    if payment.details or payment.card_info:
+    if (payment.details and not missing) or payment.card_info:
         return "Review initiation evidence"
     if now - payment.created < NEW_RETENTION:
         return "Less than 90 days old"
@@ -183,11 +190,11 @@ def cleanup_action(
     payment: Payment, now: datetime, later: Payment | None = None
 ) -> str:
     """Classify a row from with_cleanup_evidence for both reporting and execution."""
-    if reason := settlement_hold(payment):
-        return reason
     if (exclusion := recurring_exclusion(payment, now, later)) is not None:
-        return "Reconcile recurring attempt" if exclusion else CHECK_REPEAT
-    if reason := protected_payment(payment):
+        if not exclusion:
+            return CHECK_REPEAT
+        return settlement_hold(payment) or "Reconcile recurring attempt"
+    if reason := settlement_hold(payment) or protected_payment(payment):
         return reason
     if payment.state == Payment.NEW:
         return checkout_action(payment, now, later)
@@ -238,7 +245,43 @@ def provider_result(payment: Payment) -> str:
     return "unknown"
 
 
+def retry_delay(header: str | None) -> float:
+    value = (header or "").strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    if (timestamp := parse_http_date_safe(value)) is not None:
+        return max(0.0, timestamp - timezone.now().timestamp())
+    return 60.0
+
+
+class ProviderChecks:
+    """Pace cleanup lookups across payment types, including retries."""
+
+    def __init__(self) -> None:
+        self.next_request = 0.0
+
+    def lookup(self, payment: Payment) -> str:
+        if (delay := self.next_request - monotonic()) > 0:
+            sleep(delay)
+        self.next_request = monotonic() + REQUEST_INTERVAL
+        return provider_result(payment)
+
+    def check(self, payment: Payment) -> str:
+        try:
+            return self.lookup(payment)
+        except PaymentError as error:
+            if error.status_code != HTTPStatus.TOO_MANY_REQUESTS:
+                raise
+            delay = retry_delay(error.retry_after)
+            if delay > MAX_RETRY_DELAY:
+                raise
+            self.next_request = max(self.next_request, monotonic() + delay)
+        return self.lookup(payment)
+
+
 def outcome(action: str, state: str) -> str:
+    if action == CHECK_REPEAT and state == "not_found":
+        return CANCEL_REPEAT
     if (
         state
         in ThePay2Card.failed_payment_states
@@ -301,7 +344,8 @@ def apply_result(
     result = outcome(action, state) if state else action
     if result in {CANCEL, CANCEL_REPEAT}:
         payment.state = Payment.CANCELLED
-        payment.save(update_fields=["state"])
+        payment.details.pop("cleanup_review", None)
+        payment.save(update_fields=["state", "details"])
         return result
     if action == DELETE:
         payment.delete()
@@ -314,6 +358,10 @@ def apply_result(
         }.get(state, state)
         payment.state = Payment.REJECTED
         payment.save(update_fields=["details", "state"])
+    elif result == "Keep pending" and action == CHECK_REPEAT:
+        # A real provider record rules out treating a future 404 as unsubmitted.
+        payment.details["cleanup_review"] = state
+        payment.save(update_fields=["details"])
     elif result == "Manual review":
         payment.details["cleanup_review"] = state
         payment.save(update_fields=["details"])
@@ -349,6 +397,7 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
     if verbose:
         candidates = with_diagnostics(candidates)
     report = CleanupReport(verbose=verbose, now=now)
+    checks = ProviderChecks()
     failures = 0
     for payment, later in with_later_purchases(candidates.iterator(chunk_size=200)):
         threshold = NEW_RETENTION if payment.state == Payment.NEW else THEPAY_DELAY
@@ -365,19 +414,22 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
                 report.record(payment, "Deferred provider checks", Disposition.DEFER)
                 continue
             try:
-                state = provider_result(payment)
+                state = checks.check(payment)
             except PaymentError as error:
-                failures += 1
-                if error.status_code == HTTPStatus.TOO_MANY_REQUESTS:
-                    failures = 3
-                report.record(payment, "Provider unavailable", Disposition.DEFER)
+                limited = error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+                failures = 3 if limited else failures + 1
+                report.record(
+                    payment,
+                    "Provider rate limited" if limited else "Provider unavailable",
+                    Disposition.DEFER,
+                )
                 continue
             failures = 0
         result = outcome(action, state) if state else action
         if (
             apply
             and action in {CHECK, CHECK_REPEAT, DELETE, EXPIRE, CANCEL}
-            and result != "Keep pending"
+            and (result != "Keep pending" or action == CHECK_REPEAT)
         ):
             result = apply_result(payment, action, state, now, later)
         if result == CANCEL:

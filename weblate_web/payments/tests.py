@@ -1886,18 +1886,24 @@ class ThePayRequestTest(SimpleTestCase):
         for status, message, method, path in cases:
             with self.subTest(status=status), responses.RequestsMock() as http:
                 until = "Sat, 01 Jun 2024 13:00:00 GMT" if status == 503 else None
+                headers = {"Unavailable-Until": until} if until else {}
+                if status == 429:
+                    headers["Retry-After"] = "33"
                 http.add(
                     method.upper(),
                     f"{self.base_url}/v1/projects/42/{path}",
                     status=status,
                     json={"message": message},
-                    headers={"Unavailable-Until": until} if until else {},
+                    headers=headers,
                 )
                 with self.assertRaises(PaymentError) as context:
                     ThePay2Card.request(method, path)
                 self.assertEqual(context.exception.status_code, status)
                 self.assertEqual(context.exception.provider_message, message)
                 self.assertEqual(context.exception.unavailable_until, until)
+                self.assertEqual(
+                    context.exception.retry_after, headers.get("Retry-After")
+                )
 
     def test_invalid_json(self) -> None:
         for status in (200, 503):
