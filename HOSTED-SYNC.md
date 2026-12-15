@@ -322,12 +322,17 @@ when it produces a report, including when there are conflicts. Only
 
 Each billing with a `multiple_payers` finding includes all pairwise comparisons
 and the historical payments used by the audit, including repeats. Start with
-**Strong duplicate** and **Ready for manual review**. A shared VAT or company
-number and country with compatible end clients is strong evidence. Two blank
-end clients allow this classification but provide no evidence of a match.
-One missing end client requires further review. Different populated end clients
-are a conflict. Check
-the legal entity and end client against invoices. Shared contact details alone
+**Strong duplicate** and **Ready for manual review**. If both records specify
+a VAT number, company registration number, country or end client and disagree
+on that field, the report marks the pair **Conflicting identity**. This takes
+precedence over any matches.
+
+**Strong duplicate** requires a matching country and either a matching VAT
+number or a matching company registration number. End clients must match or
+both be blank. Two blank end clients provide no evidence of a match. One
+missing end client requires further review.
+
+Check the legal entity and end client against invoices. Shared contact details alone
 are weaker evidence. A match between two customers says nothing about a third.
 
 Inspect both CRM records before merging. A merge moves all payments, invoices
