@@ -35,6 +35,8 @@ THEPAY_DELAY = timedelta(days=14)
 DELETE = "Delete abandoned checkout"
 CANCEL = "Cancel superseded checkout"
 CHECK = "Check ThePay status"
+CHECK_REPEAT = "Check superseded recurring attempt"
+CANCEL_REPEAT = "Cancel superseded recurring attempt"
 EXPIRE = "Expire retired ThePay attempt"
 
 
@@ -129,8 +131,6 @@ def settlement_hold(payment: Payment) -> str:
 
 
 def protected_payment(payment: Payment) -> str:
-    if payment.repeat_id or "recurring_attempt" in payment.details:
-        return "Reconcile recurring attempt"
     if (
         payment.invoice
         or payment.draft_invoice_id
@@ -148,23 +148,60 @@ def protected_payment(payment: Payment) -> str:
     return ""
 
 
+def recurring_source_exclusion(payment: Payment) -> str:
+    if "recurring_attempt" in payment.details or any(
+        key in payment.extra for key in ("subscription", "donation_service")
+    ):
+        return "Website renewal"
+    if not payment.repeat_id or hosted_billing(payment) is None:
+        return "Missing Hosted billing or recurring parent"
+    if payment.state != Payment.NEW or payment.backend != "thepay2-card":
+        return "Requires NEW ThePay card attempt"
+    return ""
+
+
+def recurring_exclusion(
+    payment: Payment, now: datetime, later: Payment | None
+) -> str | None:
+    """Return None for ordinary payments and an empty reason for eligible repeats."""
+    if not payment.repeat_id and "recurring_attempt" not in payment.details:
+        return None
+    if (
+        reason := settlement_hold(payment)
+        or protected_payment(payment)
+        or recurring_source_exclusion(payment)
+    ):
+        return reason
+    if payment.details or payment.card_info:
+        return "Review initiation evidence"
+    if now - payment.created < NEW_RETENTION:
+        return "Less than 90 days old"
+    return "No later processed Hosted purchase" if later is None else ""
+
+
 def cleanup_action(
     payment: Payment, now: datetime, later: Payment | None = None
 ) -> str:
     """Classify a row from with_cleanup_evidence for both reporting and execution."""
-    if reason := settlement_hold(payment) or protected_payment(payment):
+    if reason := settlement_hold(payment):
+        return reason
+    if (exclusion := recurring_exclusion(payment, now, later)) is not None:
+        return "Reconcile recurring attempt" if exclusion else CHECK_REPEAT
+    if reason := protected_payment(payment):
         return reason
     if payment.state == Payment.NEW:
-        if payment.backend or payment.details or payment.card_info:
-            return "Review initiation evidence"
-        if later is not None:
-            return CANCEL
-        return (
-            DELETE
-            if now - payment.created >= NEW_RETENTION
-            else "Retain recent checkout"
-        )
+        return checkout_action(payment, now, later)
     return pending_action(payment, now)
+
+
+def checkout_action(payment: Payment, now: datetime, later: Payment | None) -> str:
+    if payment.backend or payment.details or payment.card_info:
+        return "Review initiation evidence"
+    if later is not None:
+        return CANCEL
+    return (
+        DELETE if now - payment.created >= NEW_RETENTION else "Retain recent checkout"
+    )
 
 
 def pending_action(payment: Payment, now: datetime) -> str:
@@ -201,13 +238,13 @@ def provider_result(payment: Payment) -> str:
     return "unknown"
 
 
-def outcome(state: str) -> str:
+def outcome(action: str, state: str) -> str:
     if (
         state
         in ThePay2Card.failed_payment_states
         | ThePay2Card.closed_preauthorization_states
     ):
-        return "Reject"
+        return CANCEL_REPEAT if action == CHECK_REPEAT else "Reject"
     if state in ThePay2Card.pending_payment_states:
         return "Keep pending"
     return "Manual review"
@@ -241,7 +278,7 @@ def apply_result(
     if not locked:
         return "Already removed"
     payment = with_cleanup_evidence().get(pk=original.pk)
-    if action == CANCEL and not still_superseded(payment, later):
+    if action in {CANCEL, CHECK_REPEAT} and not still_superseded(payment, later):
         return "Changed during cleanup"
     if (
         any(
@@ -251,6 +288,7 @@ def apply_result(
                 "created",
                 "backend",
                 "customer_id",
+                "repeat_id",
                 "amount",
                 "currency",
                 "details",
@@ -260,14 +298,14 @@ def apply_result(
         or cleanup_action(payment, now, later) != action
     ):
         return "Changed during cleanup"
-    if action == CANCEL:
+    result = outcome(action, state) if state else action
+    if result in {CANCEL, CANCEL_REPEAT}:
         payment.state = Payment.CANCELLED
         payment.save(update_fields=["state"])
-        return CANCEL
+        return result
     if action == DELETE:
         payment.delete()
         return DELETE
-    result = outcome(state)
     if result == "Reject":
         payment.details["reject_reason"] = {
             "error": "Payment error",
@@ -317,10 +355,12 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         if later is None and now - payment.created < threshold:
             continue
         action = cleanup_action(payment, now, later)
-        if verbose and later is not None:
-            report.record_later_purchase(payment, action)
+        if verbose:
+            report.record_invoices(payment, later)
+            if later is not None:
+                report.record_later_purchase(payment, action)
         state = "expired" if action == EXPIRE else ""
-        if action == CHECK:
+        if action in {CHECK, CHECK_REPEAT}:
             if failures >= 3:
                 report.record(payment, "Deferred provider checks", Disposition.DEFER)
                 continue
@@ -333,15 +373,17 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
                 report.record(payment, "Provider unavailable", Disposition.DEFER)
                 continue
             failures = 0
-        result = outcome(state) if state else action
+        result = outcome(action, state) if state else action
         if (
             apply
-            and action in {CHECK, DELETE, EXPIRE, CANCEL}
+            and action in {CHECK, CHECK_REPEAT, DELETE, EXPIRE, CANCEL}
             and result != "Keep pending"
         ):
             result = apply_result(payment, action, state, now, later)
         if result == CANCEL:
             report.record(payment, result, Disposition.CANCEL)
+        elif result == CANCEL_REPEAT:
+            report.record(payment, f"{result} ({state})", Disposition.CANCEL_REPEAT)
         elif result == DELETE:
             report.record(payment, result, Disposition.DELETE)
         elif result == "Reject" and action == EXPIRE:

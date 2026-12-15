@@ -253,6 +253,20 @@ year old, and breaks down invoice status and recurring attempts. The exception
 counts can overlap. A missing backend on a pending payment needs investigation.
 An overdue pro forma alone does not establish that a payment expired.
 
-Check the recurring section for Hosted and unclassified attempts outside
-the website renewal job. These remain protected. The extra diagnostics use
-local records and make no additional provider requests.
+The invoice breakdown separates attempts with a later processed Hosted
+purchase from those without one and groups them by origin, backend, invoice
+status and age. A later purchase alone never closes a bank transfer.
+
+For Hosted ``NEW`` recurring card attempts at least 90 days old, cleanup
+checks ThePay when a newer processed Hosted purchase identifies the same
+billing. The website can send a charge before saving ``PENDING``, so both
+dry runs and weekly cleanup look up the attempt by its own payment UUID.
+Only explicit failure, cancellation, expiry or closed preauthorization
+allows cleanup to mark it ``CANCELLED``. This preserves the record without
+counting another failed renewal. No charge is submitted.
+
+A provider 404 appears as ``not_found``. Applying cleanup flags it for
+manual review and leaves the attempt ``NEW``. Pending provider results
+are checked again on subsequent runs. Attempts with gateway activity,
+invoice or subscription links, queued notifications, settlement holds,
+legacy exceptions and website-managed renewals remain protected.

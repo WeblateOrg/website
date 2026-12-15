@@ -57,6 +57,7 @@ AGE_BANDS = (
 class Disposition(StrEnum):
     DELETE = "Delete"
     CANCEL = "Cancel superseded checkout"
+    CANCEL_REPEAT = "Cancel superseded recurring attempt"
     REJECT = "Provider rejection"
     EXPIRE = "Retired ThePay expiry"
     RETAIN = "Retain or review"
@@ -131,6 +132,21 @@ def invoice_status(payment: Payment, invoice: Invoice, today: date) -> str:
     return "Overdue" if invoice.due_date <= today else "Outstanding"
 
 
+def invoice_evidence(payment: Payment, today: date) -> tuple[str, str]:
+    invoice = payment.paid_invoice or payment.draft_invoice
+    if invoice:
+        return invoice.get_kind_display(), invoice_status(payment, invoice, today)
+    if payment.invoice or "invoice" in payment.extra:
+        return "", "Historical reference without invoice"
+    if "hosted_renewal" in payment.extra or "subscription_upgrade" in payment.extra:
+        return "", "Renewal or upgrade without invoice"
+    return "", ""
+
+
+def age_band(days: int) -> str:
+    return next((name for limit, name in AGE_BANDS if days < limit), "5+ years")
+
+
 class CleanupReport:
     def __init__(self, *, verbose: bool, now: datetime) -> None:
         self.verbose = verbose
@@ -147,7 +163,7 @@ class CleanupReport:
             return
 
         days = (self.now - payment.created).days
-        age = next((name for limit, name in AGE_BANDS if days < limit), "5+ years")
+        age = age_band(days)
         origin = ORIGINS.get(payment.customer.origin, "Other")
         self.groups["Origin"][f"{origin} / {action}"] += 1
         self.groups["Age"][f"{backend} / {action} / {age}"] += 1
@@ -165,14 +181,22 @@ class CleanupReport:
                 f"{owner} / {coverage} / {backend} / {origin} / {state} / {age}"
             ] += 1
 
-        invoice = payment.paid_invoice or payment.draft_invoice
-        if invoice:
-            status = invoice_status(payment, invoice, self.now.date())
-            self.groups["Invoices"][f"{invoice.get_kind_display()} / {status}"] += 1
-        elif payment.invoice or "invoice" in payment.extra:
-            self.groups["Invoices"]["Historical reference without invoice"] += 1
-        elif action == "Review invoice":
-            self.groups["Invoices"]["Renewal or upgrade without invoice"] += 1
+    def record_invoices(self, payment: Payment, later: Payment | None) -> None:
+        kind, status = invoice_evidence(payment, self.now.date())
+        if not status:
+            return
+        label = f"{kind} / {status}" if kind else status
+        self.groups["Invoices"][label] += 1
+        origin = ORIGINS.get(payment.customer.origin, "Other")
+        age = age_band((self.now - payment.created).days)
+        group = (
+            "Invoices with later Hosted purchase"
+            if later
+            else "Invoices without later Hosted purchase"
+        )
+        self.groups[group][
+            f"{origin} / {backend_label(payment)} / {label} / {age}"
+        ] += 1
 
     def record_later_purchase(self, payment: Payment, action: str) -> None:
         state = "NEW" if payment.state == Payment.NEW else "PENDING"
