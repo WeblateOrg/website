@@ -130,6 +130,42 @@ class ReconciliationTest(TestCase):
         with self.assertRaisesMessage(CommandError, "Payment changed"):
             self.report(mode="payments")
 
+    def test_review_superseded_checkouts(self) -> None:
+        self.second.delete()
+        checkout = Payment.objects.create(
+            customer=self.left, amount=40, extra={"billing": "42", "plan": 1}
+        )
+        renewal = Payment.objects.create(
+            customer=self.left, amount=40, extra={"billing": 42}, repeat=self.first
+        )
+        for attempt in (checkout, renewal):
+            self.data["outstanding"].append(
+                {
+                    "payment": str(attempt.pk),
+                    "state": "new",
+                    "customer": self.left.pk,
+                    "billing": 42,
+                    "legacy_candidate": False,
+                }
+            )
+        later = Payment.objects.create(
+            customer=self.left,
+            amount=80,
+            extra={"billing": 42, "plan": 2},
+            state=Payment.PROCESSED,
+        )
+        report = json.loads(self.report(mode="payments"))
+        rows = {item["payment"]: item for item in report["payments"]}
+        self.assertEqual(rows[str(checkout.pk)]["action"], "Cancel superseded checkout")
+        self.assertEqual(rows[str(renewal.pk)]["action"], "Reconcile recurring attempt")
+        for item in rows.values():
+            self.assertEqual(item["later_payment"], str(later.pk))
+            self.assertEqual(item["later_plan"], 2)
+        self.assertIn(str(later.pk), self.report("text", "payments"))
+        self.assertIn(str(later.pk), self.report("html", "payments"))
+        checkout.refresh_from_db()
+        self.assertEqual(checkout.state, Payment.NEW)
+
     def test_payment_review_billing_ids(self) -> None:
         self.second.delete()
         payment = Payment.objects.create(

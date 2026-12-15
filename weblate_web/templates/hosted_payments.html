@@ -51,7 +51,14 @@
                   {% if item.expected_customer and item.expected_customer != item.customer %}<strong>Expected customer {{ item.expected_customer }}</strong>{% endif %}</td>
                   <td>{% if item.invoice_url %}<a href="{{ item.invoice_url }}" rel="noreferrer">{{ item.invoice }}</a>{% else %}{{ item.invoice|default:"—" }}{% endif %}</td>
                   <td>{{ item.state }} · {{ item.backend|default:"No backend" }}<small>Provider {{ item.provider_state|default:"unknown" }}</small>{% if item.notification_queued %}<strong>Notification queued</strong>{% endif %}</td>
-                  <td>{{ item.action }}<small>Legacy candidate {{ item.legacy_candidate|yesno:"yes,no" }}</small></td>
+                  <td>
+                    {{ item.action }}
+                    {% if item.later_payment %}
+                      <small>Later processed purchase · {{ item.later_created }}{% if item.later_plan %} · plan {{ item.later_plan }}{% endif %}</small>
+                      <code>{{ item.later_payment }}</code>
+                    {% endif %}
+                    <small>Legacy candidate {{ item.legacy_candidate|yesno:"yes,no" }}</small>
+                  </td>
                 </tr>
               {% endfor %}
             </tbody>

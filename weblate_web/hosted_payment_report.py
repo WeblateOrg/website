@@ -15,7 +15,11 @@ from django.core.management import CommandError
 from django.utils import timezone
 
 from weblate_web.hosted_users import iter_chunks
-from weblate_web.payments.cleanup import cleanup_action, with_cleanup_evidence
+from weblate_web.payments.cleanup import (
+    cleanup_action,
+    with_cleanup_evidence,
+    with_later_purchases,
+)
 from weblate_web.payments.models import Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -59,7 +63,7 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
             .select_related("customer", "draft_invoice", "paid_invoice")
             .filter(pk__in=batch, customer__origin=HOSTED_ORIGIN)
         )
-        for payment in payments:
+        for payment, later in with_later_purchases(payments):
             item = attempts[str(payment.pk)]
             billing = billing_key(item["billing"])
             if (
@@ -91,7 +95,10 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                         payment, "notification_queued", False
                     ),
                     "provider_state": provider,
-                    "action": cleanup_action(payment, now),
+                    "later_payment": str(later.pk) if later else None,
+                    "later_created": later.created.isoformat() if later else None,
+                    "later_plan": later.extra.get("plan") if later else None,
+                    "action": cleanup_action(payment, now, later),
                 }
             )
     if len(rows) != len(data["outstanding"]):

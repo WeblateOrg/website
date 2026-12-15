@@ -44,6 +44,7 @@ ORIGINS = {
 }
 RETIRED_THEPAY = frozenset({"thepay-bitcoin", "thepay-card"})
 AGE_BANDS = (
+    (14, "0-13 days"),
     (30, "14-29 days"),
     (90, "30-89 days"),
     (180, "90-179 days"),
@@ -55,6 +56,7 @@ AGE_BANDS = (
 
 class Disposition(StrEnum):
     DELETE = "Delete"
+    CANCEL = "Cancel superseded checkout"
     REJECT = "Provider rejection"
     EXPIRE = "Retired ThePay expiry"
     RETAIN = "Retain or review"
@@ -171,6 +173,12 @@ class CleanupReport:
             self.groups["Invoices"]["Historical reference without invoice"] += 1
         elif action == "Review invoice":
             self.groups["Invoices"]["Renewal or upgrade without invoice"] += 1
+
+    def record_later_purchase(self, payment: Payment, action: str) -> None:
+        state = "NEW" if payment.state == Payment.NEW else "PENDING"
+        self.groups["Later processed Hosted purchase"][
+            f"{state} / {backend_label(payment)} / {action}"
+        ] += 1
 
     def record_exceptions(
         self, payment: Payment, backend: str, action: str, days: int
