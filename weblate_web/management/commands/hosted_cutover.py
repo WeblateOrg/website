@@ -196,10 +196,11 @@ class Audit:
             )
         if evidence is None:
             evidence = registration_evidence([billing])[str(billing)]
-        local_trial = (
-            row["state"] in {"trial", "terminated"} and row["payment_mode"] == "local"
+        category = "libre" if row["active_libre"] else row["state"]
+        may_defer = row.get("deleted") or (
+            row["payment_mode"] == "local"
+            and category in {"trial", "terminated", "libre"}
         )
-        may_defer = local_trial or row.get("deleted")
         has_history = any(
             (refs, row["paid_history"], row["received"], row["invalid_sources"])
         )
@@ -218,9 +219,7 @@ class Audit:
                 self.finding(
                     "unacknowledged", "Retry the deletion snapshot.", billing=billing
                 )
-            outcome = (
-                "deleted" if row.get("deleted") else f"deferred_unpaid_{row['state']}"
-            )
+            outcome = "deleted" if row.get("deleted") else f"deferred_unpaid_{category}"
             self.associations.append(
                 {
                     "billing": billing,
@@ -525,8 +524,8 @@ class Command(BaseCommand):
     def load_inventory(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text())
         version = data["version"]
-        if isinstance(version, bool) or not isinstance(version, int) or version != 2:
-            raise CommandError("Export a fresh version 2 Hosted cutover inventory.")
+        if isinstance(version, bool) or not isinstance(version, int) or version != 3:
+            raise CommandError("Export a fresh version 3 Hosted cutover inventory.")
         if not all(
             isinstance(data[field], list)
             for field in ("billings", "outstanding", "legacy_payment_ids")
@@ -535,6 +534,12 @@ class Command(BaseCommand):
             for field in ("snapshots_enabled", "checkout_paused")
         ):
             raise CommandError("Invalid Hosted cutover inventory fields.")
+        if any(
+            not isinstance(row.get("active_libre"), bool) for row in data["billings"]
+        ):
+            raise CommandError(
+                "Missing or invalid active_libre classification in Hosted inventory."
+            )
         return data
 
     def handle(

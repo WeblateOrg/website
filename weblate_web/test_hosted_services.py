@@ -199,6 +199,7 @@ class HostedServiceTest(TestCase):
         rows: list[dict[str, Any]] = [
             {
                 "id": billing,
+                "active_libre": state == "active",
                 "state": state,
                 "terminated": state == "terminated",
                 "payment_mode": "local",
@@ -211,16 +212,42 @@ class HostedServiceTest(TestCase):
                 "acknowledged_at": None,
                 "snapshot_at": None,
             }
-            for billing, state in enumerate(("trial", "terminated"), 1)
+            for billing, state in enumerate(("trial", "terminated", "active"), 1)
         ]
         audit = Audit(verify=True)
         audit.check_billings(rows)
         self.assertEqual(audit.findings, [])
         self.assertEqual(
             [item["outcome"] for item in audit.associations],
-            ["deferred_unpaid_trial", "deferred_unpaid_terminated"],
+            [
+                "deferred_unpaid_trial",
+                "deferred_unpaid_terminated",
+                "deferred_unpaid_libre",
+            ],
         )
         self.assertFalse(Customer.objects.exists())
+
+        libre = rows[2]
+        for changes in ({"active_libre": False}, {"payment_mode": "external"}):
+            audit = Audit(verify=False)
+            audit.billing({**libre, **changes})
+            self.assertEqual(audit.associations[0]["outcome"], "new_customer")
+        payer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        payment = Payment.objects.create(
+            customer=payer,
+            amount=20,
+            state=Payment.PENDING,
+            extra={"billing": libre["id"]},
+        )
+        audit = Audit(verify=False)
+        audit.billing(libre)
+        self.assertIn("payer_required", [item["code"] for item in audit.findings])
+        payment.state = Payment.PROCESSED
+        payment.save(update_fields=["state"])
+        audit = Audit(verify=False)
+        audit.billing(libre)
+        self.assertEqual(audit.associations[0]["outcome"], "reuse_customer")
+        self.assertEqual(audit.associations[0]["customer"], payer.pk)
 
         row = {**rows[1], "deleted": True, "snapshot_at": "2026-10-01T00:00:00Z"}
         for stamp, expected in [
@@ -235,11 +262,19 @@ class HostedServiceTest(TestCase):
                     [finding["code"] for finding in audit.findings], expected
                 )
 
+    def test_cutover_requires_libre_inventory(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_text(json.dumps({"version": 2}))
+            with self.assertRaisesMessage(CommandError, "Export a fresh version 3"):
+                call_command("hosted_cutover", "audit", "--hosted-inventory", str(path))
+
     def test_cutover_readiness(self) -> None:
         registered = post_snapshot(self.client).json()
         stamp = registered["snapshot_at"]
         row = {
             "id": 42,
+            "active_libre": False,
             "state": "active",
             "payment_mode": "local",
             "references": {},
@@ -254,7 +289,7 @@ class HostedServiceTest(TestCase):
             "terminated": False,
         }
         data = {
-            "version": 2,
+            "version": 3,
             "generated_at": timezone.now().isoformat(),
             "legacy_payment_ids": [],
             "checkout_paused": True,
@@ -364,6 +399,7 @@ class HostedServiceTest(TestCase):
         )
         row = {
             "id": 42,
+            "active_libre": False,
             "state": "active",
             "payment_mode": "local",
             "references": {},
@@ -439,6 +475,7 @@ class HostedServiceTest(TestCase):
         event_payment = str(uuid4())
         row = {
             "id": 42,
+            "active_libre": False,
             "state": "active",
             "payment_mode": "local",
             "references": {str(payment.pk): ["billing.all"], missing: ["invoice:1"]},
@@ -448,7 +485,7 @@ class HostedServiceTest(TestCase):
             "invalid_sources": [],
         }
         inventory = {
-            "version": 2,
+            "version": 3,
             "billings": [row],
             "outstanding": [],
             "legacy_payment_ids": [],
@@ -513,6 +550,7 @@ class HostedServiceTest(TestCase):
         missing = str(uuid4())
         row = {
             "id": 42,
+            "active_libre": False,
             "state": "active",
             "payment_mode": "local",
             "terminated": False,
@@ -527,7 +565,7 @@ class HostedServiceTest(TestCase):
             "acknowledged_at": registered["snapshot_at"],
         }
         inventory = {
-            "version": 2,
+            "version": 3,
             "generated_at": timezone.now().isoformat(),
             "billings": [row],
             "outstanding": [],

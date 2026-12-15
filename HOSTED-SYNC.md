@@ -82,8 +82,8 @@ The lookup reports `history` for processed payments even when their payers
 disagree. Snapshot delivery and cutover audit resolve the historical association
 and report the specific conflict.
 
-For local trials and terminated billings with no local payment evidence or
-acknowledged customer, defer background snapshots when the lookup returns
+For locally managed trials, terminated billings, and active Libre hosting
+with no local payment evidence or acknowledged customer, defer background snapshots when the lookup returns
 `none`. First checkout may send `registration: "create"` (the default).
 Send `registration: "existing"` to require an established link or recoverable
 payer. HTTP 409 `payer_required` means the website could find neither.
@@ -265,7 +265,7 @@ secret with the repeated payment's recorded backend.
 
 ### Cutover inventory and readiness
 
-Run the website management command against the version 2 JSON inventory exported
+Run the website management command against the version 3 JSON inventory exported
 by `weblate hosted_cutover inventory --format=json`. The same command works from
 an operator process before switching the serving release.
 
@@ -288,7 +288,9 @@ warnings. An unavailable recurring payment on a non-terminated billing blocks
 both audit and verify. Both commands also block if any referenced processed
 payment belongs to a different customer, including a recurring payment.
 
-The summary counts `deferred_unpaid_trial` and `deferred_unpaid_terminated` separately.
+The inventory marks active Libre hosting with `active_libre`, using Hosted’s
+Libre plan classification. The summary counts `deferred_unpaid_libre`,
+`deferred_unpaid_trial`, and `deferred_unpaid_terminated` separately.
 These rows need no snapshot acknowledgement. For linked services, verify requires the inventory capture, its acknowledgement and the website
 snapshot to have the same timestamp. If a payment, grant or snapshot changes
 during transfer, export a fresh inventory and retry. If timestamps still
