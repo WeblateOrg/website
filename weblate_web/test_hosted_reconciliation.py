@@ -98,6 +98,10 @@ class ReconciliationTest(TestCase):
             extra={"billing": 42},
             details={"response": {"state": "waiting_for_payment"}},
         )
+        pending.customer.followups.create(
+            follow_up_at=timezone.now(),
+            details={"settlement_review_payment": str(pending.pk)},
+        )
         ThePayNotification.enqueue(pending.pk)
         for payment in (initial, pending):
             self.data["outstanding"].append(
@@ -117,6 +121,7 @@ class ReconciliationTest(TestCase):
         self.assertIsNone(purchase["billing"])
         attempt = by_id[str(pending.pk)]
         self.assertTrue(attempt["notification_queued"])
+        self.assertTrue(attempt["crm_followup"])
         self.assertEqual(attempt["expected_customer"], self.left.pk)
         self.assertEqual(attempt["action"], "Await notification processing")
         self.assertIn("waiting_for_payment", self.report("text", "payments"))
@@ -124,6 +129,7 @@ class ReconciliationTest(TestCase):
         self.assertIn("&lt;Alice&gt;", html)
         self.assertIn(self.left.get_absolute_url(), html)
         self.assertIn("Notification queued", html)
+        self.assertIn("CRM follow-up recorded", html)
         pending.refresh_from_db()
         self.assertEqual(pending.state, Payment.PENDING)
         pending.state = Payment.ACCEPTED

@@ -11,8 +11,9 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Q
-from django.db.models.functions import Coalesce
+from django.db.models import CharField, Exists, OuterRef, Q, Value
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast, Coalesce, Replace
 
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import (
@@ -27,7 +28,7 @@ from weblate_web.utils import (
 )
 
 from .backends import BACKENDS
-from .models import Payment
+from .models import CustomerFollowUp, Payment
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -69,7 +70,26 @@ class Disposition(StrEnum):
 
 
 def with_diagnostics(candidates: QuerySet[Payment]) -> QuerySet[Payment]:
+    # UUIDs have no dashes in SQLite, but CRM stores their canonical text.
+    key = Replace(Cast(OuterRef("pk"), CharField()), Value("-"), Value(""))
+    followups = CustomerFollowUp.objects.filter(
+        customer_id=OuterRef("customer_id")
+    ).alias(
+        settlement=Replace(
+            KT("details__settlement_review_payment"),
+            Value("-"),
+            Value(""),
+            output_field=CharField(),
+        ),
+        duplicate=Replace(
+            KT("details__duplicate_payment_id"),
+            Value("-"),
+            Value(""),
+            output_field=CharField(),
+        ),
+    )
     return candidates.select_related("customer").annotate(
+        crm_followup=Exists(followups.filter(Q(settlement=key) | Q(duplicate=key))),
         website_renewal=Exists(
             unresolved_thepay_renewals().filter(
                 pk=OuterRef("pk"),
@@ -165,6 +185,27 @@ def invoice_evidence(payment: Payment, today: date) -> tuple[str, str]:
     return "", ""
 
 
+def settlement_reason(payment: Payment) -> str:
+    review = payment.details.get("settlement_review")
+    if isinstance(review, dict) and (reason := review.get("reason")):
+        return str(reason)
+    if state := payment.details.get("cleanup_review"):
+        return str(state)
+    if "transaction" in payment.details:
+        return "Recorded transfer"
+    if payment.details.get("thepay_checkout_verification"):
+        return "Checkout verification"
+    for field in ("response", "repeat_response"):
+        response = payment.details.get(field)
+        if (
+            isinstance(response, dict)
+            and isinstance(response.get("state"), str)
+            and response["state"] in {"paid", "refunded", "partially_refunded"}
+        ):
+            return str(response["state"])
+    return ""
+
+
 def age_band(days: int) -> str:
     return next((name for limit, name in AGE_BANDS if days < limit), "5+ years")
 
@@ -211,6 +252,37 @@ class CleanupReport:
         exclusion: str | None,
     ) -> None:
         self.record_invoices(payment, later)
+        if payment.draft_invoice_id and getattr(payment, "hosted_origin", False):
+            self.groups["Hosted invoice decisions"][
+                f"{backend_label(payment)} / {action}"
+            ] += 1
+        if action.startswith(("Review settlement", "Review ThePay result")):
+            reason = settlement_reason(payment)
+            if reason not in {
+                "paid",
+                "refunded",
+                "partially_refunded",
+                "underpayment",
+                "invalid_paid_amount",
+                "currency_mismatch",
+                "invalid_currency",
+                "checkout_verification_timeout",
+                "Recorded transfer",
+                "Checkout verification",
+                "not_found",
+                "waiting_for_confirmation",
+                "waiting_for_payment",
+                "preauthorized",
+            }:
+                reason = "Other"
+            followup = (
+                "CRM follow-up"
+                if getattr(payment, "crm_followup", False)
+                else "No CRM follow-up"
+            )
+            self.groups["Settlement review"][
+                f"{backend_label(payment)} / {reason} / {followup}"
+            ] += 1
         if later is not None:
             self.record_later_purchase(payment, action)
         if exclusion:

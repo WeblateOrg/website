@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Read-only evidence for old Hosted invoice payments."""
+"""Classify old Hosted invoice payments and flag duplicate receipts."""
 
 from __future__ import annotations
 
@@ -72,13 +72,13 @@ def historical_fio(payment: Payment, now: datetime) -> str:
         and now - payment.created >= timedelta(days=730)
     ):
         return ""
+    if getattr(payment, "current_invoice", True):
+        return "Existing invoice found"
     if not re.fullmatch(r"P20[0-9]{7}", payment.invoice) or (
         payment.details.get("proforma", payment.invoice) != payment.invoice
         or payment.extra.get("invoice", payment.invoice) != payment.invoice
     ):
         return "Conflicting historical references"
-    if getattr(payment, "current_invoice", True):
-        return "Existing invoice found"
     if payment.card_info or payment.details.keys() - {"proforma"}:
         return "Review bank transaction evidence"
     return archive_status(payment.invoice, payment.customer_id)
@@ -127,19 +127,21 @@ def invoice_action(payment: Payment, now: datetime, later: Payment | None) -> st
     invoice = payment.draft_invoice
     if not getattr(payment, "hosted_origin", False) or invoice is None:
         return ""
-    if not eligible_document(payment, invoice) or now - payment.created < timedelta(
-        days=14
-    ):
-        return "Review invoice"
+    if not eligible_document(payment, invoice):
+        return "Review invoice (protected document or competing payment)"
+    if payment.state == Payment.PENDING and now - payment.created < timedelta(days=14):
+        return "Review invoice (recent gateway attempt)"
     if getattr(payment, "paid_elsewhere", False):
         return invoice_checkout(payment, duplicate=True)
     if getattr(
         payment, "superseded", True
     ) or now.date() - invoice.due_date < timedelta(days=90):
-        return "Review invoice"
-    if invoice.kind == InvoiceKind.DRAFT:
-        return invoice_checkout(payment, duplicate=False)
-    return proforma_action(payment, invoice, later)
+        return "Review invoice (successor or less than 90 days overdue)"
+    return (
+        invoice_checkout(payment, duplicate=False)
+        if invoice.kind == InvoiceKind.DRAFT
+        else proforma_action(payment, invoice, later)
+    )
 
 
 def proforma_action(payment: Payment, invoice: Invoice, later: Payment | None) -> str:
@@ -151,6 +153,8 @@ def proforma_action(payment: Payment, invoice: Invoice, later: Payment | None) -
         and not (payment.details or payment.card_info)
     ):
         return CANCEL_PROFORMA
+    if invoice.kind == InvoiceKind.PROFORMA and later is None:
+        return "Review invoice (no later Hosted purchase)"
     return "Review invoice"
 
 

@@ -309,6 +309,19 @@ once for delays up to 120 seconds. Check the summary for deferred
 lookups and rerun after the limit resets. After applying cleanup,
 export a fresh inventory and rerun the cutover audit.
 
+For historical FIO references, make the complete Fakturace archive available
+under `PAYMENT_FAKTURACE`. A missing archive or a payment marker requires
+review. Check the report for the invoice due date, cleanup action, settlement
+reason and CRM follow-up. Late transfers against expired Hosted pro formas
+go to CRM for manual review. Expired drafts and pro formas leave the unpaid
+inventory only when no open attempts remain.
+
+For a missing backend, investigate bank and provider history first. Only
+rows marked as manual candidates qualify for
+`cancel_hosted_payment PAYMENT_UUID --reason "REVIEW REASON"`. Preview first,
+then add `--apply` to record the cancellation. A settlement hold requires
+individual reconciliation and cannot be cleared with this command.
+
 Review unexpected paid transactions, mismatched payers, invoices, transfers and
 unresolved provider attempts before allowing legacy access. Export a fresh
 inventory if payments change. Generating this report does not verify readiness.

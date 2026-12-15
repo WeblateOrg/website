@@ -14,7 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 from django.core import mail
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db.models import Q
 from django.test import TestCase
 from django.utils import timezone
@@ -932,6 +932,13 @@ class InvoiceCleanupTest(CleanupTestCase):
         self.assertEqual(self.customer.followups.count(), 1)
         self.assertFalse(mail.outbox)
 
+    def test_matching_invoice_number(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.PROFORMA)
+        payment = self.pending(900, backend="fio-bank", invoice=invoice.number)
+        self.assertIn("Existing invoice found", self.cleanup())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PENDING)
+
     def test_expired_draft(self) -> None:
         invoice = self.overdue_invoice(InvoiceKind.DRAFT)
         self.checkout(100, draft_invoice=invoice)
@@ -1003,3 +1010,83 @@ class InvoiceCleanupTest(CleanupTestCase):
             self.assertIn("Changed during cleanup", self.cleanup())
         payment.refresh_from_db()
         self.assertEqual(payment.state, Payment.PENDING)
+
+
+class ManualReviewTest(CleanupTestCase):
+    def cancel(
+        self,
+        payment: Payment,
+        *,
+        apply: bool = True,
+        reason: str = "Checked bank records",
+    ) -> str:
+        output = StringIO()
+        call_command(
+            "cancel_hosted_payment",
+            str(payment.pk),
+            reason=reason,
+            apply=apply,
+            stdout=output,
+        )
+        return output.getvalue()
+
+    def test_manual_cancellation(self) -> None:
+        attempt = self.pending(730, backend="")
+        self.assertIn("Dry run", self.cancel(attempt, apply=False))
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.state, Payment.PENDING)
+        with self.assertRaises(CommandError):
+            self.cancel(attempt, reason="  ")
+        self.cancel(attempt)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.state, Payment.CANCELLED)
+        self.assertEqual(
+            attempt.details["manual_cancellation"]["reason"], "Checked bank records"
+        )
+        self.assertIn("at", attempt.details["manual_cancellation"])
+        with self.assertRaises(CommandError):
+            self.cancel(attempt)
+        self.assertFalse(mail.outbox)
+
+    def test_protected_manual_cancellation(self) -> None:
+        queued = self.pending(900, backend="")
+        ThePayNotification.enqueue(queued.pk)
+        flagged = self.pending(900, backend="")
+        self.customer.followups.create(
+            follow_up_at=self.now,
+            details={"settlement_review_payment": str(flagged.pk)},
+        )
+        legacy = self.pending(900, backend="")
+        attempts = [
+            queued,
+            flagged,
+            legacy,
+            self.pending(729, backend=""),
+            self.pending(900),
+            self.pending(900, backend="", details={"transaction": {}}),
+            self.checkout(900, state=Payment.ACCEPTED),
+            self.checkout(900, state=Payment.PROCESSED),
+            self.pending(900, backend="", invoice="old"),
+        ]
+        self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        attempts.append(self.pending(900, backend=""))
+        with self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(str(legacy.pk),)):
+            for attempt in attempts:
+                with self.subTest(pk=attempt.pk), self.assertRaises(CommandError):
+                    self.cancel(attempt)
+        self.assertFalse(Payment.objects.filter(state=Payment.CANCELLED).exists())
+
+    def test_review_summary(self) -> None:
+        payment = self.pending(
+            details={"settlement_review": {"reason": "underpayment"}}
+        )
+        self.customer.followups.create(
+            follow_up_at=self.now,
+            details={"settlement_review_payment": str(payment.pk)},
+        )
+        self.pending(details={"settlement_review": {"reason": "private text"}})
+        result = self.cleanup(verbosity=2)
+        self.assertIn("thepay2-card / underpayment / CRM follow-up: 1", result)
+        self.assertIn("thepay2-card / Other / No CRM follow-up: 1", result)
+        self.assertNotIn("private text", result)
+        self.assertNotIn(str(payment.pk), result)

@@ -17,11 +17,16 @@ from django.utils import timezone
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.payments.cleanup import (
     cleanup_action,
+    manual_candidate,
     recurring_exclusion,
     with_cleanup_evidence,
     with_later_purchases,
 )
-from weblate_web.payments.cleanup_report import invoice_evidence, with_diagnostics
+from weblate_web.payments.cleanup_report import (
+    invoice_evidence,
+    settlement_reason,
+    with_diagnostics,
+)
 from weblate_web.payments.models import Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -100,6 +105,10 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "invoice_status": status,
                     "recurring_eligible": exclusion is not None and not exclusion,
                     "recurring_exclusion": exclusion,
+                    "invoice_due": invoice.due_date.isoformat() if invoice else None,
+                    "settlement_reason": settlement_reason(payment),
+                    "crm_followup": getattr(payment, "crm_followup", False),
+                    "manual_candidate": manual_candidate(payment, now),
                     "provider_state": provider,
                     "later_payment": str(later.pk) if later else None,
                     "later_created": later.created.isoformat() if later else None,

@@ -270,6 +270,22 @@ def checkout_action(payment: Payment, now: datetime, later: Payment | None) -> s
     )
 
 
+def manual_candidate(payment: Payment, now: datetime) -> bool:
+    """Limit operator cancellation to old, unclassified Hosted attempts."""
+    return (
+        getattr(payment, "hosted_origin", False)
+        and now - payment.created >= timedelta(days=730)
+        and payment.state == Payment.PENDING
+        and not payment.backend
+        and not payment.repeat_id
+        and not payment.details
+        and not payment.card_info
+        and not getattr(payment, "crm_followup", True)
+        and not settlement_hold(payment)
+        and not protected_payment(payment)
+    )
+
+
 def pending_action(payment: Payment, now: datetime) -> str:
     if payment.state != Payment.PENDING:
         return "Review changed payment"
@@ -462,6 +478,7 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         with_cleanup_evidence()
         .filter(
             Q(state=Payment.NEW, created__lte=now - NEW_RETENTION)
+            | Q(state=Payment.NEW, hosted_origin=True, draft_invoice_id__isnull=False)
             | Q(state=Payment.PENDING, created__lte=now - THEPAY_DELAY)
             | Q(
                 state__in=[Payment.NEW, Payment.PENDING],
@@ -479,7 +496,11 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
     failures = 0
     for payment, later in with_later_purchases(candidates.iterator(chunk_size=200)):
         threshold = NEW_RETENTION if payment.state == Payment.NEW else THEPAY_DELAY
-        if later is None and now - payment.created < threshold:
+        if (
+            later is None
+            and now - payment.created < threshold
+            and not payment.draft_invoice_id
+        ):
             continue
         action = cleanup_action(payment, now, later)
         if verbose:
