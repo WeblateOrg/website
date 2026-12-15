@@ -74,7 +74,7 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                 raise CommandError("Payment changed. Export a fresh Hosted inventory.")
             invoice = payment.paid_invoice or payment.draft_invoice
             kind, status = invoice_evidence(payment, now.date())
-            exclusion = recurring_exclusion(payment, now, later)
+            exclusion = recurring_exclusion(payment, now)
             response = payment.details.get("response")
             provider = payment.details.get("cleanup_review") or (
                 response.get("state") if isinstance(response, dict) else None

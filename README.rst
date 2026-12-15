@@ -258,8 +258,7 @@ purchase from those without one and groups them by origin, backend, invoice
 status and age. A later purchase alone never closes a bank transfer.
 
 For Hosted ``NEW`` recurring card attempts at least 90 days old, cleanup
-checks ThePay when a newer processed Hosted purchase identifies the same
-billing. The website can send a charge before saving ``PENDING``, so both
+checks ThePay even without a later purchase for the same billing. The website can send a charge before saving ``PENDING``, so both
 dry runs and weekly cleanup look up the attempt by its own payment UUID.
 For these attempts, a fresh HTTP 404 (``not_found``), explicit failure,
 cancellation, expiry or closed preauthorization results in ``CANCELLED``.
@@ -282,8 +281,10 @@ Cleanup skips recurring attempts with prior initiation evidence, invoice
 or subscription links, queued notifications, settlement holds or legacy
 exceptions. It also skips website-managed renewals. The verbose
 ``Recurring exclusions`` section groups skipped attempts by origin and
-reason. Ordinary pending ThePay payments still follow the 14-day rule
-described above.
+reason. Hosted pending recurring card attempts follow the 14-day rule
+even without a subsequent purchase. A confirmed failure leads to rejection.
+Paid, refunded and missing results require review. Cleanup never extends
+a subscription or submits a new charge.
 
 Historical Hosted bank transfers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

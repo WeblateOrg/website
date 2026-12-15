@@ -189,7 +189,7 @@ class ReconciliationTest(TestCase):
         renewal.save(update_fields=["details"])
         for fmt in ("json", "text", "html"):
             output = self.report(fmt, "payments")
-            self.assertIn("Check superseded recurring attempt", output)
+            self.assertIn("Check stale recurring attempt", output)
             self.assertIn("not_found", output)
             self.assertIn("Draft", output)
 

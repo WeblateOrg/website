@@ -41,8 +41,8 @@ MAX_RETRY_DELAY = 120
 DELETE = "Delete abandoned checkout"
 CANCEL = "Cancel superseded checkout"
 CHECK = "Check ThePay status"
-CHECK_REPEAT = "Check superseded recurring attempt"
-CANCEL_REPEAT = "Cancel superseded recurring attempt"
+CHECK_REPEAT = "Check stale recurring attempt"
+CANCEL_REPEAT = "Cancel stale recurring attempt"
 EXPIRE = "Expire retired ThePay attempt"
 
 
@@ -113,15 +113,22 @@ def settlement_hold(payment: Payment, *, recheck_missing: bool = False) -> str:
         return "Await settlement"
     if legacy_settlement(payment):
         return "Review settlement"
-    response = payment.details.get("response")
-    state = response.get("state") if isinstance(response, dict) else None
+    received = any(
+        isinstance(response, dict)
+        and isinstance(response.get("state"), str)
+        and response["state"] in {"paid", *ThePay2Card.refund_states}
+        for response in (
+            payment.details.get("response"),
+            payment.details.get("repeat_response"),
+        )
+    )
     if getattr(payment, "notification_queued", False):
         return "Await notification processing"
     if (
         payment.is_under_settlement_review
         or payment.details.get("thepay_checkout_verification")
-        or state == "paid"
-        or (isinstance(state, str) and state in ThePay2Card.refund_states)
+        or received
+        or "transaction" in payment.details
     ):
         return "Review settlement"
     if not recheck_missing and payment.details.get("cleanup_review"):
@@ -171,39 +178,44 @@ def recurring_source_exclusion(payment: Payment) -> str:
         return "Website renewal"
     if not payment.repeat_id or hosted_billing(payment) is None:
         return "Missing Hosted billing or recurring parent"
-    if payment.state != Payment.NEW or payment.backend != "thepay2-card":
-        return "Requires NEW ThePay card attempt"
+    if (
+        payment.state not in {Payment.NEW, Payment.PENDING}
+        or payment.backend != "thepay2-card"
+    ):
+        return "Requires open ThePay card attempt"
     return ""
 
 
-def recurring_exclusion(
-    payment: Payment, now: datetime, later: Payment | None
-) -> str | None:
+def recurring_exclusion(payment: Payment, now: datetime) -> str | None:
     """Return None for ordinary payments and an empty reason for eligible repeats."""
     if not payment.repeat_id and "recurring_attempt" not in payment.details:
         return None
     # Older cleanup runs stored this flag even for unsubmitted attempts.
-    missing = payment.details == {"cleanup_review": "not_found"}
+    missing = payment.state == Payment.NEW and payment.details == {
+        "cleanup_review": "not_found"
+    }
     if (
         reason := settlement_hold(payment, recheck_missing=missing)
         or protected_payment(payment)
         or recurring_source_exclusion(payment)
     ):
         return reason
+    if payment.state == Payment.PENDING:
+        return "Less than 14 days old" if now - payment.created < THEPAY_DELAY else ""
     if (payment.details and not missing) or payment.card_info:
         return "Review initiation evidence"
     if now - payment.created < NEW_RETENTION:
         return "Less than 90 days old"
-    return "No later processed Hosted purchase" if later is None else ""
+    return ""
 
 
 def cleanup_action(
     payment: Payment, now: datetime, later: Payment | None = None
 ) -> str:
     """Classify a row from with_cleanup_evidence for both reporting and execution."""
-    if (exclusion := recurring_exclusion(payment, now, later)) is not None:
+    if (exclusion := recurring_exclusion(payment, now)) is not None:
         if not exclusion:
-            return CHECK_REPEAT
+            return CHECK_REPEAT if payment.state == Payment.NEW else CHECK
         return settlement_hold(payment) or "Reconcile recurring attempt"
     if (
         reason := settlement_hold(payment)
@@ -337,7 +349,7 @@ def apply_result(
     if not locked:
         return "Already removed"
     payment = with_cleanup_evidence().get(pk=original.pk)
-    if action in {CANCEL, CHECK_REPEAT} and not still_superseded(payment, later):
+    if action == CANCEL and not still_superseded(payment, later):
         return "Changed during cleanup"
     if (
         any(
@@ -425,7 +437,7 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         action = cleanup_action(payment, now, later)
         if verbose:
             report.record_diagnostics(
-                payment, later, action, recurring_exclusion(payment, now, later)
+                payment, later, action, recurring_exclusion(payment, now)
             )
         state = "expired" if action == EXPIRE else ""
         if action in {CHECK, CHECK_REPEAT}:
@@ -451,14 +463,12 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
             and (result != "Keep pending" or action == CHECK_REPEAT)
         ):
             result = apply_result(payment, action, state, now, later)
-        if result == CANCEL:
-            report.record(payment, result, Disposition.CANCEL)
-        elif result == CANCEL_FIO:
-            report.record(payment, result, Disposition.CANCEL_FIO)
-        elif result == CANCEL_REPEAT:
-            report.record(payment, f"{result} ({state})", Disposition.CANCEL_REPEAT)
-        elif result == DELETE:
+        if result == DELETE:
             report.record(payment, result, Disposition.DELETE)
+        elif result in {CANCEL, CANCEL_FIO, CANCEL_REPEAT}:
+            report.record(
+                payment, f"{result} ({state})" if state else result, Disposition(result)
+            )
         elif result == "Reject" and action == EXPIRE:
             report.record(payment, EXPIRE, Disposition.EXPIRE)
         else:
