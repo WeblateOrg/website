@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from itertools import product
@@ -15,8 +16,9 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.core.management import CommandError, call_command
+from django.db import DatabaseError, connections, transaction
 from django.db.models import Q
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 from django.utils.http import http_date
 
@@ -33,7 +35,7 @@ from weblate_web.utils import (
 )
 
 from .backends import FioBank, PaymentError, ThePay2Card
-from .cleanup import CANCEL, apply_result
+from .cleanup import CANCEL, apply_result, manual_candidate
 from .models import Customer, Payment, ThePayNotification
 
 
@@ -932,6 +934,64 @@ class InvoiceCleanupTest(CleanupTestCase):
         self.assertEqual(self.customer.followups.count(), 1)
         self.assertFalse(mail.outbox)
 
+    def test_expired_proforma_paid_before_late_transfer(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.PROFORMA)
+        invoice.invoiceitem_set.create(description="Hosting", unit_price=Decimal(10))
+        self.pending(
+            120, backend="fio-bank", draft_invoice=invoice, extra={"billing": 42}
+        )
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        self.cleanup()
+        self.assertTrue(invoice.hosted_checkout_expired)
+        final = self.overdue_invoice(InvoiceKind.INVOICE, parent=invoice, prepaid=True)
+        paid = self.checkout(
+            1, state=Payment.PROCESSED, draft_invoice=invoice, paid_invoice=final
+        )
+        entry = {
+            "variable_symbol": invoice.number,
+            "amount": invoice.total_amount,
+            "transaction_id": 45,
+            "date": self.now.date(),
+        }
+        for _ in range(2):
+            FioBank.reconcile_bank_transfer(entry, "EUR")
+        followup = self.customer.followups.get()
+        self.assertIn("Duplicate bank transfer", followup.note)
+        self.assertEqual(followup.details["existing_payment_id"], str(paid.pk))
+        self.assertEqual(invoice.draft_payment_set.count(), 2)
+        FioBank.reconcile_bank_transfer({**entry, "transaction_id": 46}, "USD")
+        self.assertEqual(
+            self.customer.followups.filter(
+                note__startswith="Duplicate bank transfer"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            self.customer.followups.filter(
+                note__startswith="Unapplied bank transfer"
+            ).count(),
+            1,
+        )
+
+    def test_prepaid_duplicate_requires_processed_payment(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.INVOICE, prepaid=True)
+        pending = self.pending(120, draft_invoice=invoice)
+        with patch.object(
+            ThePay2Card, "request", return_value={"state": "paid"}
+        ) as request:
+            self.cleanup()
+            request.assert_not_called()
+            paid = self.checkout(1, state=Payment.PROCESSED, paid_invoice=invoice)
+            self.cleanup()
+            self.cleanup()
+            request.assert_called_once_with("get", f"payments/{pending.pk}")
+        self.assertEqual(
+            self.customer.followups.get().details["existing_payment_id"], str(paid.pk)
+        )
+        pending.refresh_from_db()
+        self.assertEqual(pending.state, Payment.PENDING)
+        self.assertEqual(pending.details["cleanup_review"], "paid")
+
     def test_matching_invoice_number(self) -> None:
         invoice = self.overdue_invoice(InvoiceKind.PROFORMA)
         payment = self.pending(900, backend="fio-bank", invoice=invoice.number)
@@ -1090,3 +1150,44 @@ class ManualReviewTest(CleanupTestCase):
         self.assertIn("thepay2-card / Other / No CRM follow-up: 1", result)
         self.assertNotIn("private text", result)
         self.assertNotIn(str(payment.pk), result)
+
+
+@skipUnlessDBFeature("has_select_for_update_nowait")
+class ManualCancellationConcurrencyTest(TransactionTestCase):
+    def test_customer_and_followups_locked_during_review(self) -> None:
+        customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        followup = customer.followups.create(follow_up_at=timezone.now())
+        payment = Payment.objects.create(
+            customer=customer, amount=10, state=Payment.PENDING
+        )
+        Payment.objects.filter(pk=payment.pk).update(
+            created=timezone.now() - timedelta(days=800)
+        )
+
+        def probe_locks() -> None:
+            try:
+                for row in (customer, followup):
+                    with self.assertRaises(DatabaseError), transaction.atomic():
+                        type(row).objects.select_for_update(nowait=True).get(pk=row.pk)
+            finally:
+                connections.close_all()
+
+        def verify(attempt: Payment, now: datetime) -> bool:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(probe_locks).result(timeout=10)
+            return manual_candidate(attempt, now)
+
+        with patch(
+            "weblate_web.management.commands.cancel_hosted_payment.manual_candidate",
+            side_effect=verify,
+        ) as check:
+            call_command(
+                "cancel_hosted_payment",
+                str(payment.pk),
+                reason="Checked history",
+                apply=True,
+                stdout=StringIO(),
+            )
+            check.assert_called_once()
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.CANCELLED)

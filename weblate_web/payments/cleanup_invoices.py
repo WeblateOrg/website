@@ -117,7 +117,7 @@ def eligible_document(payment: Payment, invoice: Invoice) -> bool:
         and not invoice.correction_of_id
         and not invoice.credited_amount
         and not invoice.fully_credited
-        and not invoice.prepaid
+        and (not invoice.prepaid or getattr(payment, "paid_elsewhere", False))
         and not invoice.uncollectible
         and not getattr(payment, "competing_checkout", True)
     )

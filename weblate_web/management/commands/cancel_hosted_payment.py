@@ -39,8 +39,21 @@ class Command(BaseCommand):
     def handle(self, payment: UUID, reason: str, apply: bool, **options: object) -> str:
         if not reason.strip():
             raise CommandError("A review reason is required.")
-        if not Payment.objects.select_for_update().filter(pk=payment).exists():
-            raise CommandError("Payment not found.")
+        # Lock both rows before reading diagnostics. The customer lock serializes
+        # new follow-up FK checks, and existing follow-ups can be edited in place.
+        try:
+            locked = (
+                Payment.objects.select_related("customer")
+                .select_for_update()
+                .get(pk=payment)
+            )
+        except Payment.DoesNotExist as error:
+            raise CommandError("Payment not found.") from error
+        list(
+            locked.customer.followups.select_for_update()
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
         attempt = with_diagnostics(with_cleanup_evidence()).get(pk=payment)
         now = timezone.now()
         if not manual_candidate(attempt, now):

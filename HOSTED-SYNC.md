@@ -270,8 +270,9 @@ secret with the repeated payment's recorded backend.
 Drain ThePay notifications with `python manage.py process_payments`. On the
 next run, the worker verifies queued notifications for pending, rejected or
 cancelled ThePay payments through an authenticated status lookup. This includes
-expiry notifications regardless of payment age. The weekly `cleanup_services --delete`
-job also checks for missed notifications across all payment origins. Preview
+expiry notifications regardless of payment age. The weekly
+`python manage.py cleanup_services --delete` job also checks for missed
+notifications across all payment origins. Preview
 the [payment cleanup](README.rst#payment-cleanup) before the next scheduled run.
 
 After cleanup, export a fresh version 3 inventory. Generate a private report
@@ -296,9 +297,9 @@ A later purchase alone never closes a pending, recurring or invoice-linked
 payment. An initial purchase can lack a billing ID.
 
 Use the invoice type and status, recurring check eligibility and exclusion
-reason to investigate remaining attempts. Run
-`cleanup_services --payments-only --verbosity 2` to preview provider checks
-for Hosted recurring card attempts after 90 days in `NEW` or 14 days in
+reason to investigate remaining attempts. Preview provider checks with
+`python manage.py cleanup_services --payments-only --verbosity 2`. Hosted
+recurring card attempts qualify after 90 days in `NEW` or 14 days in
 `PENDING`, measured from creation, regardless of later purchases.
 Cleanup rechecks eligible attempts previously flagged `not_found`.
 A fresh HTTP 404, confirmed failure or closed authorization permits
@@ -309,17 +310,22 @@ once for delays up to 120 seconds. Check the summary for deferred
 lookups and rerun after the limit resets. After applying cleanup,
 export a fresh inventory and rerun the cutover audit.
 
-For historical FIO references, make the complete Fakturace archive available
-under `PAYMENT_FAKTURACE`. A missing archive or a payment marker requires
-review. Check the report for the invoice due date, cleanup action, settlement
+For historical FIO references, set `PAYMENT_FAKTURACE` to the root of the
+complete Fakturace archive. Cleanup reads the `.ini` files and any `.paid`
+markers from `PAYMENT_FAKTURACE/proforma`. A missing archive or a payment
+marker requires review. Check the report for the invoice due date, cleanup action, settlement
 reason and CRM follow-up. Late transfers against expired Hosted pro formas
 go to CRM for manual review. Expired drafts and pro formas leave the unpaid
 inventory only when no open attempts remain.
 
-For a missing backend, investigate bank and provider history first. Only
-rows marked as manual candidates qualify for
-`cancel_hosted_payment PAYMENT_UUID --reason "REVIEW REASON"`. Preview first,
-then add `--apply` to record the cancellation. A settlement hold requires
+For a missing backend, investigate bank and provider history first. Preview
+cancellation only for rows marked as manual candidates.
+
+```sh
+python manage.py cancel_hosted_payment PAYMENT_UUID --reason "REVIEW REASON"
+```
+
+Add `--apply` to record the cancellation. A settlement hold requires
 individual reconciliation and cannot be cleared with this command.
 
 Review unexpected paid transactions, mismatched payers, invoices, transfers and

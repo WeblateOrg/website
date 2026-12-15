@@ -967,17 +967,18 @@ class FioBank(Backend):
             )
             .order_by("pk")
         ):
-            if invoice.hosted_checkout_expired:
-                # A second reference in the same transfer may still be payable.
-                invalid_invoices.append((invoice, "Expired Hosted pro forma"))
-                continue
-            if not cls.matches_bank_payment(invoice, entry, currency):
-                continue
-            if (
+            matches_amount_currency = cls.matches_bank_payment(invoice, entry, currency)
+            if matches_amount_currency and (
                 invoice.paid_payment_set.exists()
                 or invoice.draft_payment_set.filter(paid_invoice__isnull=False).exists()
             ):
                 duplicate_matches.append(invoice)
+                continue
+            if invoice.hosted_checkout_expired:
+                # A second reference in the same transfer may still be payable.
+                invalid_invoices.append((invoice, "Expired Hosted pro forma"))
+                continue
+            if not matches_amount_currency:
                 continue
 
             if invoice.is_credited:
