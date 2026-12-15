@@ -57,7 +57,7 @@ AGE_BANDS = (
 class Disposition(StrEnum):
     DELETE = "Delete"
     CANCEL = "Cancel superseded checkout"
-    CANCEL_REPEAT = "Cancel superseded recurring attempt"
+    CANCEL_REPEAT = "Cancel stale recurring attempt"
     CANCEL_FIO = "Cancel historical bank transfer"
     REJECT = "Provider rejection"
     EXPIRE = "Retired ThePay expiry"

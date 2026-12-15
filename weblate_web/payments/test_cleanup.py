@@ -394,7 +394,7 @@ class CleanupTest(TestCase):
 
     def test_verbose_renewals(self) -> None:
         parent = self.checkout(1)
-        self.pending(repeat=parent, extra={"billing": 42})
+        self.pending(repeat=parent, extra={"billing": 42}, invoice="protected")
         self.pending(repeat=parent)
         self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
         for key in ("subscription", "donation_service"):
@@ -585,7 +585,7 @@ class CleanupTest(TestCase):
                 self.assertEqual(attempt.repeat_id, parent)
                 if state in closed or state == "not_found":
                     self.assertEqual(attempt.details, {})
-                    self.assertIn("Cancel superseded recurring attempt: 1", result)
+                    self.assertIn("Cancel stale recurring attempt: 1", result)
                     self.assertEqual(attempt.state, Payment.CANCELLED)
                 else:
                     self.assertEqual(attempt.state, Payment.NEW)
@@ -607,13 +607,13 @@ class CleanupTest(TestCase):
         self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
         self.recurring_candidate(89)
         self.recurring_candidate(extra={})
-        self.recurring_candidate(extra={"billing": 43})
+        self.recurring_candidate(extra={"billing": "invalid"})
         self.recurring_candidate(extra={"billing": 42, "subscription": 99})
         self.recurring_candidate(details={"recurring_attempt": 1})
         self.recurring_candidate(details={"repeat_response": {"state": "error"}})
         self.recurring_candidate(details={"settlement_review": {"reason": "refund"}})
         self.recurring_candidate(invoice="INV-42")
-        self.recurring_candidate(state=Payment.PENDING)
+        self.recurring_candidate(13, state=Payment.PENDING)
         self.checkout(1, repeat=self.recurring_candidate())
         ThePayNotification.enqueue(self.recurring_candidate().pk)
         legacy = self.recurring_candidate()
@@ -630,8 +630,8 @@ class CleanupTest(TestCase):
     def test_verbose_recurring_exclusions(self) -> None:
         self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
         self.recurring_candidate(89)
-        self.recurring_candidate(extra={"billing": 43})
-        self.recurring_candidate(extra={"billing": 43})
+        self.recurring_candidate(extra={"billing": "invalid"})
+        self.recurring_candidate(extra={"billing": "invalid"})
         self.recurring_candidate(details={"repeat_response": {"state": "error"}})
         self.recurring_candidate(
             details={
@@ -652,13 +652,12 @@ class CleanupTest(TestCase):
         self.assertNotIn("Less than 90 days old", normal)
         self.assertIn("Recurring exclusions", verbose)
         self.assertIn("Hosted / Less than 90 days old: 1", verbose)
-        self.assertIn("Hosted / No later processed Hosted purchase: 2", verbose)
+        self.assertIn("Hosted / Missing Hosted billing or recurring parent: 2", verbose)
         self.assertIn("Hosted / Review initiation evidence: 1", verbose)
         self.assertIn("Hosted / Review ThePay result (not_found): 1", verbose)
-        self.assertIn("Cancel superseded recurring attempt: 1", verbose)
+        self.assertIn("Cancel stale recurring attempt: 1", verbose)
 
     def test_recurring_revalidation(self) -> None:
-        later = self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
         attempt = self.recurring_candidate()
         other = self.checkout(200, state=Payment.PROCESSED)
 
@@ -666,11 +665,11 @@ class CleanupTest(TestCase):
             Payment.objects.filter(pk=attempt.pk).update(repeat=other)
             return {"state": "expired"}
 
-        def change_purchase(method: str, url: str) -> dict[str, str]:
-            Payment.objects.filter(pk=later.pk).update(state=Payment.ACCEPTED)
+        def change_billing(method: str, url: str) -> dict[str, str]:
+            Payment.objects.filter(pk=attempt.pk).update(extra={"billing": 43})
             return {"state": "expired"}
 
-        for change in (change_parent, change_purchase):
+        for change in (change_parent, change_billing):
             with patch.object(ThePay2Card, "request", side_effect=change):
                 self.assertIn("Changed during cleanup", self.cleanup())
                 attempt.refresh_from_db()
@@ -774,7 +773,7 @@ class CleanupTest(TestCase):
         with patch.object(
             ThePay2Card, "request", side_effect=PaymentError("missing", status_code=404)
         ):
-            self.assertIn("Cancel superseded recurring attempt: 2", self.cleanup())
+            self.assertIn("Cancel stale recurring attempt: 2", self.cleanup())
 
     def test_missing_recheck_notification(self) -> None:
         self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
@@ -840,3 +839,47 @@ class CleanupTest(TestCase):
             self.cleanup()
             check.assert_not_called()
         self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 6)
+
+    def test_recurring_without_later_purchase(self) -> None:
+        attempt = self.recurring_candidate()
+        with patch.object(
+            ThePay2Card, "request", side_effect=PaymentError("missing", status_code=404)
+        ):
+            self.cleanup()
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.state, Payment.CANCELLED)
+
+    def test_pending_hosted_repeat(self) -> None:
+        self.recurring_candidate(13, state=Payment.PENDING)
+        self.recurring_candidate(
+            30, state=Payment.PENDING, details={"repeat_response": {"state": "paid"}}
+        )
+        for state in (
+            "expired",
+            "not_found",
+            "paid",
+            "refunded",
+            "waiting_for_confirmation",
+        ):
+            with (
+                self.subTest(state=state),
+                patch.object(
+                    ThePay2Card, "request", return_value={"state": state}
+                ) as request,
+            ):
+                attempt = self.recurring_candidate(14, state=Payment.PENDING)
+                if state == "not_found":
+                    request.side_effect = PaymentError("missing", status_code=404)
+                self.cleanup()
+                request.assert_called_once_with("get", f"payments/{attempt.pk}")
+                attempt.refresh_from_db()
+                if state == "expired":
+                    self.assertEqual(attempt.state, Payment.REJECTED)
+                else:
+                    self.assertEqual(attempt.state, Payment.PENDING)
+                    if state == "waiting_for_confirmation":
+                        self.assertEqual(attempt.details, {})
+                    else:
+                        self.assertEqual(attempt.details["cleanup_review"], state)
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(mail.outbox)

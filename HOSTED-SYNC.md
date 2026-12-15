@@ -298,10 +298,11 @@ payment. An initial purchase can lack a billing ID.
 Use the invoice type and status, recurring check eligibility and exclusion
 reason to investigate remaining attempts. Run
 `cleanup_services --payments-only --verbosity 2` to preview provider checks
-for superseded Hosted recurring card attempts at least 90 days old.
+for Hosted recurring card attempts after 90 days in `NEW` or 14 days in
+`PENDING`, measured from creation, regardless of later purchases.
 Cleanup rechecks eligible attempts previously flagged `not_found`.
 A fresh HTTP 404, confirmed failure or closed authorization permits
-cancellation of these superseded `NEW` attempts. Ordinary `PENDING`
+cancellation of these stale `NEW` attempts. Ordinary `PENDING`
 payments returning 404 still require review. Both preview and apply
 runs pace provider lookups at 1.1-second intervals and retry HTTP 429
 once for delays up to 120 seconds. Check the summary for deferred
