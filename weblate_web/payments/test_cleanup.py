@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from decimal import Decimal
 from io import StringIO
 from itertools import product
 from pathlib import Path
@@ -14,11 +15,13 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.core.management import call_command
+from django.db.models import Q
 from django.test import TestCase
 from django.utils import timezone
 from django.utils.http import http_date
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import Package, Service, Subscription
 from weblate_web.utils import (
@@ -29,12 +32,12 @@ from weblate_web.utils import (
     PAYMENTS_ORIGIN,
 )
 
-from .backends import PaymentError, ThePay2Card
+from .backends import FioBank, PaymentError, ThePay2Card
 from .cleanup import CANCEL, apply_result
 from .models import Customer, Payment, ThePayNotification
 
 
-class CleanupTest(TestCase):
+class CleanupTestCase(TestCase):
     def setUp(self) -> None:
         self.elapsed = 0.0
         self.enterContext(
@@ -77,6 +80,8 @@ class CleanupTest(TestCase):
             )
         return stdout.getvalue()
 
+
+class CleanupTest(CleanupTestCase):
     def test_retention(self) -> None:
         for origin in (HOSTED_ORIGIN, PAYMENTS_ORIGIN, FOSDEM_ORIGIN):
             with self.subTest(origin=origin):
@@ -445,7 +450,7 @@ class CleanupTest(TestCase):
             self.checkout(draft_invoice=invoice)
         self.checkout(invoice="I-OLD")
         with self.assertNumQueries(1):
-            result = self.cleanup(verbosity=2)
+            result = self.cleanup(apply=False, verbosity=2)
         for label in (
             "Draft / Superseded",
             "Pro Forma Invoice / Paid through another payment",
@@ -456,7 +461,8 @@ class CleanupTest(TestCase):
             "Historical reference without invoice",
         ):
             self.assertIn(label, result)
-        self.assertIn("Retain or review: 7", result)
+        self.assertIn("Retain or review: 6", result)
+        self.assertIn("Cancel redundant invoice checkout: 1", result)
 
     def test_superseded_checkout(self) -> None:
         same = self.checkout(1, extra={"billing": "42", "plan": 1})
@@ -883,3 +889,117 @@ class CleanupTest(TestCase):
                         self.assertEqual(attempt.details["cleanup_review"], state)
         self.assertFalse(Invoice.objects.exists())
         self.assertFalse(mail.outbox)
+
+
+class InvoiceCleanupTest(CleanupTestCase):
+    def overdue_invoice(
+        self, kind: InvoiceKind, days: int = 90, **kwargs: Any
+    ) -> Invoice:
+        return Invoice.objects.create(
+            customer=self.customer,
+            kind=kind,
+            category=ServiceCategory.SHARED,
+            due_date=self.now.date() - timedelta(days=days),
+            **kwargs,
+        )
+
+    def test_expired_proforma_late_transfer(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.PROFORMA)
+        payment = self.pending(
+            120, backend="fio-bank", draft_invoice=invoice, extra={"billing": 42}
+        )
+        self.assertIn("Review invoice", self.cleanup())
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": "42"})
+        self.assertIn("Expire overdue Hosted pro forma: 1", self.cleanup(apply=False))
+        self.assertTrue(unpaid_invoices(Q(pk=invoice.pk)).exists())
+        self.cleanup()
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.CANCELLED)
+        self.assertTrue(invoice.hosted_checkout_expired)
+        self.assertIsNone(invoice.get_upcoming_payment_url())
+        self.assertFalse(unpaid_invoices(Q(pk=invoice.pk)).exists())
+        entry = {
+            "variable_symbol": invoice.number,
+            "amount": Decimal(10),
+            "transaction_id": 45,
+            "date": self.now.date(),
+        }
+        for _ in range(2):
+            FioBank.reconcile_bank_transfer(entry, "EUR")
+        self.assertEqual(invoice.draft_payment_set.count(), 1)
+        self.assertFalse(invoice.paid_payment_set.exists())
+        self.assertEqual(self.customer.interaction_set.count(), 1)
+        self.assertEqual(self.customer.followups.count(), 1)
+        self.assertFalse(mail.outbox)
+
+    def test_expired_draft(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.DRAFT)
+        self.checkout(100, draft_invoice=invoice)
+        self.assertIn("Expire overdue Hosted draft: 1", self.cleanup())
+        with self.assertRaises(ValueError):
+            invoice.create_payment()
+        self.assertFalse(unpaid_invoices(Q(pk=invoice.pk)).exists())
+        self.checkout(1, draft_invoice=invoice)
+        self.assertTrue(unpaid_invoices(Q(pk=invoice.pk)).exists())
+
+    def test_protected_invoice_checkout(self) -> None:
+        for invoice in (
+            self.overdue_invoice(InvoiceKind.DRAFT, 89),
+            self.overdue_invoice(InvoiceKind.INVOICE),
+            self.overdue_invoice(InvoiceKind.DRAFT, extra={"hosted_renewal": True}),
+            self.overdue_invoice(InvoiceKind.DRAFT, extra={"subscription_upgrade": 42}),
+            self.overdue_invoice(InvoiceKind.DRAFT, fully_credited=True),
+            self.overdue_invoice(InvoiceKind.DRAFT, prepaid=True),
+        ):
+            self.checkout(100, draft_invoice=invoice)
+        competing = self.overdue_invoice(InvoiceKind.DRAFT)
+        self.checkout(100, draft_invoice=competing)
+        self.checkout(1, draft_invoice=competing)
+        self.cleanup()
+        self.assertFalse(Payment.objects.filter(state=Payment.CANCELLED).exists())
+
+    def test_invoice_provider_check(self) -> None:
+        for duplicate, state in product(
+            (False, True), ("expired", "paid", "not_found")
+        ):
+            with (
+                self.subTest(duplicate=duplicate, state=state),
+                patch.object(
+                    ThePay2Card, "request", return_value={"state": state}
+                ) as request,
+            ):
+                kind = InvoiceKind.INVOICE if duplicate else InvoiceKind.DRAFT
+                invoice = self.overdue_invoice(kind)
+                if duplicate:
+                    self.checkout(1, paid_invoice=invoice, state=Payment.PROCESSED)
+                payment = self.pending(120, draft_invoice=invoice)
+                if state == "not_found":
+                    request.side_effect = PaymentError("missing", status_code=404)
+                self.cleanup()
+                request.assert_called_once_with("get", f"payments/{payment.pk}")
+                payment.refresh_from_db()
+                if state == "expired":
+                    self.assertEqual(payment.state, Payment.CANCELLED)
+                else:
+                    self.assertEqual(payment.state, Payment.PENDING)
+                    self.assertEqual(payment.details["cleanup_review"], state)
+                self.assertEqual(
+                    invoice.hosted_checkout_expired,
+                    not duplicate and state == "expired",
+                )
+        self.assertFalse(mail.outbox)
+
+        self.assertEqual(self.customer.followups.count(), 1)
+
+    def test_concurrent_invoice_change(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.DRAFT)
+        payment = self.pending(100, draft_invoice=invoice)
+
+        def renew(method: str, url: str) -> dict[str, str]:
+            Invoice.objects.filter(pk=invoice.pk).update(due_date=self.now.date())
+            return {"state": "expired"}
+
+        with patch.object(ThePay2Card, "request", side_effect=renew):
+            self.assertIn("Changed during cleanup", self.cleanup())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PENDING)

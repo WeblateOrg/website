@@ -12,7 +12,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.management import CommandError
-from django.db.models import Q, QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.invoices.models import Invoice, InvoiceKind
@@ -203,6 +203,27 @@ def unpaid_invoices(match: Q) -> QuerySet[Invoice]:
             prepaid=False,
             fully_credited=False,
             correction_of=None,
+        )
+        .exclude(
+            Q(kind__in=[InvoiceKind.DRAFT, InvoiceKind.PROFORMA])
+            & Exists(
+                Payment.objects.filter(
+                    draft_invoice_id=OuterRef("pk"),
+                    state=Payment.CANCELLED,
+                    details__has_key="hosted_invoice_expired",
+                )
+            )
+            & ~Exists(
+                Payment.objects.filter(
+                    draft_invoice_id=OuterRef("pk"),
+                    state__in=[
+                        Payment.NEW,
+                        Payment.PENDING,
+                        Payment.ACCEPTED,
+                        Payment.REJECTED,
+                    ],
+                )
+            )
         )
         .exclude(pk__in=superseded)
         .exclude(draft_payment_set__paid_invoice__isnull=False)

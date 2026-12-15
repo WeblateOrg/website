@@ -955,7 +955,7 @@ class FioBank(Backend):
 
         processed = False
         duplicate_matches: list[Invoice] = []
-        invalid_renewals: list[tuple[Invoice, str]] = []
+        invalid_invoices: list[tuple[Invoice, str]] = []
 
         # Process all matches
         for invoice in (
@@ -967,6 +967,10 @@ class FioBank(Backend):
             )
             .order_by("pk")
         ):
+            if invoice.hosted_checkout_expired:
+                # A second reference in the same transfer may still be payable.
+                invalid_invoices.append((invoice, "Expired Hosted pro forma"))
+                continue
             if not cls.matches_bank_payment(invoice, entry, currency):
                 continue
             if (
@@ -987,7 +991,7 @@ class FioBank(Backend):
             try:
                 payment = cls.get_invoice_payment(invoice)
             except HostedRenewalValidationError as error:
-                invalid_renewals.append((invoice, str(error)))
+                invalid_invoices.append((invoice, str(error)))
                 print(f"{invoice.number}: skipping, {error}")
                 continue
 
@@ -1019,23 +1023,28 @@ class FioBank(Backend):
                 cls.record_duplicate_bank_payment(invoice, entry, amount, currency)
             processed = True
 
-        if not processed and invalid_renewals:
-            invoice = invalid_renewals[0][0]
+        if not processed and invalid_invoices:
+            invoice = invalid_invoices[0][0]
+            description = (
+                "expired Hosted pro forma"
+                if invoice.hosted_checkout_expired
+                else "Hosted renewal invoice"
+            )
             Backend.record_duplicate_payment(
                 invoice,
                 DuplicatePaymentRecord(
                     duplicate_key=cls.get_duplicate_bank_payment_key(
                         invoice, entry, amount, currency
                     ),
-                    summary=f"Unapplied bank transfer for Hosted renewal invoice {invoice.number}",
-                    content="Review the Hosted renewal details before applying this transfer.",
+                    summary=f"Unapplied bank transfer for {description} {invoice.number}",
+                    content="Review the invoice and payment history before applying this transfer.",
                     details={
                         "transaction": entry,
                         "amount": str(amount),
                         "currency": currency,
                         "rejected_invoices": [
                             {"invoice_id": str(rejected.pk), "reason": reason}
-                            for rejected, reason in invalid_renewals
+                            for rejected, reason in invalid_invoices
                         ],
                     },
                 ),

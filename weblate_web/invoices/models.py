@@ -1511,9 +1511,24 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
                 "Payment does not match Hosted renewal invoice"
             )
 
+    @property
+    def hosted_checkout_expired(self) -> bool:
+        from weblate_web.payments.models import Payment  # ruff:ignore[import-outside-top-level]
+
+        return (
+            self.kind in {InvoiceKind.DRAFT, InvoiceKind.PROFORMA}
+            and self.draft_payment_set.filter(
+                state=Payment.CANCELLED, details__has_key="hosted_invoice_expired"
+            ).exists()
+        )
+
+    @transaction.atomic
     def create_payment(
         self, *, recurring: str = "", backend: str = "", repeat: Payment | None = None
     ) -> Payment:
+        if self.kind == InvoiceKind.DRAFT:
+            # Serialize new attempts with cleanup and bank reconciliation.
+            Invoice.objects.select_for_update().only("pk").get(pk=self.pk)
         if not self.can_be_paid(InvoiceKind.DRAFT):
             raise ValueError("Payment already exists for this invoice!")
         if self.extra.get("hosted_renewal") is True:
@@ -1538,6 +1553,7 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
             and not self.correction_of_id
             and not self.is_credited
             and not self.is_paid
+            and not self.hosted_checkout_expired
         )
 
     @property
@@ -1554,7 +1570,12 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         return None
 
     def get_upcoming_payment_url(self) -> str | None:
-        if self.correction_of_id or self.is_credited or self.uncollectible:
+        if (
+            self.correction_of_id
+            or self.is_credited
+            or self.uncollectible
+            or self.hosted_checkout_expired
+        ):
             return None
         # ruff:ignore[import-outside-top-level]
         from weblate_web.payments.models import Payment

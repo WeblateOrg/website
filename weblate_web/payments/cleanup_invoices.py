@@ -16,7 +16,11 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 
+from weblate_web.invoices.models import Invoice, InvoiceKind
+
+from .backends import Backend, DuplicatePaymentRecord
 from .models import Payment
+from .notifications import thepay_backend
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -78,3 +82,91 @@ def historical_fio(payment: Payment, now: datetime) -> str:
     if payment.card_info or payment.details.keys() - {"proforma"}:
         return "Review bank transaction evidence"
     return archive_status(payment.invoice, payment.customer_id)
+
+
+CANCEL_PROFORMA = "Expire overdue Hosted pro forma"
+CANCEL_DRAFT = "Expire overdue Hosted draft"
+CANCEL_DUPLICATE = "Cancel redundant invoice checkout"
+CHECK_DRAFT = "Check overdue Hosted draft"
+CHECK_DUPLICATE = "Check redundant invoice checkout"
+
+
+def invoice_checkout(payment: Payment, *, duplicate: bool) -> str:
+    if payment.state == Payment.NEW and not (
+        payment.backend or payment.details or payment.card_info
+    ):
+        return CANCEL_DUPLICATE if duplicate else CANCEL_DRAFT
+    if payment.state == Payment.PENDING and thepay_backend(payment.backend):
+        return CHECK_DUPLICATE if duplicate else CHECK_DRAFT
+    return "Review invoice"
+
+
+def eligible_document(payment: Payment, invoice: Invoice) -> bool:
+    return (
+        invoice.customer_id == payment.customer_id
+        and invoice.kind
+        in {InvoiceKind.DRAFT, InvoiceKind.PROFORMA, InvoiceKind.INVOICE}
+        and (
+            "billing" not in invoice.extra
+            or str(invoice.extra["billing"]) == str(payment.extra.get("billing"))
+        )
+        and not payment.paid_invoice_id
+        and not payment.invoice
+        and "invoice" not in payment.extra
+        and not RENEWAL_KEYS.intersection(invoice.extra)
+        and not invoice.correction_of_id
+        and not invoice.credited_amount
+        and not invoice.fully_credited
+        and not invoice.prepaid
+        and not invoice.uncollectible
+        and not getattr(payment, "competing_checkout", True)
+    )
+
+
+def invoice_action(payment: Payment, now: datetime, later: Payment | None) -> str:
+    invoice = payment.draft_invoice
+    if not getattr(payment, "hosted_origin", False) or invoice is None:
+        return ""
+    if not eligible_document(payment, invoice) or now - payment.created < timedelta(
+        days=14
+    ):
+        return "Review invoice"
+    if getattr(payment, "paid_elsewhere", False):
+        return invoice_checkout(payment, duplicate=True)
+    if getattr(
+        payment, "superseded", True
+    ) or now.date() - invoice.due_date < timedelta(days=90):
+        return "Review invoice"
+    if invoice.kind == InvoiceKind.DRAFT:
+        return invoice_checkout(payment, duplicate=False)
+    return proforma_action(payment, invoice, later)
+
+
+def proforma_action(payment: Payment, invoice: Invoice, later: Payment | None) -> str:
+    if (
+        invoice.kind == InvoiceKind.PROFORMA
+        and payment.backend == "fio-bank"
+        and payment.state == Payment.PENDING
+        and later is not None
+        and not (payment.details or payment.card_info)
+    ):
+        return CANCEL_PROFORMA
+    return "Review invoice"
+
+
+def flag_duplicate_receipt(payment: Payment) -> None:
+    invoice = payment.draft_invoice
+    if invoice is None:
+        return
+    Backend.record_duplicate_payment(
+        invoice,
+        DuplicatePaymentRecord(
+            duplicate_key=Backend.get_duplicate_payment_key(invoice, payment),
+            summary=f"Possible duplicate payment for paid invoice {invoice.number}",
+            content="ThePay reported a paid checkout for an already settled invoice. Review the receipt before applying it.",
+            details={
+                "duplicate_payment_id": str(payment.pk),
+                "duplicate_payment_backend": payment.backend,
+            },
+        ),
+    )

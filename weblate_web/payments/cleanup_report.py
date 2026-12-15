@@ -59,6 +59,9 @@ class Disposition(StrEnum):
     CANCEL = "Cancel superseded checkout"
     CANCEL_REPEAT = "Cancel stale recurring attempt"
     CANCEL_FIO = "Cancel historical bank transfer"
+    PROFORMA = "Expire overdue Hosted pro forma"
+    DRAFT = "Expire overdue Hosted draft"
+    DUPLICATE = "Cancel redundant invoice checkout"
     REJECT = "Provider rejection"
     EXPIRE = "Retired ThePay expiry"
     RETAIN = "Retain or review"
@@ -66,23 +69,41 @@ class Disposition(StrEnum):
 
 
 def with_diagnostics(candidates: QuerySet[Payment]) -> QuerySet[Payment]:
-    """Load verbose evidence in the candidate query, before cleanup changes it."""
+    return candidates.select_related("customer").annotate(
+        website_renewal=Exists(
+            unresolved_thepay_renewals().filter(
+                pk=OuterRef("pk"),
+                extra__has_any_keys=["subscription", "donation_service"],
+            )
+        ),
+    )
+
+
+def with_invoice_evidence(candidates: QuerySet[Payment]) -> QuerySet[Payment]:
+    """Load invoice evidence in the candidate query, before cleanup changes it."""
     invoice = OuterRef("review_invoice")
     return (
-        candidates.select_related("customer", "draft_invoice", "paid_invoice")
+        candidates.select_related("draft_invoice", "paid_invoice")
         .alias(review_invoice=Coalesce("paid_invoice_id", "draft_invoice_id"))
         .annotate(
-            website_renewal=Exists(
-                unresolved_thepay_renewals().filter(
-                    pk=OuterRef("pk"),
-                    extra__has_any_keys=["subscription", "donation_service"],
-                )
+            competing_checkout=Exists(
+                Payment.objects.filter(
+                    Q(draft_invoice_id=invoice) | Q(paid_invoice_id=invoice),
+                    state__in=[
+                        Payment.NEW,
+                        Payment.PENDING,
+                        Payment.ACCEPTED,
+                        Payment.REJECTED,
+                    ],
+                ).exclude(pk=OuterRef("pk"))
             ),
             paid_elsewhere=Exists(
                 Payment.objects.filter(
                     Q(paid_invoice_id=invoice)
                     | Q(draft_invoice_id=invoice, paid_invoice_id__isnull=False)
-                ).exclude(pk=OuterRef("pk"))
+                )
+                .filter(state=Payment.PROCESSED)
+                .exclude(pk=OuterRef("pk"))
             ),
             superseded=Exists(
                 Invoice.objects.filter(
