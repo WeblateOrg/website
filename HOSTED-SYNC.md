@@ -298,3 +298,42 @@ differ, synchronize the billing before exporting again. Reopen checkout only
 after verification succeeds. Keep reports private because grandfathered
 payment UUIDs permit bearer access. The Hosted README contains the recovery
 commands and reopening procedure.
+
+### Review multiple payers
+
+Use the website database and a fresh version 3 Hosted inventory to generate a
+private report. The HTML file contains customer contact details, owner IDs and
+payment UUIDs. Store it with the restricted inventory. Filtering and sorting
+work offline. CRM links use the website deployment's `SITE_URL`.
+
+```sh
+umask 077
+python manage.py hosted_cutover reconcile --hosted-inventory hosted-inventory.json --format=html > reconciliation.html
+```
+
+The same mode accepts `--format=json` and `--format=text`. It exits successfully
+when it produces a report, including when there are conflicts. Only
+`hosted_cutover verify` determines readiness to reopen checkout.
+
+Each billing with a `multiple_payers` finding includes all pairwise comparisons
+and the historical payments used by the audit, including repeats. Start with
+**Strong duplicate** and **Ready for manual review**. A shared VAT or company
+number and country with compatible end clients is strong evidence. Check
+the legal entity and end client against invoices. Shared contact details alone
+are weaker evidence. A match between two customers says nothing about a third.
+
+Inspect both CRM records before merging. A merge moves all payments, invoices
+and services and combines owners. Resolve open payments, invitation and access
+differences, recurring payment ownership and other billing claims first.
+The suggested survivor prefers the existing association, then a recurring
+payer or service holder, then the most recent payment and lowest customer ID.
+Treat this as a review aid. An incompatible origin or competing associations
+require investigation.
+
+During the checkout pause, merge confirmed duplicates manually in CRM, keeping
+the Hosted origin. Recheck live activity because settlement and recurrence
+continue. Export a fresh inventory and rerun reconciliation and audit after
+each batch. For distinct payers, expand the payment history and compare
+invoices, billing references and parent payments before correcting attribution.
+Resolve the remaining audit findings and complete the normal verification
+procedure before reopening checkout.
