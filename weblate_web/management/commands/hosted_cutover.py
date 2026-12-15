@@ -546,7 +546,16 @@ class Command(BaseCommand):
             )
             for group in report["groups"]:
                 self.stdout.write(f"Billing {group['billing']}")
-                for section in ("pairs", "customers", "payments"):
+                self.stdout.write(
+                    f"Outstanding payments: {group['outstanding']}, other open payers: {group['other_open_payers']}"
+                )
+                for section in (
+                    "outside_customers",
+                    "outside_services",
+                    "pairs",
+                    "customers",
+                    "payments",
+                ):
                     for entry in group[section]:
                         self.stdout.write(json.dumps(entry, sort_keys=True))
         else:

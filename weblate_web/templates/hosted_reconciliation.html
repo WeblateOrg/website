@@ -31,147 +31,157 @@
       </style>
     </head>
     <body>
-      <h1>Hosted payer reconciliation</h1>
-      <p>
-        Inventory from {{ generated_at }} · {{ groups|length }} billings
-        {% for decision,count in summary.items %}· {{ count }} pairs — {{ decision }}{% endfor %}
-      </p>
-      <p>Private operator report. Check the legal entity, access and live payments in CRM before merging. Suggested survivors apply to individual pairs.</p>
-      <nav aria-label="Filter payer pairs">
-        <label>
-          Billing ID<input id="billing" type="search" inputmode="numeric">
-        </label>
-        <label>
-          Identity<select id="identity">
-          <option value="">All identities</option>
-          <option>Strong duplicate</option>
-          <option>Possible duplicate</option>
-          <option>Conflicting identity</option>
-          <option>Insufficient evidence</option>
-          </select>
-        </label>
-        <label>
-          Merge review<select id="decision">
-          <option value="">All decisions</option>
-          <option>Ready for manual review</option>
-          <option>Requires reconciliation</option>
-          <option>Incompatible</option>
-          </select>
-        </label>
-        <label>
-          Outstanding payments<select id="outstanding">
-          <option value="">All billings</option>
-          <option>Yes</option>
-          <option>No</option>
-          </select>
-        </label>
-        <output id="count" aria-live="polite"></output>
-      </nav>
-      {% for group in groups %}
-        <article data-billing="{{ group.billing }}"
-                 data-open="{{ group.outstanding|yesno:'Yes,No' }}">
-          <h2>Billing {{ group.billing }}</h2>
-          {% if group.other_open_payers %}<strong>Other customers with open payments: {{ group.other_open_payers|join:", " }}</strong>{% endif %}
-          <div class="scroll">
-            <table class="pairs">
-              <thead>
-                <tr>
-                  <th>Customers</th>
-                  <th>Identity</th>
-                  <th>Evidence</th>
-                  <th>Decision</th>
-                  <th>Suggested survivor</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for pair in group.pairs %}
-                  <tr data-identity="{{ pair.classification }}" data-decision="{{ pair.decision }}">
-                    <td>{{ pair.left }} / {{ pair.right }}</td>
-                    <td>{{ pair.classification }}</td>
-                    <td>Matches {{ pair.matches|join:", "|default:"—" }}<small>Differences {{ pair.differences|join:", "|default:"—" }}</small></td>
-                    <td>{{ pair.decision }}<small>{{ pair.concerns|join:", " }}</small></td>
-                    <td>{{ pair.survivor|default:"—" }}</td>
-                  </tr>
+      <main>
+        <h1>Hosted payer reconciliation</h1>
+        <p>
+          Inventory from {{ generated_at }} · {{ groups|length }} billings
+          {% for decision,count in summary.items %}· {{ count }} pairs — {{ decision }}{% endfor %}
+        </p>
+        <p>Private operator report. Check the legal entity, access and live payments in CRM before merging. Suggested survivors apply to individual pairs.</p>
+        <nav aria-label="Filter payer pairs">
+          <label>
+            Billing ID<input id="billing" type="search" inputmode="numeric">
+          </label>
+          <label>
+            Identity<select id="identity">
+            <option value="">All identities</option>
+            <option>Strong duplicate</option>
+            <option>Possible duplicate</option>
+            <option>Conflicting identity</option>
+            <option>Insufficient evidence</option>
+            </select>
+          </label>
+          <label>
+            Merge review<select id="decision">
+            <option value="">All decisions</option>
+            <option>Ready for manual review</option>
+            <option>Requires reconciliation</option>
+            <option>Incompatible</option>
+            </select>
+          </label>
+          <label>
+            Outstanding payments<select id="outstanding">
+            <option value="">All billings</option>
+            <option>Yes</option>
+            <option>No</option>
+            </select>
+          </label>
+          <output id="count" aria-live="polite"></output>
+        </nav>
+        {% for group in groups %}
+          <article data-billing="{{ group.billing }}"
+                   data-open="{{ group.outstanding|yesno:'Yes,No' }}">
+            <h2>Billing {{ group.billing }}</h2>
+            {% for customer in group.outside_customers %}
+              <p>
+                {% if customer.url %}<a href="{{ customer.url }}" target="_blank" rel="noreferrer">{{ customer.id }} · {{ customer.name|default:"Unnamed" }}</a>{% else %}Customer {{ customer.id }} (missing from CRM){% endif %}
+                {% if customer.id in group.other_open_payers %}<strong>Open payment</strong>{% endif %}
+                {% for item in group.outside_services %}
+                  {% if item.customer == customer.id %}<strong>Owns service {{ item.service }} · subscription {{ item.subscription }}</strong>{% endif %}
                 {% endfor %}
-              </tbody>
-            </table>
-            <table>
-              <thead>
-                <tr>
-                  <th>CRM customer</th>
-                  <th>Identity</th>
-                  <th>Access</th>
-                  <th>Account activity</th>
-                  <th>Payment history here</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for customer in group.customers %}
-                  <tr>
-                    <td>
-                      <a href="{{ customer.url }}"
-                         target="_blank"
-                         rel="noreferrer">{{ customer.id }} · {{ customer.name|default:"Unnamed" }}</a>
-                      <small>{{ customer.email }}</small><small>{{ customer.address }} {{ customer.country }}</small>
-                    </td>
-                    <td>VAT {{ customer.vat|default:"—" }}<small>Registration {{ customer.registration|default:"—" }}</small><small>End client {{ customer.end_client|default:"—" }}</small></td>
-                    <td>Owners {{ customer.owners|join:", "|default:"—" }}<small>Invited {{ customer.invitations|join:", "|default:"—" }}</small><small>User {{ customer.user }} · {{ customer.origin }}</small></td>
-                    <td>
-                      Billings {{ customer.billings|join:", " }}<small>Linked {{ customer.linked|join:", "|default:"—" }} · Recurring {{ customer.recurring|join:", "|default:"—" }}</small>
-                      <small>Services {{ customer.services|join:", "|default:"—" }} · Subscriptions {{ customer.subscriptions|join:", "|default:"—" }}</small>
-                      {% if customer.related_services %}<small>Services tied to this history {{ customer.related_services|join:", " }}</small>{% endif %}
-                      {% if customer.unpaid %}<strong>Unpaid invoices {% for invoice in customer.unpaid %}<a href="{{ invoice.url }}" target="_blank" rel="noreferrer">{{ invoice.number|default:invoice.id }}</a> {% endfor %}</strong>{% endif %}
-                      {% if customer.open %}<details><summary>{{ customer.open|length }} open payments</summary>
-                        {% for payment in customer.open %}{{ payment.state }} · Billing {{ payment.billing|default:"untagged" }}<code>{{ payment.id }}</code>{% endfor %}
-                        </details>
-                      {% endif %}
-                    </td>
-                    <td>{{ customer.count }} payments<small>{{ customer.first|slice:":10" }} – {{ customer.last|slice:":10" }}</small></td>
-                  </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-          <details>
-            <summary>{{ group.payments|length }} historical payments</summary>
-            <label>
-              Order<select class="order">
-              <option value="date">Oldest first</option>
-              <option value="reverse">Newest first</option>
-              <option value="customer">Group by customer</option>
-              </select>
-            </label>
+              </p>
+            {% endfor %}
             <div class="scroll">
-              <table>
+              <table class="pairs">
                 <thead>
                   <tr>
-                    <th>Date</th>
-                    <th>Customer</th>
-                    <th>Invoice</th>
-                    <th>Amount</th>
-                    <th>Billing evidence</th>
-                    <th>Payment and parent</th>
+                    <th>Customers</th>
+                    <th>Identity</th>
+                    <th>Evidence</th>
+                    <th>Decision</th>
+                    <th>Suggested survivor</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {% for payment in group.payments %}
-                    <tr data-index="{{ forloop.counter }}"
-                        data-customer="{{ payment.customer }}"
-                        {% if payment.flags %}class="changed"{% endif %}>
-                      <td>{{ payment.date|slice:":10" }}</td>
-                      <td>{{ payment.customer }} · {{ payment.name }}<small><strong>{{ payment.flags|join:", " }}</strong></small></td>
-                      <td>{% if payment.invoice_url %}<a href="{{ payment.invoice_url }}" target="_blank" rel="noreferrer">{{ payment.invoice|default:"Invoice" }}</a>{% else %}{{ payment.invoice|default:"—" }}{% endif %}</td>
-                      <td>{{ payment.amount }} {{ payment.currency }}</td>
-                      <td>Tag {{ payment.billing|default:"—" }}<small>Claims {{ payment.claims|join:", "|default:"—" }}</small><small>{{ payment.sources|join:", " }} {{ payment.recurring }}</small></td>
-                      <td><code>{{ payment.id }}</code>{% if payment.parent %}Parent<code>{{ payment.parent }}</code>{% endif %}</td>
+                  {% for pair in group.pairs %}
+                    <tr data-identity="{{ pair.classification }}" data-decision="{{ pair.decision }}">
+                      <td>{{ pair.left }} / {{ pair.right }}</td>
+                      <td>{{ pair.classification }}</td>
+                      <td>Matches {{ pair.matches|join:", "|default:"—" }}<small>Differences {{ pair.differences|join:", "|default:"—" }}</small></td>
+                      <td>{{ pair.decision }}<small>{{ pair.concerns|join:", " }}</small></td>
+                      <td>{{ pair.survivor|default:"—" }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              <table>
+                <thead>
+                  <tr>
+                    <th>CRM customer</th>
+                    <th>Identity</th>
+                    <th>Access</th>
+                    <th>Account activity</th>
+                    <th>Payment history here</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for customer in group.customers %}
+                    <tr>
+                      <td>
+                        <a href="{{ customer.url }}"
+                           target="_blank"
+                           rel="noreferrer">{{ customer.id }} · {{ customer.name|default:"Unnamed" }}</a>
+                        <small>{{ customer.email }}</small><small>{{ customer.address }} {{ customer.country }}</small>
+                      </td>
+                      <td>VAT {{ customer.vat|default:"—" }}<small>Registration {{ customer.registration|default:"—" }}</small><small>End client {{ customer.end_client|default:"—" }}</small></td>
+                      <td>Owners {{ customer.owners|join:", "|default:"—" }}<small>Invited {{ customer.invitations|join:", "|default:"—" }}</small><small>User {{ customer.user }} · {{ customer.origin }}</small></td>
+                      <td>
+                        Billings {{ customer.billings|join:", " }}<small>Linked {{ customer.linked|join:", "|default:"—" }} · Recurring {{ customer.recurring|join:", "|default:"—" }}</small>
+                        <small>Services {{ customer.services|join:", "|default:"—" }} · Subscriptions {{ customer.subscriptions|join:", "|default:"—" }}</small>
+                        {% if customer.related_services %}<small>Services tied to this history {{ customer.related_services|join:", " }}</small>{% endif %}
+                        {% if customer.unpaid %}<strong>Unpaid invoices {% for invoice in customer.unpaid %}<a href="{{ invoice.url }}" target="_blank" rel="noreferrer">{{ invoice.number|default:invoice.id }}</a> {% endfor %}</strong>{% endif %}
+                        {% if customer.open %}<details><summary>{{ customer.open|length }} open payments</summary>
+                          {% for payment in customer.open %}{{ payment.state }} · Billing {{ payment.billing|default:"untagged" }}<code>{{ payment.id }}</code>{% endfor %}
+                          </details>
+                        {% endif %}
+                      </td>
+                      <td>{{ customer.count }} payments<small>{{ customer.first|slice:":10" }} – {{ customer.last|slice:":10" }}</small></td>
                     </tr>
                   {% endfor %}
                 </tbody>
               </table>
             </div>
-          </details>
-        </article>
-      {% endfor %}
+            <details>
+              <summary>{{ group.payments|length }} historical payments</summary>
+              <label>
+                Order<select class="order">
+                <option value="date">Oldest first</option>
+                <option value="reverse">Newest first</option>
+                <option value="customer">Group by customer</option>
+                </select>
+              </label>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Customer</th>
+                      <th>Invoice</th>
+                      <th>Amount</th>
+                      <th>Billing evidence</th>
+                      <th>Payment and parent</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for payment in group.payments %}
+                      <tr data-index="{{ forloop.counter }}"
+                          data-customer="{{ payment.customer }}"
+                          {% if payment.flags %}class="changed"{% endif %}>
+                        <td>{{ payment.date|slice:":10" }}</td>
+                        <td>{{ payment.customer }} · {{ payment.name }}<small><strong>{{ payment.flags|join:", " }}</strong></small></td>
+                        <td>{% if payment.invoice_url %}<a href="{{ payment.invoice_url }}" target="_blank" rel="noreferrer">{{ payment.invoice|default:"Invoice" }}</a>{% else %}{{ payment.invoice|default:"—" }}{% endif %}</td>
+                        <td>{{ payment.amount }} {{ payment.currency }}</td>
+                        <td>Tag {{ payment.billing|default:"—" }}<small>Claims {{ payment.claims|join:", "|default:"—" }}</small><small>{{ payment.sources|join:", " }} {{ payment.recurring }}</small></td>
+                        <td><code>{{ payment.id }}</code>{% if payment.parent %}Parent<code>{{ payment.parent }}</code>{% endif %}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </article>
+        {% endfor %}
+      </main>
       <script>
       const value = id => document.getElementById(id).value;
       function filterPairs() {

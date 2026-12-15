@@ -307,8 +307,13 @@ payment UUIDs. Store it with the restricted inventory. Filtering and sorting
 work offline. CRM links use the website deployment's `SITE_URL`.
 
 ```sh
-umask 077
-python manage.py hosted_cutover reconcile --hosted-inventory hosted-inventory.json --format=html > reconciliation.html
+(
+  set -e
+  report=$(mktemp ./reconciliation.html.XXXXXXXX)
+  trap 'rm -f -- "$report"' EXIT
+  python manage.py hosted_cutover reconcile --hosted-inventory hosted-inventory.json --format=html > "$report"
+  mv -f -- "$report" reconciliation.html
+)
 ```
 
 The same mode accepts `--format=json` and `--format=text`. It exits successfully
@@ -318,7 +323,10 @@ when it produces a report, including when there are conflicts. Only
 Each billing with a `multiple_payers` finding includes all pairwise comparisons
 and the historical payments used by the audit, including repeats. Start with
 **Strong duplicate** and **Ready for manual review**. A shared VAT or company
-number and country with compatible end clients is strong evidence. Check
+number and country with compatible end clients is strong evidence. Two blank
+end clients allow this classification but provide no evidence of a match.
+One missing end client requires further review. Different populated end clients
+are a conflict. Check
 the legal entity and end client against invoices. Shared contact details alone
 are weaker evidence. A match between two customers says nothing about a third.
 
@@ -326,7 +334,11 @@ Inspect both CRM records before merging. A merge moves all payments, invoices
 and services and combines owners. Resolve open payments, invitation and access
 differences, recurring payment ownership and other billing claims first.
 The suggested survivor prefers the existing association, then a recurring
-payer or service holder, then the most recent payment and lowest customer ID.
+payer or holder of a service associated with these payments. Only when neither
+account has any services and there are no competing claims does the report
+fall back to the most recent payment, breaking ties by lowest customer ID.
+Review services owned by other customers and unresolved ThePay attempts,
+including cancelled renewals that could still settle, before merging.
 Treat this as a review aid. An incompatible origin or competing associations
 require investigation.
 

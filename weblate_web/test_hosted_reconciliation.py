@@ -21,7 +21,12 @@ from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_reconciliation import compare, reconciliation
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.hosted_cutover import Audit
-from weblate_web.models import Package, Service, Subscription
+from weblate_web.models import (
+    Package,
+    Service,
+    Subscription,
+    add_subscription_past_payments,
+)
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -126,6 +131,7 @@ class ReconciliationTest(TestCase):
         self.assertEqual(group["payments"][0]["invoice"], "INV-42")
         self.assertIn("Repeat crosses payers", group["payments"][1]["flags"])
         html = self.report("html")
+        self.assertEqual(html.count("<main>"), 1)
         self.assertIn("&lt;Alice&gt;", html)
         self.assertNotIn("<Alice>", html)
         self.assertIn(self.left.get_absolute_url(), html)
@@ -191,19 +197,32 @@ class ReconciliationTest(TestCase):
         self.assertIn(invoice.get_absolute_url(), self.report("html"))
 
     def test_shared_claim_and_open_checkout(self) -> None:
+        other = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN, name="<Outside>"
+        )
         self.data["outstanding"] = [
             {
                 "billing": "42",
-                "customer": 12345,
+                "customer": other.pk,
                 "state": "pending",
                 "legacy_candidate": False,
                 "payment": "pending",
             }
         ]
         group = json.loads(self.report())["groups"][0]
-        self.assertEqual(group["other_open_payers"], [12345])
+        self.assertEqual(group["other_open_payers"], [other.pk])
+        html = self.report("html")
+        self.assertIn(other.get_absolute_url(), html)
+        self.assertIn("&lt;Outside&gt;", html)
+        self.assertIn(
+            f"Outstanding payments: True, other open payers: [{other.pk}]",
+            self.report("text"),
+        )
         self.assertIsNone(group["pairs"][0]["survivor"])
         self.assertEqual(group["pairs"][0]["decision"], "Requires reconciliation")
+        other = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN, name="<Outside>"
+        )
         self.data["outstanding"] = []
         self.data["billings"].append({**self.row, "id": 43})
         group = json.loads(self.report())["groups"][0]
@@ -225,6 +244,82 @@ class ReconciliationTest(TestCase):
         self.second.save(update_fields=["customer"])
         self.assertEqual(json.loads(self.report())["groups"], [])
 
+    def test_address_and_end_clients(self) -> None:
+        left = Customer(city="Brno", postcode="60200")
+        right = Customer(city="Brno", postcode="60200")
+        self.assertEqual(
+            compare(left, right)["classification"], "Insufficient evidence"
+        )
+        left.address_2 = "Main St 1"
+        right.address_2 = "MAIN ST 1"
+        self.assertEqual(compare(left, right)["classification"], "Possible duplicate")
+        self.assertNotIn("end client", compare(self.left, self.right)["matches"])
+        self.left.end_client = "Company"
+        self.assertEqual(
+            compare(self.left, self.right)["classification"], "Possible duplicate"
+        )
+
+    def test_unrelated_service(self) -> None:
+        Service.objects.create(customer=self.left)
+        pair = json.loads(self.report())["groups"][0]["pairs"][0]
+        self.assertIsNone(pair["survivor"])
+
+    def test_outside_services(self) -> None:
+        other = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN, name="Third party"
+        )
+        service = Service.objects.create(customer=other)
+        Package.objects.create(name="community", price=0)
+        package = Package.objects.create(
+            name="hosted:10k", price=100, category=ServiceCategory.SHARED
+        )
+        current = Subscription.objects.create(
+            service=service, package=package, expires=timezone.now(), payment=self.first
+        )
+        past = Subscription.objects.create(
+            service=service,
+            package=package,
+            expires=timezone.now(),
+            payment=Payment.objects.create(customer=other, amount=10),
+        )
+        add_subscription_past_payments(past, self.second)
+        group = json.loads(self.report())["groups"][0]
+        self.assertEqual(
+            [item["subscription"] for item in group["outside_services"]],
+            sorted([current.pk, past.pk]),
+        )
+        self.assertEqual(group["pairs"][0]["decision"], "Requires reconciliation")
+        self.assertIsNone(group["pairs"][0]["survivor"])
+        self.assertIn(other.get_absolute_url(), self.report("html"))
+        self.assertIn(f"Owns service {service.pk}", self.report("html"))
+
+        # A third payer in the group is still outside the first pair.
+        Payment.objects.create(
+            customer=other, amount=10, state=Payment.PROCESSED, extra={"billing": "42"}
+        )
+        group = json.loads(self.report())["groups"][0]
+        self.assertEqual(group["outside_services"], [])
+        self.assertEqual(group["pairs"][0]["decision"], "Requires reconciliation")
+        self.assertIsNone(group["pairs"][0]["survivor"])
+
+    def test_cancelled_thepay_renewal(self) -> None:
+        renewal = Payment.objects.create(
+            customer=self.left,
+            amount=20,
+            repeat=self.first,
+            state=Payment.CANCELLED,
+            backend="thepay2-card",
+            details={"recurring_attempt": 1},
+        )
+        group = json.loads(self.report())["groups"][0]
+        self.assertTrue(group["outstanding"])
+        self.assertEqual(group["customers"][0]["open"][0]["id"], str(renewal.pk))
+        self.assertIn("Outstanding payments", group["pairs"][0]["concerns"])
+        for state in ("expired", "preauth_cancelled"):
+            renewal.details["response"] = {"state": state}
+            renewal.save(update_fields=["details"])
+            self.assertFalse(json.loads(self.report())["groups"][0]["outstanding"])
+
     def test_batched_enrichment(self) -> None:
         Payment.objects.bulk_create(
             [
@@ -238,6 +333,6 @@ class ReconciliationTest(TestCase):
             ]
         )
         audit = Audit(verify=False).run(self.data)
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             report = reconciliation(self.data, audit)
         self.assertEqual(len(report["groups"][0]["payments"]), 52)

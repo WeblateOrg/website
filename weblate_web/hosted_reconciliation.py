@@ -16,6 +16,9 @@ from django.db.models import Q, QuerySet
 
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.management.commands.recurring_payments import (
+    unresolved_thepay_renewals,
+)
 from weblate_web.models import Service, Subscription
 from weblate_web.payments.mailboxes import mailbox_address
 from weblate_web.payments.models import Customer, CustomerOwnerInvitation, Payment
@@ -29,7 +32,6 @@ def normalized(value: str | None) -> str:
 
 
 def identity(customer: Customer) -> dict[str, str]:
-    address = normalized(customer.address)
     return {
         "VAT": "".join(ch for ch in normalized(customer.vat) if ch.isalnum()),
         "registration": normalized(customer.tax),
@@ -37,10 +39,8 @@ def identity(customer: Customer) -> dict[str, str]:
         "end client": normalized(customer.end_client),
         "name": normalized(customer.name),
         "address": normalized(
-            f"{address} {customer.address_2} {customer.city} {customer.postcode}"
-        )
-        if address
-        else "",
+            f"{customer.address} {customer.address_2} {customer.city} {customer.postcode}"
+        ),
         "email": mailbox_address(customer.email.strip()) or "",
     }
 
@@ -58,7 +58,10 @@ def compare(left: Customer, right: Customer) -> Row:
         and first["end client"] == second["end client"]
     ):
         classification = "Strong duplicate"
-    elif {"VAT", "registration", "name", "address", "email"}.intersection(matches):
+    elif {"VAT", "registration", "name", "email"}.intersection(matches) or (
+        "address" in matches
+        and all(normalized(c.address) or normalized(c.address_2) for c in (left, right))
+    ):
         classification = "Possible duplicate"
     else:
         classification = "Insufficient evidence"
@@ -145,13 +148,16 @@ def account_evidence(
                 account["service_payments"].setdefault(str(key), set()).add(service_id)
     for payment in (
         Payment.objects.filter(
+            Q(
+                state__in=[
+                    Payment.NEW,
+                    Payment.PENDING,
+                    Payment.ACCEPTED,
+                    Payment.PROCESSED,
+                ]
+            )
+            | Q(pk__in=unresolved_thepay_renewals().values("pk")),
             customer_id__in=accounts,
-            state__in=[
-                Payment.NEW,
-                Payment.PENDING,
-                Payment.ACCEPTED,
-                Payment.PROCESSED,
-            ],
         )
         .only("pk", "customer_id", "state", "extra")
         .order_by("pk")
@@ -165,7 +171,9 @@ def account_evidence(
         accounts[payment.customer_id]["open"].append(
             {
                 "id": str(payment.pk),
-                "state": str(payment.get_state_display()),
+                "state": "Cancelled, awaiting ThePay reconciliation"
+                if payment.state == Payment.CANCELLED
+                else str(payment.get_state_display()),
                 "billing": tag,
             }
         )
@@ -372,6 +380,74 @@ def group_members(
     return members
 
 
+def add_outside_evidence(groups: list[Row]) -> None:
+    """Check service ownership independently of the compared customers."""
+    claims: dict[str, set[int]] = defaultdict(set)
+    owners: dict[int, dict[int, Row]] = defaultdict(dict)
+    for group in groups:
+        for payment in group["payments"]:
+            claims[payment["id"]].add(group["billing"])
+    for batch in iter_chunks(claims, 400):
+        subscriptions = Subscription.objects.filter(
+            Q(payment_id__in=batch) | Q(past_payments__in=batch)
+        ).values_list(
+            "pk",
+            "payment_id",
+            "past_payments__pk",
+            "service_id",
+            "service__customer_id",
+        )
+        for sub, current, past, service, owner in subscriptions:
+            for key in (current, past):
+                for billing in claims.get(str(key), ()):
+                    owners[billing][sub] = {
+                        "subscription": sub,
+                        "service": service,
+                        "customer": owner,
+                    }
+
+    ids = {pk for group in groups for pk in group["other_open_payers"]}
+    ids.update(
+        item["customer"] for services in owners.values() for item in services.values()
+    )
+    customers = Customer.objects.only("pk", "name").in_bulk(sorted(ids))
+    for group in groups:
+        services = owners[group["billing"]]
+        members = {member["id"] for member in group["customers"]}
+        outside = [
+            services[pk]
+            for pk in sorted(services)
+            if services[pk]["customer"] not in members
+        ]
+        group["outside_services"] = outside
+        outside_ids = set(group["other_open_payers"]) | {
+            item["customer"] for item in outside
+        }
+        group["outside_customers"] = [
+            {
+                "id": pk,
+                "name": customers[pk].name if pk in customers else "",
+                "url": settings.SITE_URL.rstrip("/") + customers[pk].get_absolute_url()
+                if pk in customers
+                else "",
+            }
+            for pk in sorted(outside_ids)
+        ]
+        service_owners = {item["customer"] for item in services.values()}
+        for pair in group["pairs"]:
+            other_owners = service_owners - {pair["left"], pair["right"]}
+            if group["other_open_payers"]:
+                pair["concerns"].append("Open payment with another customer")
+            if other_owners:
+                pair["concerns"].append(
+                    "Subscription service owned by another customer"
+                )
+            if other_owners or group["other_open_payers"]:
+                pair["survivor"] = None
+                if pair["decision"] == "Ready for manual review":
+                    pair["decision"] = "Requires reconciliation"
+
+
 def reconciliation(data: Row, audit: Row) -> Row:
     conflicts = [
         item for item in audit["findings"] if item["code"] == "multiple_payers"
@@ -408,12 +484,6 @@ def reconciliation(data: Row, audit: Row) -> Row:
             )
             for a, b in combinations(members, 2)
         ]
-        if outside:
-            for pair in pairs:
-                pair["concerns"].append("Open payment with another customer")
-                pair["survivor"] = None
-                if pair["decision"] == "Ready for manual review":
-                    pair["decision"] = "Requires reconciliation"
         groups.append(
             {
                 "billing": billing,
@@ -425,6 +495,7 @@ def reconciliation(data: Row, audit: Row) -> Row:
                 or any(member["open"] for member in members.values()),
             }
         )
+    add_outside_evidence(groups)
     groups.sort(
         key=lambda group: (
             not any(
