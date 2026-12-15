@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 
 import sentry_sdk
 from django.conf import settings
@@ -16,22 +18,29 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
+from weblate_web.hosted_users import iter_chunks
 from weblate_web.models import Subscription, SubscriptionPastPayment
+from weblate_web.utils import HOSTED_ORIGIN
 
 from .backends import PaymentError, ThePay2Card
 from .cleanup_report import RETIRED_THEPAY, CleanupReport, Disposition, with_diagnostics
 from .models import Payment, ThePayNotification
 from .notifications import thepay_backend
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
 NEW_RETENTION = timedelta(days=90)
 THEPAY_DELAY = timedelta(days=14)
 DELETE = "Delete abandoned checkout"
+CANCEL = "Cancel superseded checkout"
 CHECK = "Check ThePay status"
 EXPIRE = "Expire retired ThePay attempt"
 
 
 def with_cleanup_evidence() -> QuerySet[Payment]:
     return Payment.objects.annotate(
+        hosted_origin=Q(customer__origin=HOSTED_ORIGIN),
         notification_queued=Exists(
             ThePayNotification.objects.filter(pk=OuterRef("pk"))
         ),
@@ -41,6 +50,43 @@ def with_cleanup_evidence() -> QuerySet[Payment]:
             | Exists(Payment.objects.filter(repeat_id=OuterRef("pk")))
         ),
     )
+
+
+def hosted_billing(payment: Payment) -> int | None:
+    """Match canonical numeric billing IDs only, including historical strings."""
+    if not getattr(payment, "hosted_origin", False) or not isinstance(
+        payment.extra, dict
+    ):
+        return None
+    tag = str(payment.extra.get("billing"))
+    return int(tag) if re.fullmatch(r"[1-9][0-9]{0,18}", tag) else None
+
+
+def with_later_purchases(
+    payments: Iterable[Payment],
+) -> Iterator[tuple[Payment, Payment | None]]:
+    """Find the most recent processed Hosted purchase per billing in each batch."""
+    for batch in iter_chunks(payments, 200):
+        ids = {key for payment in batch if (key := hosted_billing(payment)) is not None}
+        latest: dict[int, Payment] = {}
+        if ids:
+            purchases = (
+                Payment.objects.filter(
+                    state=Payment.PROCESSED,
+                    customer__origin=HOSTED_ORIGIN,
+                    extra__billing__in=[*ids, *map(str, ids)],
+                    created__gt=min(payment.created for payment in batch),
+                )
+                .annotate(hosted_origin=Q(customer__origin=HOSTED_ORIGIN))
+                .only("pk", "created", "extra")
+                .order_by("-created", "-pk")
+            )
+            for purchase in purchases.iterator(chunk_size=200):
+                if (key := hosted_billing(purchase)) is not None:
+                    latest.setdefault(key, purchase)
+        for payment in batch:
+            later = latest.get(hosted_billing(payment) or 0)
+            yield payment, later if later and later.created > payment.created else None
 
 
 def legacy_settlement(payment: Payment) -> bool:
@@ -102,13 +148,17 @@ def protected_payment(payment: Payment) -> str:
     return ""
 
 
-def cleanup_action(payment: Payment, now: datetime) -> str:
+def cleanup_action(
+    payment: Payment, now: datetime, later: Payment | None = None
+) -> str:
     """Classify a row from with_cleanup_evidence for both reporting and execution."""
     if reason := settlement_hold(payment) or protected_payment(payment):
         return reason
     if payment.state == Payment.NEW:
         if payment.backend or payment.details or payment.card_info:
             return "Review initiation evidence"
+        if later is not None:
+            return CANCEL
         return (
             DELETE
             if now - payment.created >= NEW_RETENTION
@@ -163,14 +213,36 @@ def outcome(state: str) -> str:
     return "Manual review"
 
 
+def still_superseded(payment: Payment, later: Payment | None) -> bool:
+    """Revalidate the successful purchase while the checkout is locked."""
+    billing = hosted_billing(payment)
+    if later is None or billing is None:
+        return False
+    successor = (
+        Payment.objects.select_for_update()
+        .annotate(hosted_origin=Q(customer__origin=HOSTED_ORIGIN))
+        .filter(pk=later.pk, state=Payment.PROCESSED, created__gt=payment.created)
+        .first()
+    )
+    return successor is not None and hosted_billing(successor) == billing
+
+
 @transaction.atomic
-def apply_result(original: Payment, action: str, state: str, now: datetime) -> str:
+def apply_result(
+    original: Payment,
+    action: str,
+    state: str,
+    now: datetime,
+    later: Payment | None = None,
+) -> str:
     # The payment can change while waiting for the gateway. Lock first, then
     # read related rows again, including notifications committed during lookup.
     locked = Payment.objects.select_for_update().filter(pk=original.pk).first()
     if not locked:
         return "Already removed"
     payment = with_cleanup_evidence().get(pk=original.pk)
+    if action == CANCEL and not still_superseded(payment, later):
+        return "Changed during cleanup"
     if (
         any(
             getattr(payment, field) != getattr(original, field)
@@ -185,9 +257,13 @@ def apply_result(original: Payment, action: str, state: str, now: datetime) -> s
                 "extra",
             )
         )
-        or cleanup_action(payment, now) != action
+        or cleanup_action(payment, now, later) != action
     ):
         return "Changed during cleanup"
+    if action == CANCEL:
+        payment.state = Payment.CANCELLED
+        payment.save(update_fields=["state"])
+        return CANCEL
     if action == DELETE:
         payment.delete()
         return DELETE
@@ -223,15 +299,26 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
         .filter(
             Q(state=Payment.NEW, created__lte=now - NEW_RETENTION)
             | Q(state=Payment.PENDING, created__lte=now - THEPAY_DELAY)
+            | Q(
+                state__in=[Payment.NEW, Payment.PENDING],
+                hosted_origin=True,
+                extra__has_key="billing",
+            )
         )
-        .order_by("pk")
+        # Keep Hosted attempts together so other origins do not split lookup batches.
+        .order_by("-hosted_origin", "pk")
     )
     if verbose:
         candidates = with_diagnostics(candidates)
     report = CleanupReport(verbose=verbose, now=now)
     failures = 0
-    for payment in candidates.iterator(chunk_size=200):
-        action = cleanup_action(payment, now)
+    for payment, later in with_later_purchases(candidates.iterator(chunk_size=200)):
+        threshold = NEW_RETENTION if payment.state == Payment.NEW else THEPAY_DELAY
+        if later is None and now - payment.created < threshold:
+            continue
+        action = cleanup_action(payment, now, later)
+        if verbose and later is not None:
+            report.record_later_purchase(payment, action)
         state = "expired" if action == EXPIRE else ""
         if action == CHECK:
             if failures >= 3:
@@ -247,9 +334,15 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
                 continue
             failures = 0
         result = outcome(state) if state else action
-        if apply and action in {CHECK, DELETE, EXPIRE} and result != "Keep pending":
-            result = apply_result(payment, action, state, now)
-        if result == DELETE:
+        if (
+            apply
+            and action in {CHECK, DELETE, EXPIRE, CANCEL}
+            and result != "Keep pending"
+        ):
+            result = apply_result(payment, action, state, now, later)
+        if result == CANCEL:
+            report.record(payment, result, Disposition.CANCEL)
+        elif result == DELETE:
             report.record(payment, result, Disposition.DELETE)
         elif result == "Reject" and action == EXPIRE:
             report.record(payment, EXPIRE, Disposition.EXPIRE)

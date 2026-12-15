@@ -213,10 +213,16 @@ to the database. Add ``--delete`` to apply the results.
 
    python manage.py cleanup_services --payments-only
 
-Unused checkouts in ``NEW`` state are deleted after 90 days if there is no
-evidence of gateway activity. Keep invoice and subscription references,
-automatic renewal attempts, queued notifications, settlement reviews and
-explicit Hosted legacy exceptions out of automatic cleanup.
+At the next cleanup, an unstarted Hosted checkout becomes ``CANCELLED`` if a
+later Hosted payment for the same billing has reached ``PROCESSED``. This
+preserves the record and invalidates the old payment link, even when the plan
+or payer changed. The rule compares creation times and requires both payments
+to identify the billing explicitly.
+
+Other unused ``NEW`` checkouts, including initial purchases without billing IDs,
+remain eligible for deletion after 90 days. Both rules exclude gateway activity,
+invoice and subscription references, automatic renewal attempts, queued
+notifications, settlement reviews and explicit Hosted legacy exceptions.
 
 Run ``process_payments`` regularly. It verifies queued ThePay notifications,
 including expiry, without an age limit. For missed notifications, weekly

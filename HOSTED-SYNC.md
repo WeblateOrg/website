@@ -289,8 +289,13 @@ before merging customers or selecting legacy exceptions.
 
 The report also supports `--format=text` and `--format=json`. It reads local
 records without contacting the provider. Keep all formats private because they
-contain payment UUIDs. An initial purchase can lack a billing ID. Review
-unexpected paid transactions, mismatched payers, invoices, transfers and
+contain payment UUIDs. For each attempt, the report shows the latest
+`PROCESSED` Hosted payment created later for the same billing, if any.
+Cleanup cancels superseded unstarted checkouts without waiting 90 days.
+A later purchase alone never closes a pending, recurring or invoice-linked
+payment. An initial purchase can lack a billing ID.
+
+Review unexpected paid transactions, mismatched payers, invoices, transfers and
 unresolved provider attempts before allowing legacy access. Export a fresh
 inventory if payments change. Generating this report does not verify readiness.
 

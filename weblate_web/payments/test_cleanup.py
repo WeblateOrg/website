@@ -26,6 +26,7 @@ from weblate_web.utils import (
 )
 
 from .backends import PaymentError, ThePay2Card
+from .cleanup import CANCEL, apply_result
 from .models import Customer, Payment, ThePayNotification
 
 
@@ -437,3 +438,84 @@ class CleanupTest(TestCase):
         ):
             self.assertIn(label, result)
         self.assertIn("Retain or review: 7", result)
+
+    def test_superseded_checkout(self) -> None:
+        same = self.checkout(1, extra={"billing": "42", "plan": 1})
+        changed = self.checkout(100, extra={"billing": 42, "plan": 2}, recurring="y")
+        self.customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        self.checkout(0, state=Payment.PROCESSED, extra={"billing": 42, "plan": 1})
+        with patch.object(ThePay2Card, "request") as request:
+            with self.assertNumQueries(2):
+                preview = self.cleanup(apply=False, verbosity=2)
+            self.assertIn("Cancel superseded checkout: 2", preview)
+            self.assertIn("0-13 days", preview)
+            self.assertEqual(Payment.objects.filter(state=Payment.NEW).count(), 2)
+            result = self.cleanup()
+            self.assertIn("Cancel superseded checkout: 2", result)
+            self.assertIn("Inspected: 0", self.cleanup())
+            request.assert_not_called()
+        for payment in (same, changed):
+            payment.refresh_from_db()
+            self.assertEqual(payment.state, Payment.CANCELLED)
+            self.assertEqual(payment.details, {})
+        self.assertFalse(mail.outbox)
+        self.assertFalse(Invoice.objects.exists())
+
+    def test_supersession_requires_later_hosted_purchase(self) -> None:
+        self.checkout(1)
+        self.checkout(1, extra={"billing": None})
+        self.checkout(1, extra={"billing": True})
+        self.checkout(1, extra={"billing": "01"})
+        self.checkout(1, extra={"billing": 2})
+        self.checkout(1, extra={"billing": 3})
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": "2"})
+        self.checkout(2, state=Payment.PROCESSED, extra={"billing": 2})
+        self.checkout(0, state=Payment.ACCEPTED, extra={"billing": 3})
+        self.checkout(0, state=Payment.PROCESSED, extra={"billing": 1})
+        self.checkout(0, state=Payment.PROCESSED)
+        self.customer = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        self.checkout(1, extra={"billing": 1})
+        self.checkout(0, state=Payment.PROCESSED, extra={"billing": 3})
+        self.assertIn("Inspected: 0", self.cleanup())
+        self.assertEqual(Payment.objects.filter(state=Payment.NEW).count(), 7)
+
+    def test_superseded_protected_attempts(self) -> None:
+        extra = {"billing": 42}
+        parent = self.checkout(100, state=Payment.PROCESSED, extra=extra)
+        self.checkout(1, repeat=parent, extra=extra)
+        self.checkout(1, invoice="INV-42", extra=extra)
+        self.checkout(1, extra=extra, backend="thepay2-card")
+        self.checkout(1, extra=extra, details={"pay_url": "https://example.com"})
+        self.pending(1, extra=extra)
+        self.pending(20, backend="fio-bank", extra=extra)
+        ThePayNotification.enqueue(self.checkout(1, extra=extra).pk)
+        legacy = self.checkout(1, extra=extra)
+        self.checkout(0, state=Payment.PROCESSED, extra=extra)
+        with (
+            self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(str(legacy.pk),)),
+            patch.object(ThePay2Card, "request") as request,
+        ):
+            report = self.cleanup(verbosity=2)
+            request.assert_not_called()
+        self.assertIn("Later processed Hosted purchase", report)
+        self.assertIn("Reconcile recurring attempt", report)
+        self.assertIn("Review invoice", report)
+        self.assertIn("Retain or review: 8", report)
+        self.assertFalse(Payment.objects.filter(state=Payment.CANCELLED).exists())
+
+    def test_supersession_rechecked_under_lock(self) -> None:
+        checkout = self.checkout(5, extra={"billing": 42})
+        later = self.checkout(1, extra={"billing": 42}, state=Payment.PROCESSED)
+        Payment.objects.filter(pk=later.pk).update(extra={"billing": 43})
+        self.assertEqual(
+            apply_result(checkout, CANCEL, "", self.now, later),
+            "Changed during cleanup",
+        )
+        Payment.objects.filter(pk=later.pk).update(extra={"billing": 42})
+        ThePayNotification.enqueue(checkout.pk)
+        self.assertEqual(
+            apply_result(checkout, CANCEL, "", self.now, later),
+            "Changed during cleanup",
+        )
+        checkout.refresh_from_db()
+        self.assertEqual(checkout.state, Payment.NEW)
