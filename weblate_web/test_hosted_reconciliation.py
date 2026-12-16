@@ -29,7 +29,7 @@ from weblate_web.models import (
     add_subscription_past_payments,
 )
 from weblate_web.payments.models import Customer, Payment, ThePayNotification
-from weblate_web.utils import HOSTED_ORIGIN
+from weblate_web.utils import HOSTED_ORIGIN, PAYMENTS_ORIGIN
 
 
 class ReconciliationTest(TestCase):
@@ -86,6 +86,34 @@ class ReconciliationTest(TestCase):
                 stdout=output,
             )
             return output.getvalue()
+
+    def test_reference_finding_actions(self) -> None:
+        payment = Payment.objects.create(
+            customer=Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN),
+            amount=10,
+            state=Payment.PROCESSED,
+        )
+        self.row.update(
+            id=43,
+            state="terminated",
+            terminated=True,
+            references={},
+            invalid_sources=["invoice:123"],
+        )
+        self.data["billings"].append(
+            {**self.row, "id": 44, "received": [str(payment.pk)], "invalid_sources": []}
+        )
+        findings = json.loads(self.report())["reference_findings"]
+        self.assertEqual(
+            {item["code"] for item in findings},
+            {"unknown_payer", "payer_conflict", "payer_required", "invalid_reference"},
+        )
+        html = self.report("html")
+        for item in findings:
+            self.assertIn(item["code"], html)
+            self.assertIn(item["action"], html)
+        self.assertIn("invoice:123", html)
+        self.assertIn(f"/admin/payments/payment/{payment.pk}/change/", html)
 
     def test_payment_review(self) -> None:
         self.second.delete()

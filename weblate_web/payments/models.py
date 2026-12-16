@@ -757,10 +757,18 @@ class Customer(models.Model):
         )
 
     @transaction.atomic
-    def merge(self, other: Customer, *, user: User | None = None) -> None:
+    def merge(
+        self,
+        other: Customer,
+        *,
+        user: User | None = None,
+        confirm_migration: bool = False,
+    ) -> None:
         # ruff:ignore[import-outside-top-level]
         from weblate_web.crm.models import Interaction
+        from weblate_web.hosted_merge import prepare_merge  # ruff: ignore[import-outside-top-level]
 
+        migration = prepare_merge(other, self, user=user, confirmed=confirm_migration)
         other.payment_set.update(customer=self)
         other.invoice_set.update(customer=self)
         other.agreement_set.update(customer=self)
@@ -768,15 +776,17 @@ class Customer(models.Model):
         other.interaction_set.update(customer=self)
         other.followups.update(customer=self)
         other.owner_invitations.update(customer=self)
-        owners = list(other.owners.all())
-        if owners:
-            self.owners.add(*owners)
-        self._reconcile_owner_invitations(user)
+        if not migration:
+            owners = list(other.owners.all())
+            if owners:
+                self.owners.add(*owners)
+            self._reconcile_owner_invitations(user)
         interaction = self.interaction_set.create(
             origin=Interaction.Origin.MERGE,
             summary=f"Merged with {other.name} ({other.pk})",
             content=other.verbose_name,
             details={
+                **migration,
                 "merged_customer": other.verbose_name,
                 "merged_customer_id": other.pk,
                 "merged_customer_email": other.email,

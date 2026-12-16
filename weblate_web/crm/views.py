@@ -77,6 +77,7 @@ from weblate_web.crm.workqueue import (
 )
 from weblate_web.exchange_rates import ExchangeRates
 from weblate_web.forms import NewSubscriptionForm
+from weblate_web.hosted_merge import review_merge
 from weblate_web.hosted_users import (
     get_default_hosted_provider,
     normalize_external_id,
@@ -106,7 +107,12 @@ from weblate_web.models import (
     Subscription,
 )
 from weblate_web.payments.invitations import fulfill_pending_invitations_by_staff
-from weblate_web.payments.models import Customer, CustomerFollowUp, Payment
+from weblate_web.payments.models import (
+    Customer,
+    CustomerFollowUp,
+    CustomerOwnerInvitation,
+    Payment,
+)
 from weblate_web.utils import show_form_errors
 
 from .models import Interaction
@@ -1525,6 +1531,17 @@ class CustomerMergeView(CustomerDetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)  # type:ignore[misc]
         context["merge"] = self.merge
+        try:
+            context["migration"] = review_merge(self.object, self.merge)
+        except ValidationError as error:
+            context["merge_error"] = error.messages[0]
+        if context.get("migration"):
+            context["excluded_owners"] = self.object.owners.exclude(
+                pk__in=self.merge.owners.all()
+            )
+            context["revoked_invitations"] = self.object.owner_invitations.filter(
+                status=CustomerOwnerInvitation.Status.PENDING
+            )
         context["merge_form"] = self.merge_form
         return context
 
@@ -1551,7 +1568,15 @@ class CustomerMergeView(CustomerDetailView):
             show_form_errors(request, form)
             return redirect(customer)
         merge = form.cleaned_data["merge"]
-        merge.merge(customer, user=self.request.user)
+        try:
+            merge.merge(
+                customer,
+                user=self.request.user,
+                confirm_migration=request.POST.get("confirm_migration") == "1",
+            )
+        except ValidationError as error:
+            messages.error(request, error.messages[0])
+            return redirect(customer)
         return redirect(merge)
 
 

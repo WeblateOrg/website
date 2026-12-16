@@ -18,12 +18,43 @@ if TYPE_CHECKING:
     from uuid import UUID
 
 BATCH_SIZE = 400
+FAILED_ATTEMPTS = (Payment.REJECTED, Payment.CANCELLED)
+PAYMENT_STATES = {
+    Payment.NEW: "new",
+    Payment.PENDING: "pending",
+    Payment.ACCEPTED: "accepted",
+    Payment.PROCESSED: "processed",
+    Payment.REJECTED: "rejected",
+    Payment.CANCELLED: "cancelled",
+}
+
+
+def reference_states(keys: set[str]) -> dict[str, int]:
+    return {
+        str(pk): state
+        for batch in iter_chunks(sorted(keys), BATCH_SIZE)
+        for pk, state in Payment.objects.filter(pk__in=batch).values_list("pk", "state")
+    }
 
 
 class HostedAssociationConflict(Exception):
     def __init__(self, reason: str, **identifiers: object) -> None:
         super().__init__(reason)
         self.details = {"error": reason, **identifiers}
+
+
+class BillingConflict(HostedAssociationConflict):
+    """Keep the original API response and expose all conflicts to the private audit."""
+
+    def __init__(self, conflicts: list[Payment], payments: dict[UUID, Payment]) -> None:
+        self.conflicts = conflicts
+        self.payments = payments
+        first = conflicts[0]
+        super().__init__(
+            "payment_billing_conflict",
+            payment_id=str(first.pk),
+            payment_billing=first.extra["billing"],
+        )
 
 
 def registration_evidence(billings: list[int]) -> dict[str, str]:
@@ -82,9 +113,15 @@ def historical_payments(billing: int, references: list[UUID]) -> dict[UUID, Paym
         Q(extra__billing=billing) | Q(extra__billing=str(billing))
     )
     payments = {payment.pk: payment for payment in tagged.iterator()}
-    for reference_batch in iter_chunks(set(references) - payments.keys(), BATCH_SIZE):
-        payments.update(processed.in_bulk(reference_batch))
-    if missing := set(references) - payments.keys():
+    missing = set(references) - payments.keys()
+    for reference_batch in iter_chunks(sorted(missing), BATCH_SIZE):
+        for payment in Payment.objects.filter(
+            pk__in=reference_batch, state__in=[Payment.PROCESSED, *FAILED_ATTEMPTS]
+        ):
+            missing.remove(payment.pk)
+            if payment.state == Payment.PROCESSED:
+                payments[payment.pk] = payment
+    if missing:
         raise HostedAssociationConflict(
             "payment_unavailable", payment_ids=sorted(map(str, missing))
         )
@@ -147,16 +184,17 @@ def historical_service(
     if not payments:
         return Association(None, None)
 
+    conflicts = []
     for payment in payments.values():
         tag = payment.extra.get("billing") if isinstance(payment.extra, dict) else None
         if tag is not None and (
             type(tag) not in {int, str} or str(tag) != str(billing)
         ):
-            raise HostedAssociationConflict(
-                "payment_billing_conflict",
-                payment_id=str(payment.pk),
-                payment_billing=tag,
-            )
+            conflicts.append(payment)
+    if conflicts:
+        raise BillingConflict(
+            sorted(conflicts, key=lambda payment: payment.pk), payments
+        )
 
     customers = {payment.customer_id for payment in payments.values()}
     if len(customers) != 1:

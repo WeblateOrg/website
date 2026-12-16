@@ -18,10 +18,15 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from weblate_web.hosted_association import (
+    FAILED_ATTEMPTS,
+    PAYMENT_STATES,
     Association,
+    BillingConflict,
     HostedAssociationConflict,
     historical_payments,
     historical_service,
+    independent_services,
+    reference_states,
     registration_evidence,
     validate_linked_payments,
 )
@@ -38,6 +43,17 @@ from weblate_web.utils import HOSTED_ORIGIN
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser
+
+
+def payment_sources(row: dict[str, Any], key: str) -> list[str]:
+    sources = list(row["references"].get(key, []))
+    if key in row["received"]:
+        sources.append("payment event")
+    return sources
+
+
+def payment_state(states: dict[str, int], key: str) -> str:
+    return PAYMENT_STATES.get(states[key], "unknown") if key in states else "missing"
 
 
 class Audit:
@@ -163,10 +179,10 @@ class Audit:
             validate_linked_payments(
                 customer, [*refs, *(UUID(key) for key in event_only)]
             )
-            processed = (
-                Payment.objects.filter(state=Payment.PROCESSED).only("pk").in_bulk(refs)
-            )
-            for key in sorted(set(refs) - processed.keys()):
+            states = reference_states(set(row["references"]) | set(event_only))
+            for key in sorted(refs):
+                if states.get(str(key)) == Payment.PROCESSED:
+                    continue
                 sources = row["references"][str(key)]
                 recurring = "billing.recurring" in sources and not row["terminated"]
                 self.finding(
@@ -177,6 +193,7 @@ class Audit:
                     billing=row["id"],
                     payment=str(key),
                     sources=sources,
+                    state=payment_state(states, str(key)),
                     blocking=recurring,
                 )
             for key in event_only:
@@ -185,6 +202,8 @@ class Audit:
                     "Review the successful payment event missing from Hosted history.",
                     billing=row["id"],
                     payment=key,
+                    sources=["payment event"],
+                    state=payment_state(states, key),
                     blocking=False,
                 )
             return Association(
@@ -195,6 +214,53 @@ class Audit:
         )
         self.references(row, refs)
         return predicted
+
+    def report_conflict(
+        self, row: dict[str, Any], exc: HostedAssociationConflict
+    ) -> None:
+        evidence: dict[str, Any] = exc.details
+        if isinstance(exc, BillingConflict):
+            children: dict[UUID, list[str]] = defaultdict(list)
+            for child in exc.payments.values():
+                if child.repeat_id:
+                    children[child.repeat_id].append(str(child.pk))
+            for payment in exc.conflicts:
+                self.finding(
+                    "payment_billing_conflict",
+                    "Review the billing tag and the processed recurring chain.",
+                    billing=row["id"],
+                    payment=str(payment.pk),
+                    state="processed",
+                    sources=payment_sources(row, str(payment.pk))
+                    or ["recurring chain"],
+                    evidence={
+                        "error": "payment_billing_conflict",
+                        "payment_id": str(payment.pk),
+                        "payment_billing": payment.extra["billing"],
+                        "parent": str(payment.repeat_id) if payment.repeat_id else None,
+                        "children": sorted(children[payment.pk]),
+                    },
+                )
+            return
+        if evidence["error"] == "payment_unavailable":
+            states = reference_states(set(evidence["payment_ids"]))
+            for key in evidence["payment_ids"]:
+                self.finding(
+                    "payment_unavailable",
+                    "Check the missing or unsettled payment before registration.",
+                    billing=row["id"],
+                    payment=key,
+                    state=payment_state(states, key),
+                    sources=payment_sources(row, key),
+                    evidence={"error": "payment_unavailable", "payment_ids": [key]},
+                )
+            return
+        self.finding(
+            str(evidence["error"]),
+            "Review the historical association and rerun the audit.",
+            billing=row["id"],
+            evidence=evidence,
+        )
 
     def billing(self, row: dict[str, Any], evidence: str | None = None) -> None:
         billing = row["id"]
@@ -262,12 +328,7 @@ class Audit:
         try:
             service, customer, migration = self.association(row, service, refs)
         except HostedAssociationConflict as exc:
-            self.finding(
-                str(exc.details["error"]),
-                "Review the historical association and rerun the audit.",
-                billing=billing,
-                evidence=exc.details,
-            )
+            self.report_conflict(row, exc)
             return
         if customer is None and (
             evidence == "outstanding" or row.get("customer_id") or may_defer
@@ -314,6 +375,9 @@ class Audit:
             self.finding(
                 "customer_origin",
                 "Resolve the customer's origin before checkout.",
+                state=row["state"],
+                services=independent_services(customer),
+                origin=origin,
                 billing=billing,
                 customer=customer,
             )
@@ -418,13 +482,53 @@ class Audit:
                 changed=sorted({key for key, _, _ in local ^ exported}),
             )
 
+    def effective_history(
+        self, row: dict[str, Any], states: dict[str, int]
+    ) -> dict[str, Any]:
+        failed = {
+            key
+            for key in {*row["references"], *row["received"]}
+            if states.get(key) in FAILED_ATTEMPTS
+        }
+        if not failed:
+            return row
+        for key in sorted(failed):
+            sources = payment_sources(row, key)
+            blocking = key in row["received"] or (
+                "billing.recurring" in sources and not row["terminated"]
+            )
+            self.finding(
+                "payment_unavailable" if blocking else "ignored_attempt",
+                "Resolve the failed payment event or recurring pointer."
+                if blocking
+                else "Ignored failed attempt.",
+                billing=row["id"],
+                payment=key,
+                state=payment_state(states, key),
+                sources=sources,
+                blocking=blocking,
+            )
+        return {
+            **row,
+            "references": {
+                key: value
+                for key, value in row["references"].items()
+                if key not in failed
+            },
+            "received": [key for key in row["received"] if key not in failed],
+        }
+
     def check_billings(self, rows: list[dict[str, Any]]) -> None:
         ids = set()
         claims: dict[str, set[int]] = defaultdict(set)
         evidence = {}
         for batch in iter_chunks((row["id"] for row in rows), 200):
             evidence.update(registration_evidence(batch))
-        for row in rows:
+        states = reference_states(
+            {key for item in rows for key in (*item["references"], *item["received"])}
+        )
+        for original in rows:
+            row = self.effective_history(original, states)
             if row["id"] in ids:
                 raise CommandError("Duplicate billing ID in inventory.")
             ids.add(row["id"])

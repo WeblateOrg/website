@@ -30,10 +30,33 @@
         </li>
       </ul>
     </div>
-    {% if can_change_customer %}
+    {% if merge_error %}
+      <p class="crm-warning">{{ merge_error }}</p>
+    {% elif can_change_customer %}
       <form class="crm-form-panel crm-form-panel--inline" method="post">
         {% csrf_token %}
         {{ merge_form.merge }}
+        {% if migration %}
+          <p>{% translate "Hosted will stop managing access. Only the destination customer's owners and invitations will remain active. Invite additional owners after the merge." %}</p>
+          <ul>
+            {% for service in migration.services %}
+              <li>{% blocktranslate with billing=service.hosted_billing %}Hosted billing #{{ billing }} (terminated){% endblocktranslate %}</li>
+            {% endfor %}
+            {% for service in migration.related %}
+              <li>{{ service.category }} #{{ service.service }}</li>
+            {% endfor %}
+            {% for owner in excluded_owners %}
+              <li>{% blocktranslate %}Owner losing access: {{ owner }}{% endblocktranslate %}</li>
+            {% endfor %}
+            {% for invitation in revoked_invitations %}
+              <li>{% blocktranslate with email=invitation.email %}Invitation to revoke: {{ email }}{% endblocktranslate %}</li>
+            {% endfor %}
+          </ul>
+          <label>
+            <input type="checkbox" name="confirm_migration" value="1" required />
+            {% translate "I confirm the Hosted migration and ownership changes." %}
+          </label>
+        {% endif %}
         {% translate "Merge" as merge_label %}
         <input class="crm-button crm-button--danger" type="submit" value="{{ merge_label }}">
         <a class="crm-button crm-button--secondary" href="{{ object.get_absolute_url }}">{% translate "Cancel" %}</a>
