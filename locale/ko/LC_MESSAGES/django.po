@@ -39,7 +39,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-09 02:04-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-09 13:52+0000\n"
 "Last-Translator: Automatic translation add-on <noreply-addon-"
 "autotranslate@weblate.org>\n"
@@ -494,6 +494,11 @@ msgstr "활성화 코드가 만료되었습니다."
 msgid "Locked URL mismatch: %(url)s"
 msgstr "잠긴 URL 불일치: %(url)s"
 
+#, fuzzy
+#| msgid "Accounting reference"
+msgid "Billing preferences"
+msgstr "회계 참고자료"
+
 msgid "Invoice already paid"
 msgstr "청구서 이미 결제됨"
 
@@ -527,11 +532,24 @@ msgstr "초대를 받을 수 있는 이메일 주소를 입력하세요."
 msgid "Select a country"
 msgstr "국가 선택"
 
-msgid "You will receive a receipt here."
+#, fuzzy
+#| msgid "You will receive a receipt here."
+msgid "You will receive your billing documents here."
 msgstr "여기서 영수증을 받을 수 있습니다."
 
 msgid "E-mail address"
 msgstr "이메일 주소"
+
+#, fuzzy
+#| msgid ""
+#| "Could not send your invoice request. Please try again or contact customer "
+#| "care."
+msgid ""
+"Choose which invoice files to receive. For another format, contact customer "
+"care."
+msgstr ""
+"청구서 요청을 전송하지 못했습니다. 다시 시도하거나 고객 지원 팀에 문의해 주세"
+"요."
 
 msgid "The payment expired."
 msgstr "결제가 만료되었습니다."
@@ -626,6 +644,16 @@ msgid ""
 msgstr ""
 "원가중심점, 프로젝트, 내부 주문, 총계정원장 등 고객의 내부 청구서 처리에 사용"
 "되는 세부 회계 코드입니다. 고객 참조 번호나 구매 주문 번호와는 별개입니다."
+
+#, fuzzy
+#| msgid "Invoice history"
+msgid "Invoice email format"
+msgstr "청구 내역"
+
+msgid ""
+"Choose the invoice files included in billing emails. With XML only, download "
+"payment receipts from your account."
+msgstr ""
 
 msgid "Additional upcoming payment notification"
 msgstr "추가 결제 예정 알림"
@@ -776,6 +804,15 @@ msgid ""
 "The VAT ID could not be validated, so the recurring payment was not "
 "attempted."
 msgstr "VAT ID를 확인할 수 없어, 정기 결제를 시도하지 않았습니다."
+
+msgid "PDF + XML"
+msgstr ""
+
+msgid "PDF only"
+msgstr ""
+
+msgid "XML only"
+msgstr ""
 
 msgid "Enter a valid e-mail address."
 msgstr "올바른 이메일 주소를 입력하세요."
@@ -2475,6 +2512,13 @@ msgstr "내 서비스로 돌아가기"
 msgid "Contact customer care"
 msgstr "고객 지원팀에 문의"
 
+msgid ""
+"The invoice XML could not be attached. Please contact billing for a copy."
+msgstr ""
+
+msgid "The invoice could not be attached. Please contact billing for a copy."
+msgstr ""
+
 msgid "Weblate, the libre continuous localization system."
 msgstr "Weblate, 자유로운 지속적 현지화 시스템."
 
@@ -2536,6 +2580,13 @@ msgstr ""
 
 #, python-format
 msgid "Customer owner invitation for %(customer_name)s"
+msgstr ""
+
+msgid "The billing document from Weblate is attached."
+msgstr ""
+
+#, python-format
+msgid "Weblate billing document %(invoice_number)s"
 msgstr ""
 
 #. Translators: This is shown in an email after a successful donation. You can use a culturally natural, poetic compliment instead of translating this literally; keep it short and use original or public-domain wording.
@@ -2786,6 +2837,9 @@ msgstr "Weblate 결제"
 msgid "Your billing information"
 msgstr "결제 정보"
 
+msgid "Billing information is locked while a payment is in progress."
+msgstr ""
+
 msgid "Need a proper invoice? Click here to fill in the billing details."
 msgstr ""
 
@@ -2918,8 +2972,25 @@ msgstr "제공된 지침에 따라 결제를 완료하세요."
 msgid "Payment Instructions"
 msgstr "결제 안내"
 
-msgid "Download pro forma invoice"
+#, fuzzy
+#| msgid "Download pro forma invoice"
+msgid "Download pro forma invoice (PDF)"
 msgstr "견적 청구서 다운로드"
+
+#, fuzzy
+#| msgid "Download invoice"
+msgid "Download invoice (PDF)"
+msgstr "청구서 다운로드"
+
+#, fuzzy
+#| msgid "Download pro forma invoice"
+msgid "Download pro forma invoice (XML)"
+msgstr "견적 청구서 다운로드"
+
+#, fuzzy
+#| msgid "Download invoice"
+msgid "Download invoice XML (EN 16931 CII)"
+msgstr "청구서 다운로드"
 
 msgid "Payment status"
 msgstr "결제 상태"
@@ -3658,6 +3729,11 @@ msgstr[0] "%d일 남음"
 #, python-format
 msgid "Error in parameter %(field)s: %(error)s"
 msgstr "매개변수 %(field)s 오류: %(error)s"
+
+msgid ""
+"Customer ownership is required. If your Hosted access just changed, retry "
+"after synchronization."
+msgstr ""
 
 msgid "This payment has been cancelled."
 msgstr "이 결제는 취소되었습니다."
@@ -4660,9 +4736,6 @@ msgstr "계정 페이지에서 업그레이드를 확인하세요."
 
 #~ msgid "Add owner"
 #~ msgstr "소유자 추가"
-
-#~ msgid "Invoice history"
-#~ msgstr "청구 내역"
 
 #~ msgid "No invoices recorded."
 #~ msgstr "기록된 청구가 없습니다."

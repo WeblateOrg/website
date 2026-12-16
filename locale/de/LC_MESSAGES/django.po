@@ -39,7 +39,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-09 02:04-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-09 19:23+0000\n"
 "Last-Translator: VfBFan <vfbfan@users.noreply.hosted.weblate.org>\n"
 "Language-Team: German <https://hosted.weblate.org/projects/weblate/website/"
@@ -503,6 +503,11 @@ msgstr "Aktivierungscode ist abgelaufen."
 msgid "Locked URL mismatch: %(url)s"
 msgstr "Nicht übereinstimmende gesperrte URL: %(url)s"
 
+#, fuzzy
+#| msgid "Accounting reference"
+msgid "Billing preferences"
+msgstr "Buchhaltungsreferenz"
+
 msgid "Invoice already paid"
 msgstr "Rechnung bereits bezahlt"
 
@@ -537,11 +542,24 @@ msgstr ""
 msgid "Select a country"
 msgstr "Wählen Sie ein Land aus"
 
-msgid "You will receive a receipt here."
+#, fuzzy
+#| msgid "You will receive a receipt here."
+msgid "You will receive your billing documents here."
 msgstr "Hier erhalten Sie eine Quittung."
 
 msgid "E-mail address"
 msgstr "E-Mail-Adresse"
+
+#, fuzzy
+#| msgid ""
+#| "Could not send your invoice request. Please try again or contact customer "
+#| "care."
+msgid ""
+"Choose which invoice files to receive. For another format, contact customer "
+"care."
+msgstr ""
+"Ihre Rechnungsanforderung konnte nicht gesendet werden. Bitte erneut "
+"versuchen oder an die Kundenbetreuung wenden."
 
 msgid "The payment expired."
 msgstr "Die Zahlung ist abgelaufen."
@@ -642,6 +660,16 @@ msgstr ""
 "Buchungskennzeichen auf Zeilenebene für die interne Rechnungsbearbeitung des "
 "Kunden, z. B. eine Kostenstelle, ein Projekt, ein interner Auftrag oder ein "
 "Sachkonto. Unabhängig von der Kundenreferenz oder Bestellnummer."
+
+#, fuzzy
+#| msgid "Invite e-mail"
+msgid "Invoice email format"
+msgstr "Einladen per E-Mail"
+
+msgid ""
+"Choose the invoice files included in billing emails. With XML only, download "
+"payment receipts from your account."
+msgstr ""
 
 msgid "Additional upcoming payment notification"
 msgstr "Zusätzliche Benachrichtigung über bevorstehende Zahlungen"
@@ -804,6 +832,15 @@ msgid ""
 msgstr ""
 "Die Umsatzsteuer-ID konnte nicht überprüft werden, daher wurde der "
 "Dauerauftrag nicht ausgeführt."
+
+msgid "PDF + XML"
+msgstr ""
+
+msgid "PDF only"
+msgstr ""
+
+msgid "XML only"
+msgstr ""
 
 msgid "Enter a valid e-mail address."
 msgstr "Eine gültige E-Mail-Adresse eingeben."
@@ -2707,6 +2744,13 @@ msgstr "Zurück zu Meine Dienste"
 msgid "Contact customer care"
 msgstr "Kontakt zur Kundenbetreuung"
 
+msgid ""
+"The invoice XML could not be attached. Please contact billing for a copy."
+msgstr ""
+
+msgid "The invoice could not be attached. Please contact billing for a copy."
+msgstr ""
+
 msgid "Weblate, the libre continuous localization system."
 msgstr "Weblate, das freie kontinuierliche Übersetzungssystem."
 
@@ -2769,6 +2813,13 @@ msgstr ""
 #, python-format
 msgid "Customer owner invitation for %(customer_name)s"
 msgstr "Kundeninhaber-Einladung für %(customer_name)s"
+
+msgid "The billing document from Weblate is attached."
+msgstr ""
+
+#, python-format
+msgid "Weblate billing document %(invoice_number)s"
+msgstr ""
 
 #. Translators: This is shown in an email after a successful donation. You can use a culturally natural, poetic compliment instead of translating this literally; keep it short and use original or public-domain wording.
 #. Translators: This is shown after a successful donation. You can use
@@ -3042,6 +3093,9 @@ msgstr "Weblate-Zahlung"
 msgid "Your billing information"
 msgstr "Ihre Rechnungsdaten"
 
+msgid "Billing information is locked while a payment is in progress."
+msgstr ""
+
 msgid "Need a proper invoice? Click here to fill in the billing details."
 msgstr ""
 "Benötigen Sie eine ordnungsgemäße Rechnung? Klicken Sie hier, um die "
@@ -3170,8 +3224,25 @@ msgstr ""
 msgid "Payment Instructions"
 msgstr "Zahlungsanweisungen"
 
-msgid "Download pro forma invoice"
+#, fuzzy
+#| msgid "Download pro forma invoice"
+msgid "Download pro forma invoice (PDF)"
 msgstr "Proformarechnung herunterladen"
+
+#, fuzzy
+#| msgid "Download invoice"
+msgid "Download invoice (PDF)"
+msgstr "Rechnung herunterladen"
+
+#, fuzzy
+#| msgid "Download pro forma invoice"
+msgid "Download pro forma invoice (XML)"
+msgstr "Proformarechnung herunterladen"
+
+#, fuzzy
+#| msgid "Download invoice"
+msgid "Download invoice XML (EN 16931 CII)"
+msgstr "Rechnung herunterladen"
 
 msgid "Payment status"
 msgstr "Zahlungsstatus"
@@ -3960,6 +4031,11 @@ msgstr[1] "%d verbleibende Tage"
 #, python-format
 msgid "Error in parameter %(field)s: %(error)s"
 msgstr "Fehler im Parameter %(field)s: %(error)s"
+
+msgid ""
+"Customer ownership is required. If your Hosted access just changed, retry "
+"after synchronization."
+msgstr ""
 
 msgid "This payment has been cancelled."
 msgstr "Diese Zahlung wurde storniert."
@@ -6324,9 +6400,6 @@ msgstr "Bitte bestätigen Sie das Upgrade auf Ihrer Kontoseite."
 
 #~ msgid "Manage your services"
 #~ msgstr "Verwalten Sie Ihre Dienste"
-
-#~ msgid "Invite e-mail"
-#~ msgstr "Einladen per E-Mail"
 
 #~ msgid "and"
 #~ msgstr "und"
