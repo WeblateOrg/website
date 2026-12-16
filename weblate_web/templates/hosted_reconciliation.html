@@ -20,6 +20,42 @@
           {% for decision,count in summary.items %}· {{ count }} pairs — {{ decision }}{% endfor %}
         </p>
         <p>Private operator report. Check the legal entity, access and live payments in CRM before merging. Suggested survivors apply to individual pairs.</p>
+        {% if reference_findings %}
+          <h2>Historical payment references and origins</h2>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Billing</th>
+                  <th>Finding</th>
+                  <th>Payment</th>
+                  <th>State and sources</th>
+                  <th>Related records</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in reference_findings %}
+                  <tr>
+                    <td>{% if item.billings %}{{ item.billings|billing_links }}{% else %}{{ item.billing|billing_link }}{% endif %}</td>
+                    <td>
+                      {{ item.code }} {% if item.blocking %}(blocking){% endif %}
+                      <div>{{ item.action }}</div>
+                    </td>
+                    <td>{% if item.payment %}{{ item.payment|payment_link }}{% endif %}</td>
+                    <td>{{ item.state }} {{ item.source }} {{ item.sources|join:", " }}</td>
+                    <td>
+                      {% if item.evidence.payment_billing %}Tagged billing {{ item.evidence.payment_billing|billing_link }}{% endif %}
+                      {% if item.evidence.parent %}Parent {{ item.evidence.parent|payment_link }}{% endif %}
+                      {% for child in item.evidence.children %}Repeat {{ child|payment_link }}{% endfor %}
+                      {% if item.customer %}Customer {{ item.customer }} {{ item.origin }}{% endif %}
+                      {% for service in item.services %}{{ service.category }} #{{ service.service }}{% endfor %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
         {% if migration_obligations %}
           <h2>Open obligations for migrated customers</h2>
           <div class="scroll">

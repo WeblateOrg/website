@@ -136,6 +136,27 @@ service. Website owners can manage other owners and invitations unless another
 ordinary Hosted workspace manages the customer's access. Checkout, settlement
 and recurrence retain their existing origin checks.
 
+### Merging a former Hosted customer in CRM
+
+When the same organization has separate customers, synchronize the Hosted
+billings first. Confirm the organization, current owners, subscription links
+and any open payments. Merge **into the Dedicated or Support customer**.
+The CRM requires a synchronized terminated snapshot for each ordinary Hosted
+service on the source. Resolve active, trial, unknown and mixed associations
+before trying again. An origin alone cannot establish a migration.
+
+Review the affected services and lost access on the confirmation page.
+The destination keeps its owners and invitations. The merge revokes pending
+source invitations and clears both pending and resolved Hosted grants.
+Invite additional owners explicitly. The merge interaction records these
+changes. Each transferred Hosted service retains its billing ID and gets
+the `customer_merge` migration reason. Its snapshots cannot grant ownership.
+
+Run `weblate sync_hosted_billings BILLING_ID` for every moved service.
+Wait for a newer acknowledgement and check the destination customer ID in
+a fresh Hosted inventory. Repeat audit and verification. A reactivation
+requires operator review even after the website acknowledges the new state.
+
 ### Payment reference validation
 
 First registration uses `payment_ids` to establish the association. For a
@@ -145,6 +166,21 @@ and unprocessed references do not block operational updates at this stage.
 Routine snapshots may send an empty list after association. Replays and older
 snapshots skip payment checks.
 
+Deploy the website classifier before the updated Hosted producer. Both
+retain the version 3 inventory and the existing signed snapshot format.
+Rejected and cancelled attempts supply no payer evidence, including when
+they repeat a processed payment. The inventory retains their UUIDs. The
+audit reports them as informational `ignored_attempt` findings unless they
+contradict a successful payment event or a nonterminated recurring pointer.
+Those contradictions block cutover. Resolve positive invoices without a
+recoverable payer before registration. Otherwise eligible unpaid billings
+with only failed attempts remain deferred until checkout.
+
+The private reconciliation HTML and audit JSON show the payment state,
+reference sources and conflicting processed billing tags with parent and
+repeat links. Review the entire chain before correcting any reference.
+The snapshot API reports one conflicting payment per response.
+
 The API returns HTTP 409 for association conflicts and leaves the
 snapshot unapplied. The response includes `billing`, `error`, and relevant
 payment, service, or customer identifiers.
@@ -152,7 +188,7 @@ payment, service, or customer identifiers.
 | Error | Operator action |
 | --- | --- |
 | `payment_customer_conflict` | A linked billing references processed payments belonging to another customer. Check the authoritative `customer_id` against `payment_ids` and `payer_ids` in the response. |
-| `payment_unavailable` | Retry when all referenced payments exist and have been processed. Check missing UUIDs against Hosted history. |
+| `payment_unavailable` | Inspect missing UUIDs against Hosted history. Wait for unsettled payments to reach a final state and rerun the audit. |
 | `payment_billing_conflict` | Check tagged payment metadata and the original and repeated payment links against Hosted history. |
 | `multiple_payers` | Review the payer IDs and establish the correct association explicitly. |
 | `service_conflict` | Review the linked website subscriptions and verify the intended service and customer. |

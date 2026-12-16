@@ -532,10 +532,16 @@ class HostedServiceTest(TestCase):
             output = StringIO()
             with self.assertRaises(CommandError):
                 call_command(*args, stdout=output)
-            self.assertEqual(
-                json.loads(output.getvalue())["findings"][0]["code"],
-                "payment_unavailable",
-            )
+            findings = {
+                item["payment"]: item
+                for item in json.loads(output.getvalue())["findings"]
+            }
+            self.assertEqual(findings[missing]["code"], "payment_unavailable")
+            self.assertEqual(findings[missing]["state"], "missing")
+            self.assertTrue(findings[missing]["blocking"])
+            self.assertEqual(findings[str(payment.pk)]["code"], "ignored_attempt")
+            self.assertEqual(findings[str(payment.pk)]["state"], "rejected")
+            self.assertFalse(findings[str(payment.pk)]["blocking"])
             Service.objects.create(customer=customer, hosted_billing=42)
             output = StringIO()
             call_command(*args, stdout=output)

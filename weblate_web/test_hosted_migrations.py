@@ -6,9 +6,11 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.template import Context, Template
 from django.template.loader import render_to_string
 from django.test import TestCase
@@ -546,3 +548,189 @@ class HistoricalMigrationTest(TestCase):
             template.render(Context({"value": "<invalid>"})),
             "&lt;invalid&gt; &lt;invalid&gt;",
         )
+
+    def merge_target(self, category: ServiceCategory) -> Customer:
+        target = Customer.objects.create(user_id=-1, origin=PAYMENTS_ORIGIN)
+        target.owners.add(self.owner)
+        self.customer.owners.remove(self.owner)
+        sub = (
+            self.sub
+            if category == ServiceCategory.DEDICATED
+            else self.subscribe(category)
+        )
+        sub.service.customer = target
+        sub.service.save(update_fields=["customer"])
+        return target
+
+    def test_confirmed_customer_merge(self) -> None:
+        target = self.merge_target(ServiceCategory.DEDICATED)
+        service = self.register()
+        service.hosted_administrators.create(external_id="456")
+        self.assertIn(self.admin, self.customer.owners.all())
+        expiry = timezone.now() + timedelta(days=2)
+        old = self.customer.owner_invitations.create(
+            email="former@example.com", expires_at=expiry
+        )
+        keep = target.owner_invitations.create(
+            email="keep@example.com", expires_at=expiry
+        )
+        staff = User.objects.create_superuser(username="crm", email="staff@example.com")
+        self.client.force_login(staff)
+        url = reverse("crm:customer-merge", args=[self.customer.pk])
+        response = self.client.get(url, {"merge": target.pk})
+        self.assertContains(response, "confirm_migration")
+        self.assertContains(response, old.email)
+        self.assertContains(response, self.admin.username)
+        self.client.post(url, {"merge": target.pk})
+        self.assertTrue(Customer.objects.filter(pk=self.customer.pk).exists())
+        self.client.post(url, {"merge": target.pk, "confirm_migration": "1"})
+        self.assertFalse(Customer.objects.filter(pk=self.customer.pk).exists())
+        service.refresh_from_db()
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.customer, target)
+        self.assertEqual(service.customer, target)
+        self.assertEqual(
+            service.hosted_snapshot["historical_migration"]["reason"], "customer_merge"
+        )
+        self.assertFalse(service.hosted_administrators.exists())
+        self.assertFalse(target.hosted_workspaces)
+        old.refresh_from_db()
+        keep.refresh_from_db()
+        self.assertEqual(old.status, CustomerOwnerInvitation.Status.REVOKED)
+        self.assertEqual(keep.status, CustomerOwnerInvitation.Status.PENDING)
+        self.assertEqual(old.acted_by, staff)
+        self.assertEqual(
+            target.interaction_set.get(details__hosted_billings=[42]).details[
+                "excluded_owners"
+            ],
+            [self.admin.pk],
+        )
+        apply_pending_hosted_owners({"123", "456"})
+        response = post_snapshot(
+            self.client, state="active", snapshot_at="2026-10-02T00:00:00Z"
+        )
+        self.assertEqual(response.json()["customer_id"], target.pk)
+        self.assertEqual(list(target.owners.all()), [self.owner])
+        self.assertFalse(service.hosted_administrators.exists())
+        self.row.update(state="active", terminated=False, customer_id=target.pk)
+        self.assertIn(
+            "migration_reactivated",
+            {item["code"] for item in Audit(verify=False).run(self.data)["findings"]},
+        )
+
+    def test_merge_eligibility(self) -> None:
+        target = self.merge_target(ServiceCategory.SUPPORT)
+        self.sub.delete()
+        with self.assertRaises(ValidationError):
+            target.merge(self.customer, confirm_migration=True)
+        service = self.register()
+        with self.assertRaises(ValidationError):
+            self.customer.merge(target, confirm_migration=True)
+        second = Service.objects.create(customer=self.customer, hosted_billing=43)
+        for state in (None, "trial", "active"):
+            if state:
+                second.hosted_snapshot_at = timezone.now()
+                second.hosted_snapshot = {"state": state}
+                second.save()
+            with self.assertRaises(ValidationError):
+                target.merge(self.customer, confirm_migration=True)
+            service.refresh_from_db()
+            self.assertNotIn("historical_migration", service.hosted_snapshot)
+            self.assertTrue(service.hosted_administrators.exists())
+        second.hosted_snapshot = {"state": "terminated"}
+        second.save()
+        target.merge(self.customer, confirm_migration=True)
+        self.assertEqual(
+            target.service_set.filter(
+                hosted_snapshot__historical_migration__reason="customer_merge"
+            ).count(),
+            2,
+        )
+        self.assertEqual(list(target.owners.all()), [self.owner])
+
+    def test_rollback_migration(self) -> None:
+        target = self.merge_target(ServiceCategory.DEDICATED)
+        service = self.register()
+        with (
+            patch.object(Customer, "delete", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            target.merge(self.customer, confirm_migration=True)
+        service.refresh_from_db()
+        self.payment.refresh_from_db()
+        self.assertNotIn("historical_migration", service.hosted_snapshot)
+        self.assertEqual(service.customer, self.customer)
+        self.assertEqual(self.payment.customer, self.customer)
+        self.assertTrue(service.hosted_administrators.exists())
+        self.assertEqual(list(target.owners.all()), [self.owner])
+
+    def test_mixed_merge_blocked(self) -> None:
+        target = self.merge_target(ServiceCategory.DEDICATED)
+        self.register()
+        Service.objects.create(customer=target, hosted_billing=43)
+        with self.assertRaises(ValidationError):
+            target.merge(self.customer, confirm_migration=True)
+
+    def test_failed_attempts(self) -> None:
+        self.payment.state = Payment.REJECTED
+        self.payment.save()
+        self.row["paid_history"] = False
+        cancelled = Payment.objects.create(
+            customer=self.customer, amount=10, state=Payment.CANCELLED
+        )
+        self.row["references"][str(cancelled.pk)] = ["invoice:1"]
+        report = Audit(verify=True).run(self.data)
+        self.assertEqual(report["summary"], {"deferred_unpaid_terminated": 1})
+        self.assertEqual(
+            {item["state"] for item in report["findings"]}, {"cancelled", "rejected"}
+        )
+        self.assertFalse(any(item["blocking"] for item in report["findings"]))
+        keys = list(self.row["references"])
+        result = post_snapshot(
+            self.client, payment_ids=keys, registration="existing", state="terminated"
+        )
+        self.assertEqual(result.json()["error"], "payer_required")
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+        for changes in (
+            {"paid_history": True},
+            {"received": [keys[0]], "paid_history": True},
+            {
+                "state": "trial",
+                "terminated": False,
+                "references": {keys[0]: ["billing.recurring"]},
+            },
+        ):
+            row = {**self.row, **changes}
+            report = Audit(verify=False).run({**self.data, "billings": [row]})
+            self.assertTrue(any(item["blocking"] for item in report["findings"]))
+        self.payment.state = Payment.PROCESSED
+        self.payment.save()
+        cancelled.repeat = self.payment
+        cancelled.extra = {"billing": 43}
+        cancelled.save()
+        response = post_snapshot(self.client, payment_ids=keys)
+        self.assertEqual(response.json()["customer_id"], self.customer.pk)
+
+    def test_conflicting_chain_report(self) -> None:
+        children = [
+            Payment.objects.create(
+                customer=self.customer,
+                amount=10,
+                state=Payment.PROCESSED,
+                repeat=self.payment,
+                extra={"billing": other},
+            )
+            for other in (43, 44)
+        ]
+        report = Audit(verify=False).run(self.data)
+        self.assertEqual(
+            [item["payment"] for item in report["findings"]],
+            sorted(str(item.pk) for item in children),
+        )
+        html = render_to_string(
+            "hosted_reconciliation.html", reconciliation(self.data, report)
+        )
+        for item in [*children, self.payment]:
+            self.assertIn(f"/admin/payments/payment/{item.pk}/change/", html)
+        self.assertIn("recurring chain", html)
+        self.assertIn("/billing/44/", html)
