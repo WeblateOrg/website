@@ -530,6 +530,7 @@ def reconciliation(data: Row, audit: Row) -> Row:
         "version": 1,
         "generated_at": data["generated_at"],
         "groups": groups,
+        "migration_obligations": audit.get("migration_obligations", []),
         "summary": dict(
             Counter(pair["decision"] for group in groups for pair in group["pairs"])
         ),

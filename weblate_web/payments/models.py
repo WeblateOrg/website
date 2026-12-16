@@ -567,7 +567,10 @@ class Customer(models.Model):
     @cached_property
     def hosted_workspaces(self):
         return list(
-            self.service_set.customer_services().filter(hosted_billing__gt=0).order()
+            self.service_set.customer_services()
+            .filter(hosted_billing__gt=0)
+            .exclude(hosted_snapshot__has_key="historical_migration")
+            .order()
         )
 
     @property

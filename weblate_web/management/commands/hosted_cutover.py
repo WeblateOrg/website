@@ -18,12 +18,14 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from weblate_web.hosted_association import (
+    Association,
     HostedAssociationConflict,
     historical_payments,
     historical_service,
     registration_evidence,
     validate_linked_payments,
 )
+from weblate_web.hosted_obligations import WEBSITE_CATEGORIES, migration_obligations
 from weblate_web.hosted_payment_report import payment_report
 from weblate_web.hosted_reconciliation import reconciliation, unpaid_invoices
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
@@ -54,6 +56,14 @@ class Audit:
         )
 
     def owners(self, row: dict[str, Any], service: Service) -> None:
+        if "historical_migration" in service.hosted_snapshot:
+            if service.hosted_administrators.exists():
+                self.finding(
+                    "administrator_set",
+                    "Review unexpected grants on a historical service.",
+                    billing=row["id"],
+                )
+            return
         expected = set(row["administrators"])
         grants = dict(
             service.hosted_administrators.values_list("external_id", "user_id")
@@ -117,7 +127,7 @@ class Audit:
         if not missing:
             return
         combined = [*refs, *(UUID(key) for key in missing)]
-        historical_service(billing, combined)
+        historical_service(billing, combined, terminated=row["state"] == "terminated")
         for key in missing:
             payment = Payment.objects.get(pk=key)
             if payment.customer.origin != HOSTED_ORIGIN or str(
@@ -146,7 +156,7 @@ class Audit:
 
     def association(
         self, row: dict[str, Any], service: Service | None, refs: list[UUID]
-    ) -> tuple[Service | None, int | None]:
+    ) -> Association:
         if service:
             customer = service.customer_id
             event_only = sorted(set(row["received"]) - row["references"].keys())
@@ -177,10 +187,14 @@ class Audit:
                     payment=key,
                     blocking=False,
                 )
-            return service, customer
-        predicted, payer = historical_service(row["id"], refs)
+            return Association(
+                service, customer, service.hosted_snapshot.get("historical_migration")
+            )
+        predicted = historical_service(
+            row["id"], refs, terminated=row["state"] == "terminated"
+        )
         self.references(row, refs)
-        return predicted, payer
+        return predicted
 
     def billing(self, row: dict[str, Any], evidence: str | None = None) -> None:
         billing = row["id"]
@@ -246,7 +260,7 @@ class Audit:
                 billing=billing,
             )
         try:
-            service, customer = self.association(row, service, refs)
+            service, customer, migration = self.association(row, service, refs)
         except HostedAssociationConflict as exc:
             self.finding(
                 str(exc.details["error"]),
@@ -264,21 +278,38 @@ class Audit:
                 billing=billing,
             )
             return
-        self.associations.append(
-            {
-                "billing": billing,
-                "service": service.pk if service else None,
-                "customer": customer,
-                "outcome": "linked"
-                if linked
-                else "reuse_customer"
-                if customer
-                else "new_customer",
-            }
+        origin = (
+            Customer.objects.values_list("origin", flat=True).get(pk=customer)
+            if customer
+            else None
         )
+        association: dict[str, Any] = {
+            "billing": billing,
+            "service": service.pk if service else None,
+            "customer": customer,
+            "outcome": "linked"
+            if linked
+            else "reuse_customer"
+            if customer
+            else "new_customer",
+        }
+        if migration is not None:
+            if row["state"] != "terminated":
+                self.finding(
+                    "migration_reactivated",
+                    "Review the reactivated billing and website ownership before enabling Hosted access.",
+                    billing=billing,
+                    customer=customer,
+                    state=row["state"],
+                )
+            association.update(
+                outcome="historical_migration", origin=origin, migration=migration
+            )
+        self.associations.append(association)
         if (
             customer
-            and not Customer.objects.filter(pk=customer, origin=HOSTED_ORIGIN).exists()
+            and origin != HOSTED_ORIGIN
+            and (migration is None or row["state"] != "terminated")
         ):
             self.finding(
                 "customer_origin",
@@ -429,6 +460,38 @@ class Audit:
                 billing=service.hosted_billing,
             )
 
+    def check_obligations(
+        self, obligations: list[dict[str, Any]], outstanding: list[dict[str, Any]]
+    ) -> set[str]:
+        exported = {item["payment"]: item for item in outstanding}
+        excluded = set()
+        for item in obligations:
+            payment = item.get("payment")
+            attempt = exported.get(payment)
+            if item["responsibility"] == "Unresolved":
+                if attempt:
+                    excluded.add(attempt["payment"])
+                self.finding(
+                    "ambiguous_obligation",
+                    "Check service, subscription and billing links.",
+                    **item,
+                )
+            elif item["responsibility"] == "Hosted":
+                if not attempt:
+                    self.finding(
+                        "hosted_obligation",
+                        "Reconcile the outstanding Hosted obligation.",
+                        **item,
+                    )
+            elif (
+                item["responsibility"] in WEBSITE_CATEGORIES
+                and attempt
+                and attempt["customer"] == item["customer"]
+                and attempt["billing"] is None
+            ):
+                excluded.add(attempt["payment"])
+        return excluded
+
     def run(self, data: dict[str, Any]) -> dict[str, Any]:
         configured = set(map(str, settings.PAYMENT_LEGACY_PAYMENT_IDS))
         hosted = set(data["legacy_payment_ids"])
@@ -445,9 +508,13 @@ class Audit:
         predicted_payers = {
             str(item["billing"]): item["customer"] for item in self.associations
         }
+        obligations = migration_obligations(self.associations)
+        excluded = self.check_obligations(obligations, data["outstanding"])
         candidates = []
         for payment in data["outstanding"]:
             key = payment["payment"]
+            if key in excluded:
+                continue
             candidate = payment["legacy_candidate"] and payment["state"] in {
                 "new",
                 "pending",
@@ -490,6 +557,7 @@ class Audit:
             "version": 1,
             "summary": dict(Counter(item["outcome"] for item in self.associations)),
             "associations": self.associations,
+            "migration_obligations": obligations,
             "findings": self.findings,
             "review_references": self.repairs,
             "legacy_candidates": sorted(candidates),
@@ -571,6 +639,8 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"Customer pairs: {json.dumps(report['summary'], sort_keys=True)}"
             )
+            for item in report["migration_obligations"]:
+                self.stdout.write(json.dumps(item, sort_keys=True))
             for group in report["groups"]:
                 self.stdout.write(f"Billing {group['billing']}")
                 self.stdout.write(

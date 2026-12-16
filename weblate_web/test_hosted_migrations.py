@@ -1,0 +1,548 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.template import Context, Template
+from django.template.loader import render_to_string
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import override
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_obligations import migration_obligations
+from weblate_web.hosted_payment_report import payment_report
+from weblate_web.hosted_reconciliation import reconciliation
+from weblate_web.hosted_services import USAGE_FIELDS, apply_pending_hosted_owners
+from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.management.commands.hosted_cutover import Audit
+from weblate_web.models import (
+    HostedIdentity,
+    Package,
+    Service,
+    ServiceKind,
+    Subscription,
+    add_subscription_past_payments,
+)
+from weblate_web.payments.invitations import get_invitation_token
+from weblate_web.payments.models import Customer, CustomerOwnerInvitation, Payment
+from weblate_web.test_hosted_services import post_snapshot
+from weblate_web.utils import HOSTED_ORIGIN, PAYMENTS_ORIGIN
+
+
+class HistoricalMigrationTest(TestCase):
+    def setUp(self) -> None:
+        self.customer = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        self.owner = User.objects.create_user(username="current-owner")
+        self.customer.owners.add(self.owner)
+        self.admin = User.objects.create_user(username="former-admin")
+        HostedIdentity.objects.create(
+            provider=settings.HOSTED_IDENTITY_PROVIDER,
+            external_id="123",
+            user=self.admin,
+        )
+        self.payment = Payment.objects.create(
+            customer=self.customer,
+            amount=20,
+            state=Payment.PROCESSED,
+            extra={"billing": 42},
+        )
+        Package.objects.create(name="community", price=0)
+        self.sub = self.subscribe(ServiceCategory.DEDICATED)
+        self.row: dict[str, Any] = {
+            "id": 42,
+            "state": "terminated",
+            "terminated": True,
+            "deleted": False,
+            "payment_mode": "local",
+            "active_libre": False,
+            "paid_history": True,
+            "references": {str(self.payment.pk): ["billing.all"]},
+            "received": [],
+            "invalid_sources": [],
+            "administrators": ["123"],
+            "customer_id": None,
+        }
+        self.data: dict[str, Any] = {
+            "version": 3,
+            "generated_at": timezone.now().isoformat(),
+            "checkout_paused": True,
+            "snapshots_enabled": True,
+            "legacy_payment_ids": [],
+            "billings": [self.row],
+            "outstanding": [],
+        }
+
+    def subscribe(self, category: ServiceCategory) -> Subscription:
+        return Subscription.objects.create(
+            service=Service.objects.create(customer=self.customer),
+            package=Package.objects.create(
+                category=category, name=category.name.lower(), price=10
+            ),
+            expires=timezone.now() + timedelta(days=30),
+        )
+
+    def register(self) -> Service:
+        result = post_snapshot(self.client, state="terminated", paid=False)
+        self.assertEqual(result.status_code, 200)
+        self.row.update(
+            customer_id=self.customer.pk,
+            snapshot_at=result.json()["snapshot_at"],
+            acknowledged_at=result.json()["snapshot_at"],
+        )
+        return Service.objects.get(hosted_billing=42)
+
+    def test_transferred_payment(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        original = Service.objects.values().get()
+        payment = Payment.objects.values().get()
+        subscription = Subscription.objects.values().get()
+        preview = Audit(verify=False).run(self.data)
+        self.assertEqual(preview["summary"], {"historical_migration": 1})
+        self.assertIsNone(preview["associations"][0]["service"])
+        self.assertFalse(preview["findings"])
+        service = self.register()
+        self.assertNotEqual(service.pk, self.sub.service_id)
+        self.assertEqual(service.customer, self.customer)
+        self.assertEqual(
+            service.hosted_snapshot["historical_migration"],
+            preview["associations"][0]["migration"],
+        )
+        self.assertEqual(service.hosted_snapshot["state"], "terminated")
+        self.assertEqual(service.report_set.count(), 1)
+        self.assertFalse(service.hosted_administrators.exists())
+        apply_pending_hosted_owners({"123"})
+        verified = Audit(verify=True).run(self.data)
+        self.assertEqual(verified["summary"], preview["summary"])
+        self.assertFalse(verified["findings"])
+        self.assertEqual(verified["associations"][0]["service"], service.pk)
+        for day in (2, 2, 1, 3):
+            result = post_snapshot(
+                self.client,
+                state="terminated",
+                paid=False,
+                administrators=[] if day == 3 else ["123", "456"],
+                deleted=day == 3,
+                registration="existing",
+                snapshot_at=f"2026-10-0{day}T01:00:00Z",
+            )
+            self.assertEqual(result.json()["service_id"], service.pk)
+        service.refresh_from_db()
+        self.assertIn("historical_migration", service.hosted_snapshot)
+        self.assertEqual(service.report_set.count(), 3)
+        self.assertFalse(service.hosted_administrators.exists())
+        self.assertEqual(list(self.customer.owners.all()), [self.owner])
+        self.assertEqual(Customer.objects.count(), 1)
+        self.assertEqual(Service.objects.count(), 2)
+        self.assertEqual(Service.objects.values().get(pk=self.sub.service_id), original)
+        self.assertEqual(Subscription.objects.values().get(), subscription)
+        self.assertEqual(Payment.objects.values().get(), payment)
+        self.assertEqual(self.sub.past_payments.get(), self.payment)
+
+    def check_reactivation(self, service: Service) -> None:
+        marker = service.hosted_snapshot["historical_migration"]
+        expected = {"migration_reactivated"}
+        if self.customer.origin != HOSTED_ORIGIN:
+            expected.add("customer_origin")
+        for day, state in enumerate(("trial", "active", "terminated"), 2):
+            stamp = f"2026-10-0{day}T00:00:00Z"
+            response = post_snapshot(
+                self.client,
+                state=state,
+                paid=state == "active",
+                administrators=["123", "456"],
+                snapshot_at=stamp,
+                plan="hosted-40k",
+                usage=dict.fromkeys(USAGE_FIELDS, day * 10),
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["service_id"], service.pk)
+            service.refresh_from_db()
+            self.assertEqual(service.hosted_snapshot["historical_migration"], marker)
+            self.assertEqual(service.hosted_snapshot["state"], state)
+            self.assertEqual(service.hosted_snapshot["plan"], "hosted-40k")
+            self.assertEqual(service.report_set.count(), day)
+            self.assertEqual(service.site_projects, day * 10)
+            self.assertFalse(service.hosted_administrators.exists())
+            self.assertEqual(list(self.customer.owners.all()), [self.owner])
+            self.row.update(
+                state=state,
+                terminated=state == "terminated",
+                snapshot_at=stamp,
+                acknowledged_at=stamp,
+                administrators=["123", "456"],
+            )
+            for verify in (False, True):
+                report = Audit(verify=verify).run(self.data)
+                self.assertEqual(report["summary"], {"historical_migration": 1})
+                self.assertEqual(
+                    {item["code"] for item in report["findings"] if item["blocking"]},
+                    set() if state == "terminated" else expected,
+                )
+
+    @override("en")
+    def test_website_manages_owners(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        self.client.force_login(self.owner)
+        url = reverse("customer-owner", args=[self.customer.pk])
+        self.assertIn(
+            "Invite owner",
+            render_to_string(
+                "snippets/customer-owners.html",
+                {"customer": self.customer, "user": self.owner},
+            ),
+        )
+        self.client.post(url, {"email": "invitee@example.com"})
+        invitation = CustomerOwnerInvitation.objects.get(customer=self.customer)
+        self.client.post(url, {"revoke": "1", "invitation": invitation.pk})
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, CustomerOwnerInvitation.Status.REVOKED)
+
+        self.admin.email = "admin@example.com"
+        self.admin.save(update_fields=["email"])
+        self.client.post(url, {"email": self.admin.email})
+        invitation = CustomerOwnerInvitation.objects.get(email=self.admin.email)
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse(
+                "customer-owner-invitation", args=[get_invitation_token(invitation)]
+            )
+        )
+        self.assertIn(self.admin, self.customer.owners.all())
+        self.client.force_login(self.owner)
+        self.client.post(url, {"remove": "1", "owner": self.admin.pk})
+        self.assertNotIn(self.admin, self.customer.owners.all())
+
+    def test_mixed_customer(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        service = self.register()
+        grant = service.hosted_administrators.create(external_id="456")
+        HostedIdentity.objects.create(
+            provider=settings.HOSTED_IDENTITY_PROVIDER,
+            external_id="456",
+            user=User.objects.create_user(username="late"),
+        )
+        apply_pending_hosted_owners({"456"})
+        grant.refresh_from_db()
+        self.assertIsNone(grant.user_id)
+        self.assertEqual(list(self.customer.owners.all()), [self.owner])
+        self.assertEqual(
+            Audit(verify=True).run(self.data)["findings"][0]["code"],
+            "administrator_set",
+        )
+        service.hosted_administrators.create(external_id="123", user=self.admin)
+        ordinary = Service.objects.create(customer=self.customer, hosted_billing=43)
+        self.assertEqual(self.customer.hosted_workspaces, [ordinary])
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse("customer-owner", args=[self.customer.pk]),
+            {"email": "invitee@example.com"},
+        )
+        self.assertEqual(response.status_code, 404)
+        post_snapshot(self.client, billing=43)
+        self.assertIn(self.admin, self.customer.owners.all())
+        post_snapshot(
+            self.client,
+            billing=43,
+            administrators=[],
+            snapshot_at="2026-10-02T00:00:00Z",
+        )
+        self.assertEqual(list(self.customer.owners.all()), [self.owner])
+
+    def test_changed_origin(self) -> None:
+        self.customer.origin = PAYMENTS_ORIGIN
+        self.customer.save(update_fields=["origin"])
+        self.sub.delete()
+        support = self.subscribe(ServiceCategory.SUPPORT)
+        preview = Audit(verify=False).run(self.data)
+        self.assertFalse(preview["findings"])
+        item = preview["associations"][0]
+        self.assertEqual(item["origin"], PAYMENTS_ORIGIN)
+        self.assertEqual(
+            item["migration"],
+            {
+                "reason": "customer_origin",
+                "services": [{"service": support.service_id, "category": "SUPPORT"}],
+            },
+        )
+        service = self.register()
+        self.assertFalse(Audit(verify=True).run(self.data)["findings"])
+        self.assertEqual(service.customer.origin, PAYMENTS_ORIGIN)
+        self.check_reactivation(service)
+
+    def test_changed_origin_requires_evidence(self) -> None:
+        self.customer.origin = PAYMENTS_ORIGIN
+        self.customer.save(update_fields=["origin"])
+        self.assertFalse(Audit(verify=False).run(self.data)["findings"])
+        self.sub.delete()
+        self.subscribe(ServiceCategory.DONATE)
+        self.assertEqual(
+            Audit(verify=False).run(self.data)["findings"][0]["code"], "customer_origin"
+        )
+
+    def test_changed_origin_with_separate_shared_service(self) -> None:
+        self.customer.origin = PAYMENTS_ORIGIN
+        self.customer.save(update_fields=["origin"])
+        shared = self.subscribe(ServiceCategory.SHARED)
+        add_subscription_past_payments(shared, self.payment)
+        service = self.register()
+        self.assertEqual(service.pk, shared.service_id)
+        self.assertFalse(service.hosted_administrators.exists())
+        self.assertEqual(list(self.customer.owners.all()), [self.owner])
+        self.assertFalse(Audit(verify=True).run(self.data)["findings"])
+
+    def test_unrelated_subscriptions_and_mismatched_customer(self) -> None:
+        support = self.subscribe(ServiceCategory.SUPPORT)
+        add_subscription_past_payments(support, self.payment)
+        self.assertEqual(
+            Audit(verify=False).run(self.data)["summary"], {"historical_migration": 1}
+        )
+        support.service.customer = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN
+        )
+        support.service.save(update_fields=["customer"])
+        self.assertEqual(
+            post_snapshot(self.client, state="terminated").json()["error"],
+            "service_conflict",
+        )
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+
+    def test_migration_does_not_override_payment_conflicts(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        other = Payment.objects.create(
+            customer=Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN),
+            amount=5,
+            state=Payment.PROCESSED,
+            extra={"billing": 42},
+        )
+        self.assertEqual(
+            post_snapshot(self.client, state="terminated").json()["error"],
+            "multiple_payers",
+        )
+        other.extra = {"billing": 43}
+        other.save(update_fields=["extra"])
+        response = post_snapshot(
+            self.client, state="terminated", payment_ids=[str(other.pk)]
+        )
+        self.assertEqual(response.json()["error"], "payment_billing_conflict")
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+
+    def test_multiple_transferred_services(self) -> None:
+        self.sub.payment = self.payment
+        self.sub.save()
+        self.assertEqual(
+            post_snapshot(self.client, state="active").json()["error"],
+            "service_conflict",
+        )
+        support = self.subscribe(ServiceCategory.SUPPORT)
+        add_subscription_past_payments(support, self.payment)
+        preview = Audit(verify=False).run(self.data)
+        self.assertEqual(preview["summary"], {"historical_migration": 1})
+        service = self.register()
+        self.assertNotIn(service.pk, {self.sub.service_id, support.service_id})
+        self.assertEqual(Service.objects.filter(hosted_billing__isnull=True).count(), 2)
+        self.assertFalse(Audit(verify=True).run(self.data)["findings"])
+        self.check_reactivation(service)
+
+    def attempt(self, extra: dict[str, Any], invoice: Invoice | None = None) -> Payment:
+        payment = Payment.objects.create(
+            customer=self.customer, amount=10, extra=extra, draft_invoice=invoice
+        )
+        self.data["outstanding"].append(
+            {
+                "payment": str(payment.pk),
+                "state": "new",
+                "billing": extra.get("billing"),
+                "customer": self.customer.pk,
+                "legacy_candidate": True,
+            }
+        )
+        return payment
+
+    def test_competing_shared_services(self) -> None:
+        shared = self.subscribe(ServiceCategory.SHARED)
+        other = Subscription.objects.create(
+            service=Service.objects.create(customer=self.customer),
+            package=shared.package,
+            expires=shared.expires,
+        )
+        for sub in (shared, other):
+            add_subscription_past_payments(sub, self.payment)
+        self.assertEqual(
+            post_snapshot(self.client, state="terminated").json()["error"],
+            "service_conflict",
+        )
+
+    def test_donation_obligations(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        donation = self.subscribe(ServiceCategory.DONATE)
+        donation.service.kind = ServiceKind.DONATION
+        donation.service.donation_legacy_id = 1234
+        donation.service.save(update_fields=["kind", "donation_legacy_id"])
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            category=ServiceCategory.DONATE,
+            kind=InvoiceKind.PROFORMA,
+            extra={"donation_service": donation.service_id},
+        )
+        self.attempt({}, invoice)
+        self.attempt({"donation": 1234})
+        self.attempt({"subscription": donation.pk})
+        report = Audit(verify=True).run(self.data)
+        self.assertFalse(report["findings"])
+        self.assertFalse(report["legacy_candidates"])
+        self.assertEqual(
+            [item["responsibility"] for item in report["migration_obligations"]],
+            ["Donation"] * 4,
+        )
+        self.attempt({"donation_service": donation.service_id, "billing": 42})
+        self.attempt({"donation_service": self.sub.service_id})
+        self.attempt({"donation_service": True})
+        report = Audit(verify=True).run(self.data)
+        self.assertEqual(
+            [item["code"] for item in report["findings"]], ["ambiguous_obligation"] * 3
+        )
+
+    def test_obligations(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        support = self.subscribe(ServiceCategory.SUPPORT)
+        self.register()
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            category=ServiceCategory.DEDICATED,
+            kind=InvoiceKind.PROFORMA,
+            extra={"subscription_upgrade": self.sub.pk},
+        )
+        dedicated = self.attempt({}, invoice)
+        self.attempt({"service": support.service_id})
+        original = list(Payment.objects.values().order_by("pk"))
+        original_invoice = Invoice.objects.values().get()
+        report = Audit(verify=True).run(self.data)
+        self.assertFalse(report["findings"])
+        self.assertEqual(report["legacy_candidates"], [])
+        self.assertCountEqual(
+            [row["responsibility"] for row in report["migration_obligations"]],
+            ["Dedicated", "Dedicated", "Support"],
+        )
+        self.assertEqual(
+            reconciliation(self.data, report)["migration_obligations"],
+            report["migration_obligations"],
+        )
+        private = payment_report(self.data, report)
+        self.assertIn("Dedicated", render_to_string("hosted_payments.html", private))
+        html = render_to_string(
+            "hosted_reconciliation.html", reconciliation(self.data, report)
+        )
+        self.assertIn(str(invoice.pk), html)
+        self.assertIn(
+            f'href="https://weblate.org/admin/payments/payment/{dedicated.pk}/change/"',
+            html,
+        )
+        self.assertIn('<div class="scroll">', html.split("<nav", 1)[0])
+        rows = private["payments"]
+        self.assertFalse(any(row["legacy_candidate"] for row in rows))
+        self.assertEqual(
+            next(
+                row["obligation"]["service"]
+                for row in rows
+                if row["payment"] == str(dedicated.pk)
+            ),
+            self.sub.service_id,
+        )
+        self.assertEqual(list(Payment.objects.values().order_by("pk")), original)
+        self.assertEqual(Invoice.objects.values().get(), original_invoice)
+        dedicated.extra = {"billing": 42}
+        dedicated.save(update_fields=["extra"])
+        report = Audit(verify=False).run(self.data)
+        self.assertIn(
+            "ambiguous_obligation", {item["code"] for item in report["findings"]}
+        )
+
+    def test_hosted_and_unresolved_obligations(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        service = self.register()
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            category=ServiceCategory.SHARED,
+            kind=InvoiceKind.DRAFT,
+        )
+        self.attempt({"billing": "42"}, invoice)
+        unlinked = self.attempt({})
+        report = Audit(verify=True).run(self.data)
+        targets = {
+            item.get("payment", item.get("invoice")): item
+            for item in report["migration_obligations"]
+        }
+        self.assertEqual(targets[str(invoice.pk)]["service"], service.pk)
+        self.assertEqual(targets[str(unlinked.pk)]["responsibility"], "Unresolved")
+        self.assertNotIn(str(unlinked.pk), report["legacy_candidates"])
+        self.assertEqual(
+            {item["code"] for item in report["findings"] if item["blocking"]},
+            {"outstanding_payment", "hosted_obligation", "ambiguous_obligation"},
+        )
+
+    def test_obligations_require_consistent_evidence(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        associations = Audit(verify=True).run(self.data)["associations"]
+        other = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        associations.append(
+            {
+                "customer": other.pk,
+                "billing": 43,
+                "service": None,
+                "outcome": "reuse_customer",
+            }
+        )
+        foreign_billing = self.attempt({"billing": 43})
+        repeat = Payment.objects.create(
+            customer=self.customer, amount=10, repeat=self.payment
+        )
+        Payment.objects.create(customer=self.customer, amount=10, extra=["invalid"])
+        self.attempt({"hosted_renewal": True, "service": self.sub.service_id})
+        for customer, category in (
+            (other, ServiceCategory.DEDICATED),
+            (self.customer, ServiceCategory.SUPPORT),
+        ):
+            invoice = Invoice.objects.create(
+                customer=customer,
+                category=category,
+                kind=InvoiceKind.DRAFT,
+                extra={"service": self.sub.service_id},
+            )
+            self.attempt({"service": self.sub.service_id}, invoice)
+        obligations = migration_obligations(associations)
+        self.assertEqual(len(obligations), 7)
+        self.assertIn(
+            {
+                "customer": self.customer.pk,
+                "payment": str(foreign_billing.pk),
+                "responsibility": "Unresolved",
+                "billing": None,
+                "service": None,
+            },
+            obligations,
+        )
+        for item in obligations:
+            self.assertEqual(
+                item["responsibility"],
+                "Dedicated" if item.get("payment") == str(repeat.pk) else "Unresolved",
+            )
+
+    def test_invalid_report_links_are_plain_text(self) -> None:
+        template = Template(
+            "{% load hosted_reports %}{{ value|billing_link }} {{ value|payment_link }}"
+        )
+        self.assertEqual(
+            template.render(Context({"value": "<invalid>"})),
+            "&lt;invalid&gt; &lt;invalid&gt;",
+        )

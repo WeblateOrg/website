@@ -114,6 +114,30 @@ available. The dedicated customer uses `HOSTED_ORIGIN`
 (`https://hosted.weblate.org/create/billing/`) and `user_id=-1`. Existing
 service/customer associations and customer origins are preserved.
 
+### Former Hosted customers
+
+For a terminated billing, a processed payment transferred to a Dedicated or
+Support subscription still identifies the payer. When all linked subscriptions
+belong to independent Dedicated or Support services for that payer, the
+website creates one separate terminated Hosted service on the existing
+customer. Reusing an existing shared service requires a single matching service.
+For a payer with a different origin and an independent Dedicated or Support
+subscription, the website reuses a matching shared service or creates a
+separate Hosted service if the historical payments have no subscription link.
+Conflicting billing tags, multiple payers or competing service claims still
+require review.
+
+The website stores the migration reason and related service IDs and categories
+in its own snapshot metadata. Hosted sends the usual snapshot. Subsequent
+snapshots preserve the migration marker, including after reactivation and
+deletion. State, plan and usage continue to synchronize for every customer
+origin. Workspace administrators receive no customer ownership through this
+service. Website owners can manage other owners and invitations unless another
+ordinary Hosted workspace manages the customer's access. Checkout, settlement
+and recurrence retain their existing origin checks.
+
+### Payment reference validation
+
 First registration uses `payment_ids` to establish the association. For a
 newer snapshot on an already linked service, the website checks only the
 explicitly referenced processed payments against the linked customer. Missing
@@ -150,7 +174,8 @@ The producer must deliver administrator removals using complete snapshots and
 synchronize linked terminated billings. Hosted retains deletion snapshots until
 the website acknowledges revocation or confirms that the billing was unlinked.
 
-Newly reported Hosted administrators become website customer owners. When the
+Except for the historical migrations described above, newly reported Hosted
+administrators become website customer owners. When the
 last linked workspace removes an administrator, the website removes their
 ownership, including an owner entry previously added on the website.
 Unrelated owners and administrator IDs unchanged between snapshots are left
@@ -288,9 +313,11 @@ before merging customers or selecting legacy exceptions.
 )
 ```
 
-The report also supports `--format=text` and `--format=json`. It reads local
-records without contacting the provider. Keep all formats private because they
-contain payment UUIDs. For each attempt, the report shows the latest
+Both private HTML reports link payment UUIDs to the website admin and
+billing IDs to Hosted. The payment report also supports `--format=text`
+and `--format=json`. It reads local records without contacting the provider.
+Keep all formats private because they contain payment UUIDs.
+For each attempt, the report shows the latest
 `PROCESSED` Hosted payment created later for the same billing, if any.
 Cleanup cancels superseded unstarted checkouts without waiting 90 days.
 A later purchase alone never closes a pending, recurring or invoice-linked
@@ -362,6 +389,46 @@ run with website compatibility enabled. For final verification, pause Hosted
 checkout, disable website compatibility, enable snapshots, wait for the full
 sync, and transfer a fresh inventory. Verification blocks while compatibility
 is enabled.
+
+Review each `historical_migration` association before synchronization. Check
+the payer, origin, migration reason and related services. The Hosted service
+ID appears after registration. Verify that the acknowledged service remains
+terminated and has no Hosted administrator grants. The existing Dedicated or
+Support service, its subscription and customer owners should remain unchanged.
+
+A blocking `customer_origin` finding means the proposed or linked customer
+cannot process Hosted payments. Compare the billing ID and historical payer
+with the customer's subscriptions and invoices. For a completed migration,
+confirm that the Hosted billing is terminated and that the Dedicated or
+Support service belongs to the same customer. Correct missing or incorrect
+links before registration. For continuing Hosted service, confirm the payer
+with the account owner and correct the association to the existing customer
+with Hosted origin. If already registered, review the website service link
+as well. Editing payment references alone cannot replace a linked customer.
+Do not change a shared customer's origin or move unrelated invoices to clear
+the finding. If no compatible payer is confirmed, keep checkout paused.
+After correction, resynchronize, export a fresh inventory and require
+`hosted_cutover verify` to succeed before reopening checkout.
+
+Both audit and verification block on `migration_reactivated` for active or
+trial migrated billings. Check the billing with the customer and review the
+current website owners, invitations and access to all related services.
+Correct an unintended reactivation in Hosted. For an intended return, resolve
+any separate `customer_origin` finding and agree on the customer association
+and ownership with the account owner before changing it. Keep the migration
+marker until that review is complete. Resynchronize, export a fresh inventory
+and rerun verification. An acknowledged snapshot alone does not clear this
+finding.
+
+The audit and private reconciliation report list `migration_obligations` for
+these customers, including open invoices and attempts outside the Hosted
+origin inventory. Explicit billing IDs, service and subscription references,
+and linked invoices identify the responsible service. The report leaves
+payment and invoice metadata unchanged. Dedicated, Support and verified
+donation obligations need no Hosted legacy exception. A donation subscription
+alone cannot establish a Hosted migration. Hosted obligations still require review.
+A customer match alone or conflicting links produce a blocking
+`ambiguous_obligation` even if the payment was listed for legacy access.
 
 For established services, missing or unprocessed historical references are
 warnings. An unavailable recurring payment on a non-terminated billing blocks

@@ -1,4 +1,4 @@
-{% load l10n %}
+{% load hosted_reports l10n %}
 
 {% localize off %}
   <!DOCTYPE html>
@@ -43,8 +43,18 @@
             <tbody>
               {% for item in payments %}
                 <tr data-action="{{ item.action }}">
-                  <td>{{ item.age_days }} days old<small>{{ item.created }}</small><code>{{ item.payment }}</code>{{ item.amount }} {{ item.currency }}</td>
-                  <td>{{ item.kind }}{% if item.billing != None %}<small>Billing {{ item.billing }}</small>{% endif %}</td>
+                  <td>{{ item.age_days }} days old<small>{{ item.created }}</small><code>{{ item.payment|payment_link }}</code>{{ item.amount }} {{ item.currency }}</td>
+                  <td>
+                    {{ item.kind }}
+                    {% if item.obligation %}
+                      <small>{{ item.obligation.responsibility }}{% if item.obligation.service %} · service {{ item.obligation.service }}{% endif %}</small>
+                    {% endif %}
+                    {% if item.billing != None %}
+                      <small>Billing {{ item.billing|billing_link }}</small>
+                    {% elif item.obligation.billing %}
+                      <small>Billing {{ item.obligation.billing|billing_link }}</small>
+                    {% endif %}
+                  </td>
                   <td>
                     <a href="{{ item.customer_url }}"
                        rel="noreferrer">{{ item.customer }} · {{ item.name|default:"Unnamed" }}</a>
@@ -67,7 +77,7 @@
                     {% endif %}
                     {% if item.later_payment %}
                       <small>Later processed purchase · {{ item.later_created }}{% if item.later_plan %} · plan {{ item.later_plan }}{% endif %}</small>
-                      <code>{{ item.later_payment }}</code>
+                      <code>{{ item.later_payment|payment_link }}</code>
                     {% endif %}
                     <small>Legacy candidate {{ item.legacy_candidate|yesno:"yes,no" }}</small>
                   </td>

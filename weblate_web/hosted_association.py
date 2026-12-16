@@ -4,14 +4,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from django.db.models import Q
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.models import Service, ServiceKind, Subscription
-from weblate_web.payments.models import Payment
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -105,12 +106,46 @@ def historical_payments(billing: int, references: list[UUID]) -> dict[UUID, Paym
     return payments
 
 
+MIGRATION_CATEGORIES = (ServiceCategory.DEDICATED, ServiceCategory.SUPPORT)
+
+
+class RelatedService(TypedDict):
+    service: int
+    category: str
+
+
+class HistoricalMigration(TypedDict):
+    reason: str
+    services: list[RelatedService]
+
+
+class Association(NamedTuple):
+    service: Service | None
+    customer: int | None
+    migration: HistoricalMigration | None = None
+
+
+def independent_services(customer_id: int) -> list[RelatedService]:
+    return [
+        RelatedService(service=service, category=ServiceCategory(category).name)
+        for service, category in Subscription.objects.filter(
+            service__customer_id=customer_id,
+            service__kind=ServiceKind.SERVICE,
+            service__hosted_billing__isnull=True,
+            package__category__in=MIGRATION_CATEGORIES,
+        )
+        .values_list("service_id", "package__category")
+        .order_by("service_id", "package__category")
+        .distinct()
+    ]
+
+
 def historical_service(
-    billing: int, references: list[UUID]
-) -> tuple[Service | None, int | None]:
+    billing: int, references: list[UUID], *, terminated: bool
+) -> Association:
     payments = historical_payments(billing, references)
     if not payments:
-        return None, None
+        return Association(None, None)
 
     for payment in payments.values():
         tag = payment.extra.get("billing") if isinstance(payment.extra, dict) else None
@@ -146,12 +181,40 @@ def historical_service(
         subscription.service_id: subscription.service
         for subscription in subscriptions.values()
     }
-    if len(services) > 1 or any(
-        subscription.package.category != ServiceCategory.SHARED
-        or subscription.service.kind != ServiceKind.SERVICE
-        or subscription.service.customer_id != customer_id
-        or subscription.service.hosted_billing is not None
-        for subscription in subscriptions.values()
+    categories = {sub.package.category for sub in subscriptions.values()}
+    compatible = all(
+        service.kind == ServiceKind.SERVICE
+        and service.customer_id == customer_id
+        and service.hosted_billing is None
+        for service in services.values()
+    )
+    if (
+        compatible
+        and terminated
+        and categories
+        and categories.issubset(MIGRATION_CATEGORIES)
+    ):
+        # A transferred payment still identifies the payer. Its new subscription
+        # must never receive the former workspace's Hosted snapshots.
+        return Association(
+            None,
+            customer_id,
+            {
+                "reason": "service_conflict",
+                "services": independent_services(customer_id),
+            },
+        )
+    service = next(iter(services.values()), None)
+    if (
+        not compatible
+        or len(services) > 1
+        or categories - {ServiceCategory.SHARED}
+        or (
+            service
+            and service.subscription_set.filter(
+                package__category__in=MIGRATION_CATEGORIES
+            ).exists()
+        )
     ):
         raise HostedAssociationConflict(
             "service_conflict",
@@ -159,4 +222,13 @@ def historical_service(
             customer_id=customer_id,
             payment_ids=sorted(map(str, payments)),
         )
-    return next(iter(services.values()), None), customer_id
+    if (
+        terminated
+        and not Customer.objects.filter(pk=customer_id, origin=HOSTED_ORIGIN).exists()
+    ):
+        related = independent_services(customer_id)
+        if related:
+            return Association(
+                service, customer_id, {"reason": "customer_origin", "services": related}
+            )
+    return Association(service, customer_id)

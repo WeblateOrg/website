@@ -209,7 +209,14 @@ class ReconciliationTest(TestCase):
             self.assertEqual(item["later_payment"], str(later.pk))
             self.assertEqual(item["later_plan"], 2)
         self.assertIn(str(later.pk), self.report("text", "payments"))
-        self.assertIn(str(later.pk), self.report("html", "payments"))
+        html = self.report("html", "payments")
+        for payment in (checkout, renewal, later):
+            self.assertIn(
+                f'href="https://weblate.org/admin/payments/payment/{payment.pk}/change/"',
+                html,
+            )
+        self.assertIn('href="https://hosted.weblate.org/billing/42/"', html)
+        self.assertNotIn("/billing/None/", html)
         checkout.refresh_from_db()
         self.assertEqual(checkout.state, Payment.NEW)
         renewal.created = timezone.now() - timedelta(days=100)
@@ -310,6 +317,13 @@ class ReconciliationTest(TestCase):
         self.assertIn("Repeat crosses payers", group["payments"][1]["flags"])
         html = self.report("html")
         self.assertEqual(html.count("<main>"), 1)
+        self.assertEqual(
+            html.count(
+                f'href="https://weblate.org/admin/payments/payment/{self.first.pk}/change/"'
+            ),
+            2,
+        )
+        self.assertIn('href="https://hosted.weblate.org/billing/42/"', html)
         self.assertIn("&lt;Alice&gt;", html)
         self.assertNotIn("<Alice>", html)
         self.assertIn(self.left.get_absolute_url(), html)
