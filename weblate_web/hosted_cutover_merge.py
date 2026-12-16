@@ -70,11 +70,9 @@ class CutoverMerge:
             raise CommandError("Resolve conflicting billing evidence before merging.")
         return row
 
-    def historical_ids(self, row: dict[str, Any], customers: set[int]) -> set[str]:
+    def historical_ids(self, references: list[UUID], customers: set[int]) -> set[str]:
         try:
-            payments = validated_history(
-                self.billing, [UUID(key) for key in row["references"]]
-            )
+            payments = validated_history(self.billing, references)
         except HostedAssociationConflict as exc:
             raise CommandError(f"Resolve the historical conflict: {exc}") from exc
         if {payment.customer_id for payment in payments.values()} != customers:
@@ -104,7 +102,11 @@ class CutoverMerge:
     def review(
         self, source: Customer, target: Customer, *, apply: bool
     ) -> list[RelatedService]:
-        row = self.billing_row(apply=apply)
+        try:
+            row = self.billing_row(apply=apply)
+            references = [UUID(key) for key in row["references"]]
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
         customers = {source.pk, target.pk}
         if apply:
             services = list(
@@ -140,7 +142,7 @@ class CutoverMerge:
         if apply:
             payments = payments.select_for_update()
         records = list(payments.values_list("pk", "state", "extra"))
-        ids = self.historical_ids(row, customers)
+        ids = self.historical_ids(references, customers)
         if set(row["received"]) - ids:
             raise CommandError(
                 "Reconcile the successful payment events before merging."
