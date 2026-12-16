@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from django.conf import settings
 from django.db.models import CharField, Exists, OuterRef, Q, Value
@@ -19,6 +19,7 @@ from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
+from weblate_web.models import Service, Subscription
 from weblate_web.utils import (
     AUTO_ORIGIN,
     FOSDEM_ORIGIN,
@@ -28,6 +29,7 @@ from weblate_web.utils import (
 )
 
 from .backends import BACKENDS
+from .cleanup_invoices import CANCEL_AGED, CANCEL_MERGED, RENEWAL_KEYS, metadata_id
 from .models import CustomerFollowUp, Payment
 
 if TYPE_CHECKING:
@@ -60,6 +62,8 @@ class Disposition(StrEnum):
     CANCEL = "Cancel superseded checkout"
     CANCEL_REPEAT = "Cancel stale recurring attempt"
     CANCEL_FIO = "Cancel historical bank transfer"
+    MERGED = CANCEL_MERGED
+    AGED = CANCEL_AGED
     PROFORMA = "Expire overdue Hosted pro forma"
     DRAFT = "Expire overdue Hosted draft"
     DUPLICATE = "Cancel redundant invoice checkout"
@@ -174,15 +178,128 @@ def invoice_status(payment: Payment, invoice: Invoice, today: date) -> str:
     return "Overdue" if invoice.due_date <= today else "Outstanding"
 
 
-def invoice_evidence(payment: Payment, today: date) -> tuple[str, str]:
+class InvoiceEvidence(NamedTuple):
+    kind: str = ""
+    status: str = ""
+    overdue_days: int | None = None
+
+
+def invoice_evidence(payment: Payment, today: date) -> InvoiceEvidence:
     invoice = payment.paid_invoice or payment.draft_invoice
     if invoice:
-        return invoice.get_kind_display(), invoice_status(payment, invoice, today)
+        status = invoice_status(payment, invoice, today)
+        days = (today - invoice.due_date).days if status == "Overdue" else None
+        return InvoiceEvidence(invoice.get_kind_display(), status, days)
     if payment.invoice or "invoice" in payment.extra:
-        return "", "Historical reference without invoice"
+        return InvoiceEvidence(status="Historical reference without invoice")
     if "hosted_renewal" in payment.extra or "subscription_upgrade" in payment.extra:
-        return "", "Renewal or upgrade without invoice"
-    return "", ""
+        return InvoiceEvidence(status="Renewal or upgrade without invoice")
+    return InvoiceEvidence()
+
+
+def renewal_reference(payment: Payment) -> tuple[str, str, int | None] | None:
+    invoice = payment.paid_invoice or payment.draft_invoice
+    document = invoice.extra if invoice else {}
+    first = RENEWAL_KEYS.intersection(payment.extra)
+    second = RENEWAL_KEYS.intersection(document)
+    if not first and not second:
+        return None
+    source = (
+        "Payment and invoice" if first and second else "Payment" if first else "Invoice"
+    )
+    metadata = document | payment.extra
+    keys = first | second
+    if len(keys) != 1 or any(
+        field in document
+        and field in payment.extra
+        and document[field] != payment.extra[field]
+        for field in keys | {"service", "billing"}
+    ):
+        return source, "Conflicting metadata", None
+    key = next(iter(keys))
+    reference = metadata[key]
+    if key == "subscription" and isinstance(reference, str) and reference:
+        return source, "New subscription purchase", None
+    if key == "hosted_renewal":
+        reference = metadata.get("service") if reference is True else None
+    return source, key, metadata_id(reference)
+
+
+def renewal_status(
+    payment: Payment,
+    key: str,
+    pk: int,
+    services: dict[int, Service],
+    subscriptions: dict[int, Subscription],
+) -> str:
+    invoice = payment.paid_invoice or payment.draft_invoice
+    service: Service | None
+    if key in {"subscription", "subscription_upgrade"}:
+        subscription = subscriptions.get(pk)
+        if not subscription:
+            return "Missing subscription"
+        service = subscription.service
+    else:
+        subscription = None
+        service = services.get(pk)
+        if not service:
+            return "Missing service"
+    if service.customer_id != payment.customer_id or (
+        invoice and invoice.customer_id != payment.customer_id
+    ):
+        return "Customer mismatch"
+    if subscription:
+        return (
+            "Active subscription" if subscription.active() else "Expired subscription"
+        )
+    if key == "hosted_renewal":
+        billing = payment.extra.get(
+            "billing", invoice.extra.get("billing") if invoice else None
+        )
+        if not service.hosted_billing or service.hosted_billing != metadata_id(billing):
+            return "Billing mismatch"
+    state = service.hosted_snapshot.get("state")
+    known = isinstance(state, str) and state in {"active", "trial", "terminated"}
+    return f"Service {state}" if known else "Linked service"
+
+
+def renewal_evidence(payments: list[Payment]) -> dict[Payment, str]:
+    """Resolve protected Hosted references in batches for read-only diagnostics."""
+    refs = {
+        payment: ref
+        for payment in payments
+        if getattr(payment, "hosted_origin", False)
+        and (ref := renewal_reference(payment))
+    }
+    services = Service.objects.in_bulk(
+        {
+            pk
+            for _, key, pk in refs.values()
+            if key in {"hosted_renewal", "donation_service"} and pk
+        }
+    )
+    subscriptions = Subscription.objects.select_related("service").in_bulk(
+        {
+            pk
+            for _, key, pk in refs.values()
+            if key in {"subscription", "subscription_upgrade"} and pk
+        }
+    )
+    labels = {
+        "subscription": "Subscription renewal",
+        "subscription_upgrade": "Subscription upgrade",
+        "donation_service": "Donation",
+        "hosted_renewal": "CRM renewal",
+    }
+    results = {}
+    for payment, (source, key, pk) in refs.items():
+        label = f"{source} / {labels.get(key, key)}"
+        if pk is None:
+            results[payment] = label + (" / Invalid reference" if key in labels else "")
+            continue
+        status = renewal_status(payment, key, pk, services, subscriptions)
+        results[payment] = f"{label} / {status}"
+    return results
 
 
 def settlement_reason(payment: Payment) -> str:
@@ -250,8 +367,9 @@ class CleanupReport:
         later: Payment | None,
         action: str,
         exclusion: str | None,
+        renewal: str,
     ) -> None:
-        self.record_invoices(payment, later)
+        self.record_invoices(payment, later, renewal)
         if payment.draft_invoice_id and getattr(payment, "hosted_origin", False):
             self.groups["Hosted invoice decisions"][
                 f"{backend_label(payment)} / {action}"
@@ -289,8 +407,19 @@ class CleanupReport:
             origin = ORIGINS.get(payment.customer.origin, "Other")
             self.groups["Recurring exclusions"][f"{origin} / {exclusion}"] += 1
 
-    def record_invoices(self, payment: Payment, later: Payment | None) -> None:
-        kind, status = invoice_evidence(payment, self.now.date())
+    def record_invoices(
+        self, payment: Payment, later: Payment | None, renewal: str
+    ) -> None:
+        kind, status, days = invoice_evidence(payment, self.now.date())
+        if renewal:
+            detail = status
+            if days is not None:
+                detail = f"{age_band(days)} overdue" if days else "Due today"
+            document = f"{kind} / {detail}" if kind else "No invoice"
+            purchase = "Later purchase" if later else "No later purchase"
+            self.groups["Hosted renewal evidence"][
+                f"{renewal} / {document} / {purchase}"
+            ] += 1
         if not status:
             return
         label = f"{kind} / {status}" if kind else status

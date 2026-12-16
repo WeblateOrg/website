@@ -23,6 +23,7 @@ from django.utils import timezone
 from django.utils.http import http_date
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.crm.models import Interaction
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import Package, Service, Subscription
@@ -36,6 +37,7 @@ from weblate_web.utils import (
 
 from .backends import FioBank, PaymentError, ThePay2Card
 from .cleanup import CANCEL, apply_result, manual_candidate
+from .cleanup_invoices import CANCEL_AGED, CANCEL_MERGED, CANCEL_PROFORMA
 from .models import Customer, Payment, ThePayNotification
 
 
@@ -830,6 +832,61 @@ class CleanupTest(CleanupTestCase):
             self.assertEqual(payment.details, {"proforma": reference})
             self.assertIn("Inspected: 0", self.cleanup())
 
+    def test_merged_historical_fio(self) -> None:
+        with TemporaryDirectory() as root, self.settings(PAYMENT_FAKTURACE=root):
+            directory = Path(root) / "proforma"
+            directory.mkdir()
+            for number in range(2):
+                reference = f"P20230000{number}"
+                self.pending(900, backend="fio-bank", invoice=reference)
+                document = directory / f"{reference}.ini"
+                document.write_text(f"[invoice]\ncontact=web-{self.customer.pk}\n")
+                survivor = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+                with patch("django.db.models.fields.files.FieldFile.save"):
+                    survivor.merge(self.customer)
+                self.customer = survivor
+            with self.assertNumQueries(3):
+                preview = self.cleanup(apply=False, verbosity=2)
+            self.assertIn(f"{CANCEL_MERGED}: 2", preview)
+            marker = document.with_suffix(".paid")
+            marker.write_text("partial")
+            result = self.cleanup()
+            self.assertIn("Historical payment marker found", result)
+            self.assertIn(f"{CANCEL_MERGED}: 1", result)
+            marker.unlink()
+            payment = Payment.objects.get(state=Payment.PENDING)
+            survivor.interaction_set.all().delete()
+            self.assertEqual(
+                apply_result(payment, CANCEL_MERGED, "", self.now),
+                "Changed during cleanup",
+            )
+            self.assertIn("Conflicting historical customer", self.cleanup())
+            self.assertEqual(Payment.objects.get(pk=payment.pk).state, Payment.PENDING)
+
+    def test_unverified_historical_customer(self) -> None:
+        other = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+        with TemporaryDirectory() as root, self.settings(PAYMENT_FAKTURACE=root):
+            directory = Path(root) / "proforma"
+            directory.mkdir()
+            for number, (owner, origin, source) in enumerate(
+                (
+                    (self.customer, Interaction.Origin.MERGE, other.pk),
+                    (other, Interaction.Origin.MERGE, 987654),
+                    (self.customer, Interaction.Origin.MANUAL_NOTE, 987655),
+                    (self.customer, Interaction.Origin.MERGE, "987656"),
+                )
+            ):
+                owner.interaction_set.create(
+                    origin=origin, details={"merged_customer_id": source}
+                )
+                reference = f"P20230000{number}"
+                self.pending(900, backend="fio-bank", invoice=reference)
+                (directory / f"{reference}.ini").write_text(
+                    f"[invoice]\ncontact=web-{source}\n"
+                )
+            self.assertIn("Conflicting historical customer: 4", self.cleanup())
+            self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 4)
+
     def test_historical_fio_exclusions(self) -> None:
         reference = "P202300001"
         details: dict[str, Any]
@@ -904,6 +961,199 @@ class InvoiceCleanupTest(CleanupTestCase):
             due_date=self.now.date() - timedelta(days=days),
             **kwargs,
         )
+
+    def test_proforma_thresholds(self) -> None:
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        for days, later in product((89, 90, 364, 365), (False, True)):
+            with self.subTest(days=days, later=later):
+                invoice = self.overdue_invoice(InvoiceKind.PROFORMA, days)
+                payment = self.pending(
+                    500,
+                    backend="fio-bank",
+                    draft_invoice=invoice,
+                    extra={"billing": 42 if later else 43},
+                )
+                self.cleanup()
+                payment.refresh_from_db()
+                if days >= (90 if later else 365):
+                    self.assertEqual(payment.state, Payment.CANCELLED)
+                    self.assertEqual(
+                        payment.details["cleanup_reason"],
+                        CANCEL_PROFORMA if later else CANCEL_AGED,
+                    )
+                else:
+                    self.assertEqual(payment.state, Payment.PENDING)
+
+    def test_aged_initial_purchase(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.PROFORMA, 365)
+        payment = self.pending(400, backend="fio-bank", draft_invoice=invoice)
+        self.assertIn(f"{CANCEL_AGED}: 1", self.cleanup(apply=False))
+        self.assertTrue(unpaid_invoices(Q(pk=invoice.pk)).exists())
+        self.cleanup()
+        self.assertIn("Inspected: 0", self.cleanup())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.CANCELLED)
+        self.assertTrue(invoice.hosted_checkout_expired)
+        self.assertFalse(unpaid_invoices(Q(pk=invoice.pk)).exists())
+        for _ in range(2):
+            FioBank.reconcile_bank_transfer(
+                {
+                    "variable_symbol": invoice.number,
+                    "amount": Decimal(10),
+                    "transaction_id": 46,
+                    "date": self.now.date(),
+                },
+                "EUR",
+            )
+        self.assertEqual(self.customer.followups.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_proforma_revalidation(self) -> None:
+        invoice = self.overdue_invoice(InvoiceKind.PROFORMA, 365)
+        payment = self.pending(
+            400, backend="fio-bank", draft_invoice=invoice, extra={"billing": 42}
+        )
+        Invoice.objects.filter(pk=invoice.pk).update(
+            due_date=self.now.date() - timedelta(days=100)
+        )
+        self.assertEqual(
+            apply_result(payment, CANCEL_AGED, "", self.now), "Changed during cleanup"
+        )
+        later = self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        Payment.objects.filter(pk=later.pk).update(state=Payment.CANCELLED)
+        self.assertEqual(
+            apply_result(payment, CANCEL_PROFORMA, "", self.now, later),
+            "Changed during cleanup",
+        )
+        invoice.save(update_fields=["due_date"])
+        Payment.objects.filter(pk=payment.pk).update(details={"transaction": {}})
+        self.assertEqual(
+            apply_result(payment, CANCEL_AGED, "", self.now), "Changed during cleanup"
+        )
+        self.assertIn("Review settlement", self.cleanup())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PENDING)
+
+    def test_aged_proforma_exclusions(self) -> None:
+        for extra in (
+            {"billing": None},
+            {"billing": "malformed"},
+            {"hosted_renewal": True},
+        ):
+            self.pending(
+                400,
+                backend="fio-bank",
+                draft_invoice=self.overdue_invoice(InvoiceKind.PROFORMA, 365),
+                extra=extra,
+            )
+        for invoice in (
+            self.overdue_invoice(InvoiceKind.PROFORMA, 365, extra={"billing": 2}),
+            self.overdue_invoice(InvoiceKind.PROFORMA, 365, extra={"subscription": 42}),
+            self.overdue_invoice(InvoiceKind.PROFORMA, 365, prepaid=True),
+            self.overdue_invoice(InvoiceKind.PROFORMA, 365, fully_credited=True),
+        ):
+            self.pending(
+                400, backend="fio-bank", draft_invoice=invoice, extra={"billing": 1}
+            )
+        original = self.overdue_invoice(InvoiceKind.PROFORMA, 365)
+        self.overdue_invoice(InvoiceKind.INVOICE, parent=original)
+        self.pending(400, backend="fio-bank", draft_invoice=original)
+        self.assertIn("Retain or review: 8", self.cleanup())
+        self.assertEqual(Payment.objects.filter(state=Payment.PENDING).count(), 8)
+
+    def test_renewal_evidence(self) -> None:
+        Package.objects.create(name="community", price=0)
+        service = Service.objects.create(
+            customer=self.customer,
+            hosted_billing=42,
+            hosted_snapshot={"state": "terminated"},
+        )
+        subscription = Subscription.objects.create(
+            service=service,
+            package=Package.objects.create(
+                name="hosted:10k", price=10, category=ServiceCategory.SHARED
+            ),
+            expires=self.now - timedelta(days=1),
+        )
+        other = Service.objects.create(
+            customer=Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        )
+        metadata = {"hosted_renewal": True, "service": service.pk, "billing": 42}
+        self.checkout(
+            400,
+            draft_invoice=self.overdue_invoice(InvoiceKind.DRAFT, 365, extra=metadata),
+            extra=metadata,
+        )
+        self.checkout(
+            400,
+            draft_invoice=self.overdue_invoice(
+                InvoiceKind.PROFORMA,
+                365,
+                extra={"subscription_upgrade": subscription.pk},
+            ),
+        )
+        for extra in (
+            {"subscription": subscription.pk},
+            {"subscription": "private-package"},
+            {"donation_service": other.pk},
+            {"subscription": 987654},
+            {"donation_service": None},
+            {"subscription": True},
+            {**metadata, "billing": 43},
+            {**metadata, "service": 987654},
+            {**metadata, "subscription": subscription.pk},
+        ):
+            self.checkout(400, extra=extra)
+        self.checkout(1, state=Payment.PROCESSED, extra={"billing": 42})
+        with self.assertNumQueries(4):
+            preview = self.cleanup(apply=False, verbosity=2)
+        for label in (
+            "Payment and invoice / CRM renewal / Service terminated / Draft / 1-2 years overdue / Later purchase",
+            "Invoice / Subscription upgrade / Expired subscription",
+            "Payment / Subscription renewal / Expired subscription",
+            "Payment / New subscription purchase",
+            "Payment / Donation / Customer mismatch",
+            "Payment / Subscription renewal / Missing subscription",
+            "Payment / Donation / Invalid reference",
+            "Payment / Subscription renewal / Invalid reference",
+            "Payment / CRM renewal / Billing mismatch",
+            "Payment / CRM renewal / Missing service",
+            "Payment / Conflicting metadata",
+        ):
+            self.assertIn(label, preview)
+        self.assertNotIn("private-package", preview)
+        self.assertNotIn("Hosted renewal evidence", self.cleanup())
+        self.assertEqual(Payment.objects.filter(state=Payment.NEW).count(), 11)
+
+    def test_renewal_invoice_status_precedes_overdue_age(self) -> None:
+        draft = self.overdue_invoice(InvoiceKind.DRAFT)
+        self.overdue_invoice(InvoiceKind.INVOICE, parent=draft)
+        paid = self.overdue_invoice(InvoiceKind.INVOICE)
+        self.checkout(1, state=Payment.PROCESSED, paid_invoice=paid)
+        for invoice in (
+            draft,
+            paid,
+            self.overdue_invoice(InvoiceKind.INVOICE, prepaid=True),
+            self.overdue_invoice(InvoiceKind.INVOICE, fully_credited=True),
+            self.overdue_invoice(InvoiceKind.INVOICE, uncollectible=True),
+            self.overdue_invoice(InvoiceKind.DRAFT, 0),
+            self.overdue_invoice(InvoiceKind.DRAFT, -1),
+        ):
+            self.checkout(draft_invoice=invoice, extra={"subscription": "package"})
+        report = self.cleanup(apply=False, verbosity=2)
+        for label in (
+            "Draft / Superseded",
+            "Invoice / Paid through another payment",
+            "Invoice / Paid or prepaid",
+            "Invoice / Credited or corrected",
+            "Invoice / Uncollectible",
+            "Draft / Due today",
+            "Draft / Outstanding",
+        ):
+            self.assertIn(
+                f"New subscription purchase / {label} / No later purchase", report
+            )
+        self.assertNotIn("days overdue / No later purchase", report)
 
     def test_expired_proforma_late_transfer(self) -> None:
         invoice = self.overdue_invoice(InvoiceKind.PROFORMA)

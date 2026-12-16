@@ -98,6 +98,8 @@ class ReconciliationTest(TestCase):
             extra={"billing": 42},
             details={"response": {"state": "waiting_for_payment"}},
         )
+        pending.extra["subscription_upgrade"] = 987654
+        pending.save(update_fields=["extra"])
         pending.customer.followups.create(
             follow_up_at=timezone.now(),
             details={"settlement_review_payment": str(pending.pk)},
@@ -120,6 +122,9 @@ class ReconciliationTest(TestCase):
         self.assertEqual(purchase["kind"], "Initial purchase")
         self.assertIsNone(purchase["billing"])
         attempt = by_id[str(pending.pk)]
+        self.assertEqual(
+            attempt["renewal"], "Payment / Subscription upgrade / Missing subscription"
+        )
         self.assertTrue(attempt["notification_queued"])
         self.assertTrue(attempt["crm_followup"])
         self.assertEqual(attempt["expected_customer"], self.left.pk)
@@ -128,6 +133,7 @@ class ReconciliationTest(TestCase):
         html = self.report("html", "payments")
         self.assertIn("&lt;Alice&gt;", html)
         self.assertIn(self.left.get_absolute_url(), html)
+        self.assertIn(attempt["renewal"], html)
         self.assertIn("Notification queued", html)
         self.assertIn("CRM follow-up recorded", html)
         pending.refresh_from_db()
@@ -136,6 +142,40 @@ class ReconciliationTest(TestCase):
         pending.save(update_fields=["state"])
         with self.assertRaisesMessage(CommandError, "Payment changed"):
             self.report(mode="payments")
+
+    def test_overdue_days_only_for_overdue_invoices(self) -> None:
+        self.second.delete()
+        due = timezone.now().date() - timedelta(days=30)
+        for paid in (True, False):
+            invoice = Invoice.objects.create(
+                kind=InvoiceKind.INVOICE,
+                customer=self.left,
+                category=ServiceCategory.SHARED,
+                due_date=due,
+            )
+            payment = Payment.objects.create(
+                customer=self.left,
+                amount=10,
+                paid_invoice=invoice if paid else None,
+                draft_invoice=None if paid else invoice,
+            )
+            self.data["outstanding"].append(
+                {
+                    "payment": str(payment.pk),
+                    "state": "new",
+                    "customer": self.left.pk,
+                    "billing": None,
+                    "legacy_candidate": False,
+                }
+            )
+        rows = json.loads(self.report(mode="payments"))["payments"]
+        self.assertEqual(
+            {row["invoice_status"]: row["overdue_days"] for row in rows},
+            {"Paid or prepaid": None, "Overdue": 30},
+        )
+        html = self.report("html", "payments")
+        self.assertEqual(html.count(f"Due {due}"), 2)
+        self.assertEqual(html.count("30 days overdue"), 1)
 
     def test_review_superseded_checkouts(self) -> None:
         self.second.delete()

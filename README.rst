@@ -252,7 +252,10 @@ The summary counts each inspected payment once. Verbose output groups the
 same candidates by origin and age, highlights unused checkouts at least a
 year old, and breaks down invoice status and recurring attempts. The exception
 counts can overlap. A missing backend on a pending payment needs investigation.
-An overdue pro forma alone does not establish that a payment expired.
+The Hosted renewal breakdown shows where the renewal metadata came from,
+the linked service or subscription status, invoice type, time past due and
+whether a later purchase exists. The other age groups use payment creation
+dates. Cleanup leaves protected renewals for manual review.
 
 The invoice breakdown separates attempts with a later processed Hosted
 purchase from those without one and groups them by origin, backend, invoice
@@ -295,18 +298,27 @@ For pending Hosted FIO transfers at least 730 days old, cleanup checks the
 original Fakturace archive under ``PAYMENT_FAKTURACE/proforma``. Mount the
 complete archive, including payment markers. Cleanup requires a matching
 historical pro forma and customer and no current invoice, transaction or
-payment marker. The old importer wrote a ``.paid`` marker even for partial
-transfers. Missing documents, unreadable archives and inconsistent
-references require review. Cancellation preserves the payment and reference.
+payment marker. A former customer ID qualifies only when a CRM merge record
+on the surviving payment customer identifies that exact ID and the former
+customer no longer exists. This also covers successive merges. The summary
+counts verified merges separately from direct matches. The old importer
+wrote a ``.paid`` marker even for partial transfers. Missing documents,
+unreadable archives and inconsistent references require review.
+Cancellation preserves the payment and reference.
 
 Overdue Hosted invoices
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 After 90 days overdue, an unpaid Hosted pro forma bank transfer can expire
-when a later processed purchase identifies the same billing. An overdue draft
-can expire without a later purchase. Cleanup preserves the invoice and marks
-the checkout cancelled. Bank statement processing records a late transfer
-against an expired pro forma for CRM follow-up without creating a payment.
+when a later processed purchase identifies the same billing. Without that
+evidence the threshold is 365 days past the invoice due date, including for
+initial checkouts without a billing ID. The summary and the cancelled
+payment's ``cleanup_reason`` distinguish these rules. Both require an eligible
+pending FIO transfer without settlement evidence, competing attempts or a
+successor invoice. A draft can expire after 90 days overdue without a later
+purchase. Cleanup preserves the invoice and marks the checkout cancelled.
+Bank statement processing records a late transfer against an expired
+pro forma for CRM follow-up without creating a payment.
 Review the receipt manually, including the amount, currency and service period.
 
 Cleanup also closes unstarted redundant attempts on settled invoices. For

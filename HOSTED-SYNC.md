@@ -313,10 +313,21 @@ export a fresh inventory and rerun the cutover audit.
 For historical FIO references, set `PAYMENT_FAKTURACE` to the root of the
 complete Fakturace archive. Cleanup reads the `.ini` files and any `.paid`
 markers from `PAYMENT_FAKTURACE/proforma`. A missing archive or a payment
-marker requires review. Check the report for the invoice due date, cleanup action, settlement
-reason and CRM follow-up. Late transfers against expired Hosted pro formas
-go to CRM for manual review. Expired drafts and pro formas leave the unpaid
-inventory only when no open attempts remain.
+marker requires review. The archived customer must match the payment customer
+directly or through a CRM merge record on that customer identifying the
+deleted former customer. Investigate remaining conflicts manually.
+
+Eligible unpaid Hosted FIO pro formas expire 90 days past due with a later
+processed purchase on the same billing, or 365 days past due without one.
+The latter includes initial purchases without a billing ID. Check the private
+payment report for the due date, days overdue, cleanup action, settlement
+reason and CRM follow-up. Use the renewal evidence to inspect the metadata
+source and the linked service or subscription before resolving protected
+renewals manually. Verbose cleanup groups this evidence without identifiers.
+
+Late transfers against expired Hosted pro formas go to CRM for manual
+review. Expired drafts and pro formas leave the unpaid inventory only
+when no open attempts remain.
 
 For a missing backend, investigate bank and provider history first. Preview
 cancellation only for rows marked as manual candidates.
