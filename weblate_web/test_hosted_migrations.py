@@ -414,6 +414,83 @@ class HistoricalMigrationTest(TestCase):
             [item["code"] for item in report["findings"]], ["ambiguous_obligation"] * 3
         )
 
+    def test_new_subscription_drafts(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        support = Package.objects.create(
+            name="extended", category=ServiceCategory.SUPPORT, price=100
+        )
+        dedicated_draft, support_draft = [
+            Subscription.new_subscription_invoice(
+                kind=InvoiceKind.DRAFT, customer=self.customer, package=package
+            )
+            for package in (self.sub.package, support)
+        ]
+        original = list(Invoice.objects.order_by("pk").values())
+        report = Audit(verify=True).run(self.data)
+        self.assertFalse(report["findings"])
+        self.assertEqual(
+            {
+                item["invoice"]: item["responsibility"]
+                for item in report["migration_obligations"]
+            },
+            {str(dedicated_draft.pk): "Dedicated", str(support_draft.pk): "Support"},
+        )
+        for item in report["migration_obligations"]:
+            self.assertIsNone(item["service"])
+            self.assertIsNone(item["billing"])
+        self.assertEqual(list(Invoice.objects.order_by("pk").values()), original)
+
+    def test_new_subscription_draft_payment(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        draft = Subscription.new_subscription_invoice(
+            kind=InvoiceKind.DRAFT, customer=self.customer, package=self.sub.package
+        )
+        attempt = self.attempt(draft.extra, draft)
+        report = Audit(verify=True).run(self.data)
+        self.assertFalse(report["findings"])
+        self.assertEqual(
+            [item["responsibility"] for item in report["migration_obligations"]],
+            ["Dedicated", "Dedicated"],
+        )
+        attempt.extra = {**draft.extra, "billing": 42}
+        attempt.save(update_fields=["extra"])
+        report = Audit(verify=False).run(self.data)
+        self.assertEqual(
+            [item["code"] for item in report["findings"]], ["ambiguous_obligation"] * 2
+        )
+
+    def test_unverified_purchase_drafts(self) -> None:
+        add_subscription_past_payments(self.sub, self.payment)
+        self.register()
+        extra = {"subscription": self.sub.package.name, "service": None}
+        cases = [
+            (InvoiceKind.DRAFT, ServiceCategory.SUPPORT, extra),
+            (InvoiceKind.DRAFT, ServiceCategory.DEDICATED, {"subscription": "unknown"}),
+            (
+                InvoiceKind.DRAFT,
+                ServiceCategory.DEDICATED,
+                {**extra, "service": 999999},
+            ),
+            (InvoiceKind.DRAFT, ServiceCategory.DEDICATED, {**extra, "billing": 42}),
+            (
+                InvoiceKind.DRAFT,
+                ServiceCategory.DEDICATED,
+                {**extra, "hosted_renewal": True},
+            ),
+            (InvoiceKind.PROFORMA, ServiceCategory.DEDICATED, extra),
+        ]
+        for kind, category, metadata in cases:
+            Invoice.objects.create(
+                customer=self.customer, category=category, kind=kind, extra=metadata
+            )
+        report = Audit(verify=True).run(self.data)
+        self.assertEqual(
+            [item["code"] for item in report["findings"]],
+            ["ambiguous_obligation"] * len(cases),
+        )
+
     def test_obligations(self) -> None:
         add_subscription_past_payments(self.sub, self.payment)
         support = self.subscribe(ServiceCategory.SUPPORT)
