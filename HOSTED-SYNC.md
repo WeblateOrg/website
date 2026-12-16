@@ -157,6 +157,38 @@ Wait for a newer acknowledgement and check the destination customer ID in
 a fresh Hosted inventory. Repeat audit and verification. A reactivation
 requires operator review even after the website acknowledges the new state.
 
+### Resolving split payers before the first snapshot
+
+If `multiple_payers` prevents initial synchronization and CRM requires a
+synchronized service, use the website command below only after confirming
+both customers represent the same organization. It requires a terminated,
+unregistered local billing with exactly two processed payers. Only the
+destination may have independent Dedicated or Support subscriptions.
+Resolve competing billing claims and outstanding Hosted payments first.
+
+Pause Hosted checkout and keep the billing unchanged. Export the full
+version 3 inventory with `weblate hosted_cutover inventory --format=json`.
+Transfer it privately from Hosted. This file is unsigned and supplies the
+termination evidence, so use an unedited, trusted export less than 15 minutes
+old. An audit report cannot replace the inventory.
+
+```sh
+python manage.py hosted_cutover merge --hosted-inventory hosted-inventory.json \
+  --billing BILLING_ID --source FORMER_CUSTOMER_ID --target DESTINATION_CUSTOMER_ID
+```
+
+Review the dry run, especially the owners losing access and pending invitations
+to revoke. Confirm backups before repeating the command with `--apply`.
+This permanently merges the source into the destination, keeping only the
+destination's owners and invitations. It creates a separate terminated Hosted
+service without acknowledging a snapshot. Existing Dedicated and Support
+services retain their subscriptions.
+
+Export a fresh inventory and repeat the audit. Once snapshot synchronization
+is enabled, run `weblate sync_hosted_billings BILLING_ID`. Check the destination
+customer ID and acknowledgement in a new inventory and require a successful
+`hosted_cutover verify` before reopening checkout.
+
 ### Payment reference validation
 
 First registration uses `payment_ids` to establish the association. For a

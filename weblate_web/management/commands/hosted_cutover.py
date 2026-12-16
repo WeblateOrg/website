@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.template.loader import render_to_string
@@ -30,6 +31,7 @@ from weblate_web.hosted_association import (
     registration_evidence,
     validate_linked_payments,
 )
+from weblate_web.hosted_cutover_merge import CutoverMerge
 from weblate_web.hosted_obligations import WEBSITE_CATEGORIES, migration_obligations
 from weblate_web.hosted_payment_report import payment_report
 from weblate_web.hosted_reconciliation import reconciliation, unpaid_invoices
@@ -38,7 +40,7 @@ from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
 from weblate_web.models import HostedIdentity, Service
-from weblate_web.payments.models import Customer, Payment
+from weblate_web.payments.models import Customer, CustomerOwnerInvitation, Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
 if TYPE_CHECKING:
@@ -673,12 +675,73 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument(
-            "mode", choices=("audit", "verify", "reconcile", "payments")
+            "mode", choices=("audit", "verify", "reconcile", "payments", "merge")
         )
         parser.add_argument("--hosted-inventory", type=Path, required=True)
         parser.add_argument(
             "--format", choices=("text", "json", "html"), default="text"
         )
+
+        parser.add_argument(
+            "--billing", type=int, help="Terminated Hosted billing to merge"
+        )
+        parser.add_argument(
+            "--source", type=int, help="Former Hosted customer to remove"
+        )
+        parser.add_argument(
+            "--target", type=int, help="Dedicated or Support customer to keep"
+        )
+        parser.add_argument(
+            "--apply", action="store_true", help="Apply the reviewed customer merge"
+        )
+
+    def merge(self, data: dict[str, Any], options: dict[str, Any]) -> None:
+        billing, source_id, target_id = (
+            options[key] for key in ("billing", "source", "target")
+        )
+        if not all(
+            isinstance(pk, int) and not isinstance(pk, bool) and pk > 0
+            for pk in (billing, source_id, target_id)
+        ):
+            raise CommandError(
+                "Specify positive IDs for --billing, --source and --target."
+            )
+        customers = Customer.objects.in_bulk([source_id, target_id])
+        if len(customers) != 2:
+            raise CommandError("Select two distinct existing customers.")
+        source, target = customers[source_id], customers[target_id]
+        cutover = CutoverMerge(billing, data)
+        report = {
+            "billing": billing,
+            "source": source_id,
+            "target": target_id,
+            "applied": options["apply"],
+        }
+        if options["apply"]:
+            target.merge(source, confirm_migration=True, cutover=cutover)
+            report["service"] = Service.objects.get(hosted_billing=billing).pk
+        else:
+            report["services"] = cutover.review(source, target, apply=False)
+            report["excluded_owners"] = list(
+                source.owners.exclude(pk__in=target.owners.all()).values_list(
+                    "pk", flat=True
+                )
+            )
+            report["retained_owners"] = list(target.owners.values_list("pk", flat=True))
+            report["revoked_invitations"] = source.owner_invitations.filter(
+                status=CustomerOwnerInvitation.Status.PENDING
+            ).count()
+        if options["format"] == "json":
+            self.stdout.write(json.dumps(report, sort_keys=True))
+        elif options["apply"]:
+            self.stdout.write(
+                f"Merged customer {source_id} into {target_id}. Synchronize billing {billing} and verify the acknowledgement."
+            )
+        else:
+            self.stdout.write(
+                f"Dry run: merge customer {source_id} into {target_id} for terminated billing {billing}. Only destination owners and invitations will survive."
+            )
+            self.stdout.write(json.dumps(report, sort_keys=True))
 
     @staticmethod
     def load_inventory(path: Path) -> dict[str, Any]:
@@ -707,12 +770,19 @@ class Command(BaseCommand):
     ) -> None:
         if options["format"] == "html" and mode not in {"reconcile", "payments"}:
             raise CommandError("HTML output requires reconcile or payments mode.")
+        if mode != "merge" and (
+            options["apply"]
+            or any(options[key] is not None for key in ("billing", "source", "target"))
+        ):
+            raise CommandError("Merge options require merge mode.")
         try:
             data = self.load_inventory(hosted_inventory)
-            report = Audit(verify=mode == "verify").run(data)
-            enrich = {"reconcile": reconciliation, "payments": payment_report}.get(mode)
-            if enrich:
-                report = enrich(data, report)
+            if mode == "merge":
+                self.merge(data, options)
+                return
+            report = self.build_report(mode, data)
+        except ValidationError as exc:
+            raise CommandError(exc.messages[0]) from exc
         except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
             raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
         self.write_report(mode, report, options["format"])
@@ -720,6 +790,15 @@ class Command(BaseCommand):
             finding["blocking"] for finding in report["findings"]
         ):
             raise CommandError("Blocking cutover findings. See the report.")
+
+    @staticmethod
+    def build_report(mode: str, data: dict[str, Any]) -> dict[str, Any]:
+        report = Audit(verify=mode == "verify").run(data)
+        if mode == "reconcile":
+            return reconciliation(data, report)
+        if mode == "payments":
+            return payment_report(data, report)
+        return report
 
     def write_report(
         self, mode: str, report: dict[str, Any], output_format: object
