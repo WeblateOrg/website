@@ -459,8 +459,12 @@ finding.
 The audit and private reconciliation report list `migration_obligations` for
 these customers, including open invoices and attempts outside the Hosted
 origin inventory. Explicit billing IDs, service and subscription references,
-and linked invoices identify the responsible service. The report leaves
-payment and invoice metadata unchanged. Dedicated, Support and verified
+and linked invoices identify the responsible service. A new Dedicated or
+Support purchase can have an unpaid draft before a service exists. If its
+subscription package name matches a package in the invoice category and no
+links conflict, the report lists the draft under that category without a
+service ID. It does not infer a link to a later purchase or change payment
+or invoice metadata. Dedicated, Support and verified
 donation obligations need no Hosted legacy exception. A donation subscription
 alone cannot establish a Hosted migration. Hosted obligations still require review.
 A customer match alone or conflicting links produce a blocking

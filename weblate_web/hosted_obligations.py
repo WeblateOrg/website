@@ -14,7 +14,8 @@ from django.db.models import Prefetch, Q
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_association import MIGRATION_CATEGORIES
 from weblate_web.hosted_reconciliation import unpaid_invoices
-from weblate_web.models import ServiceKind, Subscription
+from weblate_web.invoices.models import InvoiceKind
+from weblate_web.models import Package, ServiceKind, Subscription
 from weblate_web.payments.models import Payment
 
 if TYPE_CHECKING:
@@ -44,7 +45,13 @@ def positive_id(value: object) -> int | None:
 
 
 class CustomerLinks:
-    def __init__(self, customer: int, associations: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        customer: int,
+        associations: list[dict[str, Any]],
+        packages: dict[str, int],
+    ) -> None:
+        self.packages = packages
         self.customer = customer
         self.billing: dict[str, Target] = {}
         self.services: dict[int, set[Target]] = defaultdict(set)
@@ -89,13 +96,41 @@ class CustomerLinks:
             for payment in sub.past_payments.all():
                 self.payments[payment.pk].add(target)
 
-    def metadata(self, extra: dict[str, Any]) -> set[Target]:
+    def purchase_target(
+        self, draft: Invoice | None, extra: dict[str, Any]
+    ) -> Target | None:
+        """Recognize a new website purchase before a service ID exists."""
+        if (
+            draft is None
+            or draft.kind != InvoiceKind.DRAFT
+            or draft.category not in MIGRATION_CATEGORIES
+            or not isinstance(draft.extra, dict)
+            or draft.extra.get("service") is not None
+        ):
+            return None
+        # Invoice.create_payment copies the package name and null service.
+        package = draft.extra.get("subscription")
+        if not isinstance(package, str) or extra.get("service") is not None:
+            return None
+        if (
+            self.packages.get(package) != draft.category
+            or extra.get("subscription", package) != package
+        ):
+            return REVIEW
+        return Target(ServiceCategory(draft.category).name.title())
+
+    def metadata(
+        self, extra: dict[str, Any], draft: Invoice | None = None
+    ) -> set[Target]:
         if not isinstance(extra, dict):
             return {REVIEW}
         targets: set[Target] = set()
         if "billing" in extra:
             targets.add(self.billing.get(str(extra["billing"]), REVIEW))
-        if "service" in extra:
+        purchase = self.purchase_target(draft, extra)
+        if purchase is not None:
+            targets.add(purchase)
+        elif "service" in extra:
             service = positive_id(extra["service"])
             targets.update(self.services.get(service or 0) or {REVIEW})
         if "donation_service" in extra:
@@ -123,10 +158,10 @@ class CustomerLinks:
     def invoice(self, invoice: Invoice) -> set[Target]:
         if invoice.customer_id != self.customer:
             return {REVIEW}
-        return self.metadata(invoice.extra)
+        return self.metadata(invoice.extra, invoice)
 
     def payment(self, payment: Payment) -> set[Target]:
-        targets = self.metadata(payment.extra)
+        targets = self.metadata(payment.extra, payment.draft_invoice)
         targets.update(self.payments[payment.pk])
         if payment.repeat_id:
             targets.update(self.payments[payment.repeat_id])
@@ -158,9 +193,16 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
         for row in associations
         if row["outcome"] == "historical_migration"
     }
+    if not customers:
+        return []
+    packages = dict(
+        Package.objects.filter(category__in=MIGRATION_CATEGORIES).values_list(
+            "name", "category"
+        )
+    )
     result = []
     for customer in sorted(customers):
-        links = CustomerLinks(customer, associations)
+        links = CustomerLinks(customer, associations, packages)
         attempts = (
             Payment.objects.filter(
                 customer_id=customer,
