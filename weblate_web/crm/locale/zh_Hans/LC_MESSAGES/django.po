@@ -57,7 +57,7 @@ msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-09 02:05-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-06 13:12+0000\n"
 "Last-Translator: reducedradius "
 "<137701630+flytothehighest@users.noreply.github.com>\n"
@@ -75,6 +75,30 @@ msgstr "请确认你要开具最终发票。"
 
 msgid "This subscription can not be upgraded to the selected package."
 msgstr "此订阅无法升级到所选套餐。"
+
+msgid "Invoice submission email"
+msgstr ""
+
+msgid "This form sends invoices by email only."
+msgstr ""
+
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice format"
+msgstr "发票列表"
+
+msgid ""
+"Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+msgstr ""
+
+msgid "Enter a valid e-mail address."
+msgstr ""
+
+msgid "XML is unavailable for this invoice."
+msgstr ""
+
+msgid "Select a format"
+msgstr ""
 
 msgid "Search"
 msgstr "搜索"
@@ -674,7 +698,14 @@ msgstr "清除"
 msgid "There is no CRM work in this section."
 msgstr "此部分没有 CRM 工作。"
 
-msgid "Download"
+#, fuzzy
+#| msgid "Download"
+msgid "Download PDF"
+msgstr "下载"
+
+#, fuzzy
+#| msgid "Download"
+msgid "Download XML"
 msgstr "下载"
 
 msgid "Receipt"
@@ -722,6 +753,16 @@ msgstr "后续处理为"
 msgid "Customer note"
 msgstr "客户注释"
 
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice delivery"
+msgstr "发票列表"
+
+#, fuzzy
+#| msgid "Unpaid invoice"
+msgid "Send invoice"
+msgstr "未付款的发票"
+
 msgid "Invoice items"
 msgstr "发票项"
 
@@ -734,9 +775,13 @@ msgstr "价格"
 msgid "Quote actions"
 msgstr "报价操作"
 
+#, fuzzy
+#| msgid ""
+#| "This creates a final invoice matching this quote. Use Download if you "
+#| "only need the quote PDF."
 msgid ""
-"This creates a final invoice matching this quote. Use Download if you only "
-"need the quote PDF."
+"This creates a final invoice matching this quote. Use Download PDF if you "
+"only need the quote."
 msgstr "这会创建匹配该报价的最终发票。如果只需要报价 PDF 请使用“下载”。"
 
 msgid "Issue invoice from quote"
@@ -974,6 +1019,9 @@ msgstr "签署的协议"
 
 msgid "Signed"
 msgstr "已签署"
+
+msgid "Download"
+msgstr "下载"
 
 msgid "No agreements recorded."
 msgstr "未录得新协议。"
@@ -1315,6 +1363,14 @@ msgstr ""
 msgid ""
 "A Hosted renewal requires a Hosted customer, an existing EUR payment, and a "
 "monthly or yearly package."
+msgstr ""
+
+#, fuzzy, python-format
+#| msgid "Issued invoices and receipts."
+msgid "Invoice emailed to %(recipient)s."
+msgstr "已开具的发票和收据。"
+
+msgid "Could not confirm that the email was sent. Check before resending."
 msgstr ""
 
 msgid "All customers"

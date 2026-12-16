@@ -38,7 +38,7 @@ msgstr ""
 "Project-Id-Version: French (Weblate)\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-09 02:05-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-12 14:39+0000\n"
 "Last-Translator: Ldm Public <ldmpub@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/weblate/website-"
@@ -55,6 +55,30 @@ msgstr "Veuillez confirmer que vous souhaitez émettre une facture définitive."
 
 msgid "This subscription can not be upgraded to the selected package."
 msgstr "Cet abonnement ne peut pas être actualisé pour le package choisi."
+
+msgid "Invoice submission email"
+msgstr ""
+
+msgid "This form sends invoices by email only."
+msgstr ""
+
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice format"
+msgstr "Liste des factures"
+
+msgid ""
+"Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+msgstr ""
+
+msgid "Enter a valid e-mail address."
+msgstr ""
+
+msgid "XML is unavailable for this invoice."
+msgstr ""
+
+msgid "Select a format"
+msgstr ""
 
 msgid "Search"
 msgstr "Rechercher"
@@ -666,7 +690,14 @@ msgstr "Effacer"
 msgid "There is no CRM work in this section."
 msgstr "Il n'y a pas de tâches liées au CRM dans cette section."
 
-msgid "Download"
+#, fuzzy
+#| msgid "Download"
+msgid "Download PDF"
+msgstr "Télécharger"
+
+#, fuzzy
+#| msgid "Download"
+msgid "Download XML"
 msgstr "Télécharger"
 
 msgid "Receipt"
@@ -714,6 +745,16 @@ msgstr "Suivi sous la forme de"
 msgid "Customer note"
 msgstr "Note client"
 
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice delivery"
+msgstr "Liste des factures"
+
+#, fuzzy
+#| msgid "Unpaid invoice"
+msgid "Send invoice"
+msgstr "Facture impayée"
+
 msgid "Invoice items"
 msgstr "Lignes de facture"
 
@@ -726,9 +767,13 @@ msgstr "Prix"
 msgid "Quote actions"
 msgstr "Actions sur le devis"
 
+#, fuzzy
+#| msgid ""
+#| "This creates a final invoice matching this quote. Use Download if you "
+#| "only need the quote PDF."
 msgid ""
-"This creates a final invoice matching this quote. Use Download if you only "
-"need the quote PDF."
+"This creates a final invoice matching this quote. Use Download PDF if you "
+"only need the quote."
 msgstr ""
 "Cette action génère une facture définitive correspondant à ce devis. Cliquez "
 "sur « Télécharger » si vous souhaitez uniquement obtenir le devis au format "
@@ -923,7 +968,8 @@ msgstr[1] "%(month)s : %(changes)s modifications"
 msgid "%(month)s: %(changes)s change (%(decrease)s%% decrease)"
 msgid_plural "%(month)s: %(changes)s changes (%(decrease)s%% decrease)"
 msgstr[0] "%(month)s : %(changes)s modification (%(decrease)s%% décroissement)"
-msgstr[1] "%(month)s : %(changes)s modifications (%(decrease)s%% décroissement)"
+msgstr[1] ""
+"%(month)s : %(changes)s modifications (%(decrease)s%% décroissement)"
 
 #, python-format
 msgid "Latest activity (%(month)s): %(changes)s change"
@@ -985,6 +1031,9 @@ msgstr "Accords signés"
 
 msgid "Signed"
 msgstr "Signé"
+
+msgid "Download"
+msgstr "Télécharger"
 
 msgid "No agreements recorded."
 msgstr "Aucun accord n'a été enregistré."
@@ -1341,9 +1390,17 @@ msgid ""
 "A Hosted renewal requires a Hosted customer, an existing EUR payment, and a "
 "monthly or yearly package."
 msgstr ""
-"Pour qu'un renouvellement « Hosted » soit possible, il faut un client « "
-"Hosted », un paiement ou règlement en euros déjà effectué et un forfait "
+"Pour qu'un renouvellement « Hosted » soit possible, il faut un client "
+"« Hosted », un paiement ou règlement en euros déjà effectué et un forfait "
 "mensuel ou annuel."
+
+#, fuzzy, python-format
+#| msgid "Issued invoices and receipts."
+msgid "Invoice emailed to %(recipient)s."
+msgstr "Factures et reçus émis."
+
+msgid "Could not confirm that the email was sent. Check before resending."
+msgstr ""
 
 msgid "All customers"
 msgstr "Tous clients"
@@ -1390,7 +1447,8 @@ msgstr ""
 
 #, python-format
 msgid "Added %(email)s to customer owners and notified them."
-msgstr "%(email)s ont été ajoutées dans Responsable client et ont été notifiés."
+msgstr ""
+"%(email)s ont été ajoutées dans Responsable client et ont été notifiés."
 
 #, python-format
 msgid "%(email)s is already a customer owner."
