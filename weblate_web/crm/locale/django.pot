@@ -6,7 +6,7 @@ msgstr ""
 "Project-Id-Version: Weblate / Website: CRM\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-09 02:05-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -15,153 +15,182 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
-"X-Generator: Weblate 2026.12.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
-#: weblate_web/crm/forms.py:39
+#: weblate_web/crm/forms.py:41
 msgid "Please confirm that you want to issue a final invoice."
 msgstr ""
 
-#: weblate_web/crm/forms.py:42 weblate_web/crm/views.py:471
-#: weblate_web/crm/views.py:534
+#: weblate_web/crm/forms.py:44 weblate_web/crm/views.py:473
+#: weblate_web/crm/views.py:536
 msgid "This subscription can not be upgraded to the selected package."
 msgstr ""
 
-#: weblate_web/crm/forms.py:58
+#: weblate_web/crm/forms.py:60
+msgid "Invoice submission email"
+msgstr ""
+
+#: weblate_web/crm/forms.py:61
+msgid "This form sends invoices by email only."
+msgstr ""
+
+#: weblate_web/crm/forms.py:65
+msgid "Invoice format"
+msgstr ""
+
+#: weblate_web/crm/forms.py:69
+msgid ""
+"Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+msgstr ""
+
+#: weblate_web/crm/forms.py:77
+msgid "Enter a valid e-mail address."
+msgstr ""
+
+#: weblate_web/crm/forms.py:90
+msgid "XML is unavailable for this invoice."
+msgstr ""
+
+#: weblate_web/crm/forms.py:93
+msgid "Select a format"
+msgstr ""
+
+#: weblate_web/crm/forms.py:103
 #: weblate_web/crm/templates/crm/snippets/search_form.html:9
 msgid "Search"
 msgstr ""
 
-#: weblate_web/crm/forms.py:66
+#: weblate_web/crm/forms.py:111
 msgid "Merge with following customer object"
 msgstr ""
 
-#: weblate_web/crm/forms.py:70
+#: weblate_web/crm/forms.py:115
 msgid "Select a valid customer to merge into."
 msgstr ""
 
-#: weblate_web/crm/forms.py:86
+#: weblate_web/crm/forms.py:131
 msgid "A customer can not be merged into itself."
 msgstr ""
 
-#: weblate_web/crm/forms.py:103
+#: weblate_web/crm/forms.py:148
 #: weblate_web/crm/templates/weblate_web/service_detail.html:336
 msgid "Renewal"
 msgstr ""
 
-#: weblate_web/crm/forms.py:104
+#: weblate_web/crm/forms.py:149
 msgid "Upgrade"
 msgstr ""
 
-#: weblate_web/crm/forms.py:111
+#: weblate_web/crm/forms.py:156
 #: weblate_web/crm/templates/crm/snippets/invoice_kind_field.html:13
 msgid "Quote"
 msgstr ""
 
-#: weblate_web/crm/forms.py:112 weblate_web/crm/models.py:218
+#: weblate_web/crm/forms.py:157 weblate_web/crm/models.py:218
 #: weblate_web/crm/models.py:266 weblate_web/crm/models.py:288
 #: weblate_web/crm/templates/crm/snippets/invoice_kind_field.html:23
-#: weblate_web/crm/templates/invoices/invoice_detail.html:36
+#: weblate_web/crm/templates/invoices/invoice_detail.html:40
 msgid "Invoice"
 msgstr ""
 
-#: weblate_web/crm/forms.py:138 weblate_web/crm/forms.py:144
+#: weblate_web/crm/forms.py:183 weblate_web/crm/forms.py:189
 msgid "Missing action."
 msgstr ""
 
-#: weblate_web/crm/forms.py:155
+#: weblate_web/crm/forms.py:200
 msgid "Refund description"
 msgstr ""
 
-#: weblate_web/crm/forms.py:158
+#: weblate_web/crm/forms.py:203
 msgid "Optional note describing how the refund was done."
 msgstr ""
 
-#: weblate_web/crm/forms.py:165
-#: weblate_web/crm/templates/invoices/invoice_detail.html:142
-#: weblate_web/crm/templates/invoices/invoice_detail.html:233
-#: weblate_web/crm/templates/invoices/invoice_detail.html:248
+#: weblate_web/crm/forms.py:210
+#: weblate_web/crm/templates/invoices/invoice_detail.html:146
+#: weblate_web/crm/templates/invoices/invoice_detail.html:252
+#: weblate_web/crm/templates/invoices/invoice_detail.html:267
 msgid "Quote status"
 msgstr ""
 
-#: weblate_web/crm/forms.py:166
+#: weblate_web/crm/forms.py:211
 msgid "Why this quote should no longer be followed up."
 msgstr ""
 
-#: weblate_web/crm/forms.py:176
-#: weblate_web/crm/templates/invoices/invoice_detail.html:149
+#: weblate_web/crm/forms.py:221
+#: weblate_web/crm/templates/invoices/invoice_detail.html:153
 msgid "Quote status note"
 msgstr ""
 
-#: weblate_web/crm/forms.py:178
+#: weblate_web/crm/forms.py:223
 msgid ""
 "Optional internal note, such as a rejection reason or accepted alternative "
 "invoice."
 msgstr ""
 
-#: weblate_web/crm/forms.py:188
+#: weblate_web/crm/forms.py:233
 msgid "Note"
 msgstr ""
 
-#: weblate_web/crm/forms.py:195
+#: weblate_web/crm/forms.py:240
 msgid "Follow-up date"
 msgstr ""
 
-#: weblate_web/crm/forms.py:203
+#: weblate_web/crm/forms.py:248
 msgid "Follow-up note"
 msgstr ""
 
-#: weblate_web/crm/forms.py:226
+#: weblate_web/crm/forms.py:271
 #: weblate_web/crm/templates/payments/customer_detail.html:420
 #: weblate_web/crm/templates/payments/customer_detail.html:451
 #: weblate_web/crm/templates/payments/customer_list.html:20
 msgid "E-mail"
 msgstr ""
 
-#: weblate_web/crm/forms.py:227
+#: weblate_web/crm/forms.py:272
 msgid "Full name"
 msgstr ""
 
-#: weblate_web/crm/forms.py:239
+#: weblate_web/crm/forms.py:284
 msgid "Issue date"
 msgstr ""
 
-#: weblate_web/crm/forms.py:244
+#: weblate_web/crm/forms.py:289
 msgid "Correction date"
 msgstr ""
 
-#: weblate_web/crm/forms.py:252
+#: weblate_web/crm/forms.py:297
 msgid "Please confirm that you want to issue a credit note."
 msgstr ""
 
-#: weblate_web/crm/forms.py:264 weblate_web/crm/forms.py:302
+#: weblate_web/crm/forms.py:309 weblate_web/crm/forms.py:347
 msgid "Explanation for the customer"
 msgstr ""
 
-#: weblate_web/crm/forms.py:268
+#: weblate_web/crm/forms.py:313
 msgid "Amount including VAT"
 msgstr ""
 
-#: weblate_web/crm/forms.py:282
+#: weblate_web/crm/forms.py:327
 msgid "Only paid invoices can be refunded."
 msgstr ""
 
-#: weblate_web/crm/forms.py:289
+#: weblate_web/crm/forms.py:334
 msgid "Mark related unresolved payments as cancelled."
 msgstr ""
 
-#: weblate_web/crm/forms.py:291
+#: weblate_web/crm/forms.py:336
 msgid ""
 "This only cancels payments in Weblate. Cancel any active payment with the "
 "payment provider separately. Money received later will require manual "
 "reconciliation."
 msgstr ""
 
-#: weblate_web/crm/forms.py:298
-#: weblate_web/crm/templates/invoices/invoice_detail.html:89
+#: weblate_web/crm/forms.py:343
+#: weblate_web/crm/templates/invoices/invoice_detail.html:93
 msgid "Correct paid invoice"
 msgstr ""
 
-#: weblate_web/crm/forms.py:344
+#: weblate_web/crm/forms.py:389
 msgid "Internal explanation"
 msgstr ""
 
@@ -241,7 +270,7 @@ msgid "Plan"
 msgstr ""
 
 #: weblate_web/crm/models.py:190
-#: weblate_web/crm/templates/invoices/invoice_detail.html:126
+#: weblate_web/crm/templates/invoices/invoice_detail.html:130
 msgid "Customer reference"
 msgstr ""
 
@@ -355,8 +384,8 @@ msgid "Issued by"
 msgstr ""
 
 #: weblate_web/crm/models.py:289
-#: weblate_web/crm/templates/invoices/invoice_detail.html:75
-#: weblate_web/crm/templates/invoices/invoice_detail.html:276
+#: weblate_web/crm/templates/invoices/invoice_detail.html:79
+#: weblate_web/crm/templates/invoices/invoice_detail.html:295
 #: weblate_web/crm/templates/invoices/invoice_list.html:21
 #: weblate_web/crm/templates/payments/customer_detail.html:383
 #: weblate_web/crm/templates/payments/customer_detail.html:508
@@ -377,7 +406,7 @@ msgid "Confirmed at"
 msgstr ""
 
 #: weblate_web/crm/models.py:300
-#: weblate_web/crm/templates/invoices/invoice_detail.html:167
+#: weblate_web/crm/templates/invoices/invoice_detail.html:186
 #: weblate_web/crm/templates/invoices/invoice_list.html:22
 #: weblate_web/crm/templates/payments/customer_detail.html:509
 #: weblate_web/crm/templates/payments/customer_detail.html:599
@@ -457,7 +486,7 @@ msgstr ""
 #: weblate_web/crm/templates/invoices/invoice_detail.html:10
 #: weblate_web/crm/templates/invoices/invoice_detail.html:12
 #: weblate_web/crm/templates/payments/customer_detail.html:34
-#: weblate_web/crm/views.py:580
+#: weblate_web/crm/views.py:582
 msgid "Invoices"
 msgstr ""
 
@@ -570,11 +599,11 @@ msgstr ""
 msgid "Change (%%)"
 msgstr ""
 
-#: weblate_web/crm/templates/crm/income.html:123 weblate_web/crm/views.py:1819
+#: weblate_web/crm/templates/crm/income.html:123 weblate_web/crm/views.py:1872
 msgid "Annual income trend"
 msgstr ""
 
-#: weblate_web/crm/templates/crm/income.html:131 weblate_web/crm/views.py:1897
+#: weblate_web/crm/templates/crm/income.html:131 weblate_web/crm/views.py:1950
 msgid "Annual category trends"
 msgstr ""
 
@@ -582,8 +611,8 @@ msgstr ""
 msgid "Chart categories"
 msgstr ""
 
-#: weblate_web/crm/templates/crm/income.html:157 weblate_web/crm/views.py:1820
-#: weblate_web/crm/views.py:1898
+#: weblate_web/crm/templates/crm/income.html:157 weblate_web/crm/views.py:1873
+#: weblate_web/crm/views.py:1951
 msgid "YTD"
 msgstr ""
 
@@ -611,7 +640,7 @@ msgstr ""
 
 #: weblate_web/crm/templates/crm/income.html:221
 #: weblate_web/crm/templates/crm/income.html:280
-#: weblate_web/crm/templates/invoices/invoice_detail.html:170
+#: weblate_web/crm/templates/invoices/invoice_detail.html:189
 msgid "Total"
 msgstr ""
 
@@ -668,7 +697,7 @@ msgid "Add"
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:30
-#: weblate_web/crm/templates/crm/index.html:31 weblate_web/crm/views.py:996
+#: weblate_web/crm/templates/crm/index.html:31 weblate_web/crm/views.py:1049
 msgid "Active customers"
 msgstr ""
 
@@ -679,7 +708,7 @@ msgstr ""
 #: weblate_web/crm/templates/crm/index.html:38
 #: weblate_web/crm/templates/crm/index.html:39
 #: weblate_web/crm/templates/payments/customer_detail.html:126
-#: weblate_web/crm/views.py:997
+#: weblate_web/crm/views.py:1050
 msgid "Customer follow-ups"
 msgstr ""
 
@@ -721,7 +750,7 @@ msgstr ""
 #: weblate_web/crm/templates/crm/index.html:94
 #: weblate_web/crm/templates/crm/index.html:95
 #: weblate_web/crm/templates/invoices/invoice_detail.html:8
-#: weblate_web/crm/views.py:582
+#: weblate_web/crm/views.py:584
 msgid "Quotes"
 msgstr ""
 
@@ -730,7 +759,7 @@ msgid "Draft offers and renewal quotes."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:107
-#: weblate_web/crm/templates/crm/index.html:108 weblate_web/crm/views.py:581
+#: weblate_web/crm/templates/crm/index.html:108 weblate_web/crm/views.py:583
 msgid "Unpaid invoices"
 msgstr ""
 
@@ -739,7 +768,7 @@ msgid "Invoices that still need payment follow-up."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:115
-#: weblate_web/crm/templates/crm/index.html:116 weblate_web/crm/views.py:583
+#: weblate_web/crm/templates/crm/index.html:116 weblate_web/crm/views.py:585
 msgid "Stale quotes"
 msgstr ""
 
@@ -748,7 +777,7 @@ msgid "Open quotes issued at least 14 days ago that need follow-up."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:123
-#: weblate_web/crm/templates/crm/index.html:124 weblate_web/crm/views.py:584
+#: weblate_web/crm/templates/crm/index.html:124 weblate_web/crm/views.py:586
 msgid "All invoice records"
 msgstr ""
 
@@ -757,8 +786,8 @@ msgid "Drafts, pro forma invoices, issued invoices, and quotes."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:140
-#: weblate_web/crm/templates/crm/index.html:141 weblate_web/crm/views.py:319
-#: weblate_web/crm/views.py:334
+#: weblate_web/crm/templates/crm/index.html:141 weblate_web/crm/views.py:321
+#: weblate_web/crm/views.py:336
 msgid "All services"
 msgstr ""
 
@@ -767,8 +796,8 @@ msgid "Hosted, dedicated, and support services."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:153
-#: weblate_web/crm/templates/crm/index.html:154 weblate_web/crm/views.py:320
-#: weblate_web/crm/views.py:335
+#: weblate_web/crm/templates/crm/index.html:154 weblate_web/crm/views.py:322
+#: weblate_web/crm/views.py:337
 msgid "Expired services"
 msgstr ""
 
@@ -777,7 +806,7 @@ msgid "Renewable services past their expiration date."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:161
-#: weblate_web/crm/templates/crm/index.html:162 weblate_web/crm/views.py:339
+#: weblate_web/crm/templates/crm/index.html:162 weblate_web/crm/views.py:341
 msgid "Dedicated hosting services"
 msgstr ""
 
@@ -786,7 +815,7 @@ msgid "Dedicated hosting subscriptions."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:169
-#: weblate_web/crm/templates/crm/index.html:170 weblate_web/crm/views.py:337
+#: weblate_web/crm/templates/crm/index.html:170 weblate_web/crm/views.py:339
 msgid "Extended support services"
 msgstr ""
 
@@ -795,7 +824,7 @@ msgid "Extended support subscriptions."
 msgstr ""
 
 #: weblate_web/crm/templates/crm/index.html:177
-#: weblate_web/crm/templates/crm/index.html:178 weblate_web/crm/views.py:340
+#: weblate_web/crm/templates/crm/index.html:178 weblate_web/crm/views.py:342
 msgid "Premium support services"
 msgstr ""
 
@@ -902,7 +931,7 @@ msgid "Issue final invoice?"
 msgstr ""
 
 #: weblate_web/crm/templates/crm/snippets/invoice_confirm_dialog.html:14
-#: weblate_web/crm/templates/invoices/invoice_detail.html:303
+#: weblate_web/crm/templates/invoices/invoice_detail.html:322
 msgid ""
 "This issues a credit note that cannot be edited. It does not transfer money."
 msgstr ""
@@ -917,12 +946,12 @@ msgid "Cancel"
 msgstr ""
 
 #: weblate_web/crm/templates/crm/snippets/invoice_confirm_dialog.html:23
-#: weblate_web/crm/templates/invoices/invoice_detail.html:320
+#: weblate_web/crm/templates/invoices/invoice_detail.html:339
 msgid "Issue credit note"
 msgstr ""
 
 #: weblate_web/crm/templates/crm/snippets/invoice_confirm_dialog.html:25
-#: weblate_web/crm/templates/invoices/invoice_detail.html:222
+#: weblate_web/crm/templates/invoices/invoice_detail.html:241
 msgid "Issue invoice"
 msgstr ""
 
@@ -951,203 +980,214 @@ msgstr ""
 
 #: weblate_web/crm/templates/invoices/invoice_detail.html:20
 #: weblate_web/crm/templates/invoices/invoice_list_content.html:29
-#: weblate_web/crm/templates/payments/customer_detail.html:351
-#: weblate_web/crm/templates/payments/customer_detail.html:570
-msgid "Download"
+msgid "Download PDF"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:22
+#: weblate_web/crm/templates/invoices/invoice_detail.html:23
+#: weblate_web/crm/templates/invoices/invoice_list_content.html:31
+msgid "Download XML"
+msgstr ""
+
+#: weblate_web/crm/templates/invoices/invoice_detail.html:26
 msgid "Receipt"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:27
+#: weblate_web/crm/templates/invoices/invoice_detail.html:31
 #: weblate_web/crm/templates/payments/customer_detail.html:17
 #: weblate_web/crm/templates/weblate_web/service_detail.html:13
 msgid "Edit in admin"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:34
-#: weblate_web/crm/templates/invoices/invoice_detail.html:43
-#: weblate_web/crm/templates/invoices/invoice_detail.html:92
-#: weblate_web/crm/templates/invoices/invoice_detail.html:99
-#: weblate_web/crm/views.py:655
+#: weblate_web/crm/templates/invoices/invoice_detail.html:38
+#: weblate_web/crm/templates/invoices/invoice_detail.html:47
+#: weblate_web/crm/templates/invoices/invoice_detail.html:96
+#: weblate_web/crm/templates/invoices/invoice_detail.html:103
+#: weblate_web/crm/views.py:658
 msgid "Credit note"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:57
+#: weblate_web/crm/templates/invoices/invoice_detail.html:61
 #: weblate_web/crm/templates/invoices/invoice_list.html:18
 #: weblate_web/crm/templates/payments/customer_detail.html:505
 msgid "Number"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:63
+#: weblate_web/crm/templates/invoices/invoice_detail.html:67
 msgid "Issued"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:69
+#: weblate_web/crm/templates/invoices/invoice_detail.html:73
 msgid "Due"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:81
+#: weblate_web/crm/templates/invoices/invoice_detail.html:85
 msgid "Credited amount"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:82
+#: weblate_web/crm/templates/invoices/invoice_detail.html:86
 msgid "Remaining amount"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:85
+#: weblate_web/crm/templates/invoices/invoice_detail.html:89
 msgid "Correction of"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:86
+#: weblate_web/crm/templates/invoices/invoice_detail.html:90
 msgid "Reason"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:96
+#: weblate_web/crm/templates/invoices/invoice_detail.html:100
 msgid "Cancelled duplicate"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:106
+#: weblate_web/crm/templates/invoices/invoice_detail.html:110
 msgid "Collection note"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:110
+#: weblate_web/crm/templates/invoices/invoice_detail.html:114
 msgid "Generated from"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:118
+#: weblate_web/crm/templates/invoices/invoice_detail.html:122
 msgid "Followup as"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:134
+#: weblate_web/crm/templates/invoices/invoice_detail.html:138
 msgid "Customer note"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:160
+#: weblate_web/crm/templates/invoices/invoice_detail.html:165
+msgid "Invoice delivery"
+msgstr ""
+
+#: weblate_web/crm/templates/invoices/invoice_detail.html:172
+msgid "Send invoice"
+msgstr ""
+
+#: weblate_web/crm/templates/invoices/invoice_detail.html:179
 msgid "Invoice items"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:168
+#: weblate_web/crm/templates/invoices/invoice_detail.html:187
 msgid "Quantity"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:169
+#: weblate_web/crm/templates/invoices/invoice_detail.html:188
 msgid "Price"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:202
+#: weblate_web/crm/templates/invoices/invoice_detail.html:221
 msgid "Quote actions"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:206
-#: weblate_web/crm/templates/invoices/invoice_detail.html:214
+#: weblate_web/crm/templates/invoices/invoice_detail.html:225
+#: weblate_web/crm/templates/invoices/invoice_detail.html:233
 msgid ""
-"This creates a final invoice matching this quote. Use Download if you only "
-"need the quote PDF."
+"This creates a final invoice matching this quote. Use Download PDF if you "
+"only need the quote."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:212
+#: weblate_web/crm/templates/invoices/invoice_detail.html:231
 msgid "Issue invoice from quote"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:234
+#: weblate_web/crm/templates/invoices/invoice_detail.html:253
 msgid ""
 "Use this when a quote should no longer appear as suggested follow-up work."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:238
+#: weblate_web/crm/templates/invoices/invoice_detail.html:257
 msgid "Close quote"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:251
+#: weblate_web/crm/templates/invoices/invoice_detail.html:270
 msgid "This quote is closed and hidden from stale quote suggestions."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:254
+#: weblate_web/crm/templates/invoices/invoice_detail.html:273
 msgid "Reopen quote"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:267
+#: weblate_web/crm/templates/invoices/invoice_detail.html:286
 msgid "Related payments"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:273
+#: weblate_web/crm/templates/invoices/invoice_detail.html:292
 msgid "Reference"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:274
+#: weblate_web/crm/templates/invoices/invoice_detail.html:293
 #: weblate_web/crm/templates/payments/customer_detail.html:381
 #: weblate_web/crm/templates/payments/customer_detail.html:596
 msgid "Created"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:275
+#: weblate_web/crm/templates/invoices/invoice_detail.html:294
 msgid "Payment method"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:277
+#: weblate_web/crm/templates/invoices/invoice_detail.html:296
 #: weblate_web/crm/templates/payments/customer_detail.html:597
 msgid "State"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:294
+#: weblate_web/crm/templates/invoices/invoice_detail.html:313
 #: weblate_web/crm/templates/payments/customer_detail.html:621
 msgid "No payments recorded."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:301
+#: weblate_web/crm/templates/invoices/invoice_detail.html:320
 msgid "Invoice corrections"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:311
+#: weblate_web/crm/templates/invoices/invoice_detail.html:330
 msgid "Refund"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:313
+#: weblate_web/crm/templates/invoices/invoice_detail.html:332
 msgid ""
 "Issue a credit note for a full or partial refund. Transfer the money "
 "separately, then confirm the refund on the credit note."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:331
+#: weblate_web/crm/templates/invoices/invoice_detail.html:350
 msgid "Duplicate invoice"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:333
+#: weblate_web/crm/templates/invoices/invoice_detail.html:352
 msgid ""
 "Cancel this unpaid duplicate in full with a credit note. Select the correct "
 "paid invoice to keep."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:340
+#: weblate_web/crm/templates/invoices/invoice_detail.html:359
 msgid "Cancel duplicate invoice"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:348
+#: weblate_web/crm/templates/invoices/invoice_detail.html:367
 msgid "Collection status"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:350
+#: weblate_web/crm/templates/invoices/invoice_detail.html:369
 msgid ""
 "Marking an invoice uncollectible stops reminders without changing its amount "
 "or VAT."
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:358
+#: weblate_web/crm/templates/invoices/invoice_detail.html:377
 msgid "Resume collection"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:363
+#: weblate_web/crm/templates/invoices/invoice_detail.html:382
 msgid "Mark uncollectible"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:374
-#: weblate_web/crm/templates/invoices/invoice_detail.html:381
+#: weblate_web/crm/templates/invoices/invoice_detail.html:393
+#: weblate_web/crm/templates/invoices/invoice_detail.html:400
 msgid "Confirm refund done"
 msgstr ""
 
-#: weblate_web/crm/templates/invoices/invoice_detail.html:376
+#: weblate_web/crm/templates/invoices/invoice_detail.html:395
 msgid "Use this after the refund or chargeback has been completed."
 msgstr ""
 
@@ -1385,6 +1425,11 @@ msgstr ""
 
 #: weblate_web/crm/templates/payments/customer_detail.html:339
 msgid "Signed"
+msgstr ""
+
+#: weblate_web/crm/templates/payments/customer_detail.html:351
+#: weblate_web/crm/templates/payments/customer_detail.html:570
+msgid "Download"
 msgstr ""
 
 #: weblate_web/crm/templates/payments/customer_detail.html:360
@@ -1788,141 +1833,150 @@ msgstr ""
 msgid "Expired since %(expiry)s"
 msgstr ""
 
-#: weblate_web/crm/views.py:132
+#: weblate_web/crm/views.py:134
 msgid ""
 "The customer's VAT ID could not be validated, so the invoice was not issued. "
 "Update the customer data or try again later."
 msgstr ""
 
-#: weblate_web/crm/views.py:150
+#: weblate_web/crm/views.py:152
 msgid "an earlier successful check"
 msgstr ""
 
-#: weblate_web/crm/views.py:158
+#: weblate_web/crm/views.py:160
 #, python-format
 msgid ""
 "VIES is temporarily unavailable. The invoice was issued using the VAT "
 "validation from %(validated)s."
 msgstr ""
 
-#: weblate_web/crm/views.py:321
+#: weblate_web/crm/views.py:323
 msgid "Hosted Weblate"
 msgstr ""
 
-#: weblate_web/crm/views.py:322
+#: weblate_web/crm/views.py:324
 msgid "Dedicated hosting"
 msgstr ""
 
-#: weblate_web/crm/views.py:323
+#: weblate_web/crm/views.py:325
 msgid "Basic support"
 msgstr ""
 
-#: weblate_web/crm/views.py:324
+#: weblate_web/crm/views.py:326
 msgid "Extended support"
 msgstr ""
 
-#: weblate_web/crm/views.py:325
+#: weblate_web/crm/views.py:327
 msgid "Premium support"
 msgstr ""
 
-#: weblate_web/crm/views.py:336
+#: weblate_web/crm/views.py:338
 msgid "Basic support services"
 msgstr ""
 
-#: weblate_web/crm/views.py:338
+#: weblate_web/crm/views.py:340
 msgid "Hosted Weblate services"
 msgstr ""
 
-#: weblate_web/crm/views.py:490
+#: weblate_web/crm/views.py:492
 msgid "Upgrade this subscription on Hosted Weblate."
 msgstr ""
 
-#: weblate_web/crm/views.py:530
+#: weblate_web/crm/views.py:532
 msgid ""
 "A Hosted renewal requires a Hosted customer, an existing EUR payment, and a "
 "monthly or yearly package."
 msgstr ""
 
-#: weblate_web/crm/views.py:995
+#: weblate_web/crm/views.py:992
+#, python-format
+msgid "Invoice emailed to %(recipient)s."
+msgstr ""
+
+#: weblate_web/crm/views.py:1001
+msgid "Could not confirm that the email was sent. Check before resending."
+msgstr ""
+
+#: weblate_web/crm/views.py:1048
 msgid "All customers"
 msgstr ""
 
-#: weblate_web/crm/views.py:1211
+#: weblate_web/crm/views.py:1264
 msgid "Hosted username matches a local user with a different e-mail."
 msgstr ""
 
-#: weblate_web/crm/views.py:1225
+#: weblate_web/crm/views.py:1278
 msgid "Hosted user was not linked."
 msgstr ""
 
-#: weblate_web/crm/views.py:1228
+#: weblate_web/crm/views.py:1281
 msgid "Hosted user is already linked to a different local user."
 msgstr ""
 
-#: weblate_web/crm/views.py:1237
+#: weblate_web/crm/views.py:1290
 msgid "Added customer owner"
 msgstr ""
 
-#: weblate_web/crm/views.py:1239
+#: weblate_web/crm/views.py:1292
 #, python-format
 msgid "Added %(email)s to customer owners. Hosted user was %(state)s."
 msgstr ""
 
-#: weblate_web/crm/views.py:1243
+#: weblate_web/crm/views.py:1296
 msgid "created"
 msgstr ""
 
-#: weblate_web/crm/views.py:1245
+#: weblate_web/crm/views.py:1298
 msgid "linked"
 msgstr ""
 
-#: weblate_web/crm/views.py:1273
+#: weblate_web/crm/views.py:1326
 msgid "Multiple local users use this e-mail address"
 msgstr ""
 
-#: weblate_web/crm/views.py:1301
+#: weblate_web/crm/views.py:1354
 #, python-format
 msgid "Could not add customer owner: %(error)s"
 msgstr ""
 
-#: weblate_web/crm/views.py:1317
+#: weblate_web/crm/views.py:1370
 #, python-format
 msgid ""
 "Added %(email)s to customer owners, but the notification could not be sent."
 msgstr ""
 
-#: weblate_web/crm/views.py:1325
+#: weblate_web/crm/views.py:1378
 #, python-format
 msgid "Added %(email)s to customer owners and notified them."
 msgstr ""
 
-#: weblate_web/crm/views.py:1331
+#: weblate_web/crm/views.py:1384
 #, python-format
 msgid "%(email)s is already a customer owner."
 msgstr ""
 
-#: weblate_web/crm/views.py:1365
+#: weblate_web/crm/views.py:1418
 #, python-format
 msgid "Follow-up scheduled for %(date)s."
 msgstr ""
 
-#: weblate_web/crm/views.py:1373
+#: weblate_web/crm/views.py:1426
 msgid "Follow-up set"
 msgstr ""
 
-#: weblate_web/crm/views.py:1376
+#: weblate_web/crm/views.py:1429
 msgid "Follow-up added."
 msgstr ""
 
-#: weblate_web/crm/views.py:1400
+#: weblate_web/crm/views.py:1453
 msgid "Follow-up cleared"
 msgstr ""
 
-#: weblate_web/crm/views.py:1401 weblate_web/crm/views.py:1404
+#: weblate_web/crm/views.py:1454 weblate_web/crm/views.py:1457
 msgid "Follow-up cleared."
 msgstr ""
 
-#: weblate_web/crm/views.py:1582
+#: weblate_web/crm/views.py:1635
 msgid "Uncategorized"
 msgstr ""
 

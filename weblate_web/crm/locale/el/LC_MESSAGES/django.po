@@ -22,7 +22,7 @@ msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-09 02:05-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-15 12:38+0000\n"
 "Last-Translator: Jim Kats <jimkats1@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Greek <https://hosted.weblate.org/projects/weblate/website-"
@@ -39,6 +39,30 @@ msgstr "Παρακαλούμε επιβεβαιώστε ότι θέλετε να
 
 msgid "This subscription can not be upgraded to the selected package."
 msgstr "Αυτή η συνδρομή δεν μπορεί να αναβαθμιστεί στο επιλεγμένο πακέτο."
+
+msgid "Invoice submission email"
+msgstr ""
+
+msgid "This form sends invoices by email only."
+msgstr ""
+
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice format"
+msgstr "Λίστα τιμολογίων"
+
+msgid ""
+"Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+msgstr ""
+
+msgid "Enter a valid e-mail address."
+msgstr ""
+
+msgid "XML is unavailable for this invoice."
+msgstr ""
+
+msgid "Select a format"
+msgstr ""
 
 msgid "Search"
 msgstr "Αναζήτηση"
@@ -663,7 +687,14 @@ msgstr "Εκκαθάριση"
 msgid "There is no CRM work in this section."
 msgstr ""
 
-msgid "Download"
+#, fuzzy
+#| msgid "Download"
+msgid "Download PDF"
+msgstr "Λήψη"
+
+#, fuzzy
+#| msgid "Download"
+msgid "Download XML"
 msgstr "Λήψη"
 
 msgid "Receipt"
@@ -711,6 +742,16 @@ msgstr ""
 msgid "Customer note"
 msgstr "Σημείωση πελάτη"
 
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice delivery"
+msgstr "Λίστα τιμολογίων"
+
+#, fuzzy
+#| msgid "Unpaid invoice"
+msgid "Send invoice"
+msgstr "Απλήρωτο τιμολόγιο"
+
 msgid "Invoice items"
 msgstr "Στοιχεία τιμολογίου"
 
@@ -723,9 +764,13 @@ msgstr "Κόστος"
 msgid "Quote actions"
 msgstr "Ενέργειες προσφοράς"
 
+#, fuzzy
+#| msgid ""
+#| "This creates a final invoice matching this quote. Use Download if you "
+#| "only need the quote PDF."
 msgid ""
-"This creates a final invoice matching this quote. Use Download if you only "
-"need the quote PDF."
+"This creates a final invoice matching this quote. Use Download PDF if you "
+"only need the quote."
 msgstr ""
 "Αυτό δημιουργεί ένα τελικό τιμολόγιο το οποίο αντιστοιχεί με αυτήν την "
 "προσφορά. Χρησιμοποιήστε τη Λήψη εάν χρειάζεστε μόνο το PDF της προσφοράς."
@@ -987,6 +1032,9 @@ msgstr "Υπογεγραμμένες συμβάσεις"
 msgid "Signed"
 msgstr "Υπογράφηκε"
 
+msgid "Download"
+msgstr "Λήψη"
+
 msgid "No agreements recorded."
 msgstr "Δεν καταγράφηκαν συμβάσεις."
 
@@ -1084,8 +1132,8 @@ msgid ""
 "All content from %(source)s (%(source_pk)s) will be moved to %(target)s "
 "(%(target_pk)s)"
 msgstr ""
-"Όλα τα περιεχόμενα από %(source)s (%(source_pk)s) θα μετακινηθούν σε %"
-"(target)s (%(target_pk)s)"
+"Όλα τα περιεχόμενα από %(source)s (%(source_pk)s) θα μετακινηθούν σε "
+"%(target)s (%(target_pk)s)"
 
 #, python-format
 msgid "%(source)s (%(source_pk)s) will be removed"
@@ -1360,6 +1408,14 @@ msgid ""
 msgstr ""
 "Μια ανανέωση στο Hosted απαιτεί έναν πελάτη στο Hosted, μια υπάρχουσα "
 "πληρωμή σε Ευρώ, και ένα μηνιαίο ή ετήσιο πακέτο."
+
+#, fuzzy, python-format
+#| msgid "Issued invoices and receipts."
+msgid "Invoice emailed to %(recipient)s."
+msgstr "Εκδοθέντα τιμολόγια και αποδείξεις."
+
+msgid "Could not confirm that the email was sent. Check before resending."
+msgstr ""
 
 msgid "All customers"
 msgstr "Όλοι οι πελάτες"

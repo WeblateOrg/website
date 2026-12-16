@@ -12,7 +12,7 @@ msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-09 02:05-0600\n"
+"POT-Creation-Date: 2026-12-15 20:52-0600\n"
 "PO-Revision-Date: 2026-12-11 10:45+0000\n"
 "Last-Translator: Aindriú Mac Giolla Eoin "
 "<aindriu80@users.noreply.hosted.weblate.org>\n"
@@ -22,8 +22,8 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Plural-Forms: nplurals=5; plural=n==1 ? 0 : n==2 ? 1 : (n>2 && n<7) ? 2 :(n>"
-"6 && n<11) ? 3 : 4;\n"
+"Plural-Forms: nplurals=5; plural=n==1 ? 0 : n==2 ? 1 : (n>2 && n<7) ? 2 :"
+"(n>6 && n<11) ? 3 : 4;\n"
 "X-Generator: Weblate 2026.12.2.dev0\n"
 
 msgid "Please confirm that you want to issue a final invoice."
@@ -31,6 +31,30 @@ msgstr "Deimhnigh le do thoil gur mian leat sonrasc deiridh a eisiúint."
 
 msgid "This subscription can not be upgraded to the selected package."
 msgstr "Ní féidir an síntiús seo a uasghrádú chuig an bpacáiste roghnaithe."
+
+msgid "Invoice submission email"
+msgstr ""
+
+msgid "This form sends invoices by email only."
+msgstr ""
+
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice format"
+msgstr "Liosta sonraisc"
+
+msgid ""
+"Choose XML only if the recipient accepts standalone EN 16931 CII by email."
+msgstr ""
+
+msgid "Enter a valid e-mail address."
+msgstr ""
+
+msgid "XML is unavailable for this invoice."
+msgstr ""
+
+msgid "Select a format"
+msgstr ""
 
 msgid "Search"
 msgstr "Cuardaigh"
@@ -650,7 +674,14 @@ msgstr "Glan"
 msgid "There is no CRM work in this section."
 msgstr "Níl aon obair CRM sa chuid seo."
 
-msgid "Download"
+#, fuzzy
+#| msgid "Download"
+msgid "Download PDF"
+msgstr "Íoslódáil"
+
+#, fuzzy
+#| msgid "Download"
+msgid "Download XML"
 msgstr "Íoslódáil"
 
 msgid "Receipt"
@@ -698,6 +729,16 @@ msgstr "Leanúint suas mar"
 msgid "Customer note"
 msgstr "Nóta do chustaiméirí"
 
+#, fuzzy
+#| msgid "Invoice list"
+msgid "Invoice delivery"
+msgstr "Liosta sonraisc"
+
+#, fuzzy
+#| msgid "Unpaid invoice"
+msgid "Send invoice"
+msgstr "Sonrasc neamhíoctha"
+
 msgid "Invoice items"
 msgstr "Míreanna sonraisc"
 
@@ -710,9 +751,13 @@ msgstr "Praghas"
 msgid "Quote actions"
 msgstr "Gníomhartha luachana"
 
+#, fuzzy
+#| msgid ""
+#| "This creates a final invoice matching this quote. Use Download if you "
+#| "only need the quote PDF."
 msgid ""
-"This creates a final invoice matching this quote. Use Download if you only "
-"need the quote PDF."
+"This creates a final invoice matching this quote. Use Download PDF if you "
+"only need the quote."
 msgstr ""
 "Cruthaíonn sé seo sonrasc deiridh a mheaitseálann an luachan seo. Bain úsáid "
 "as Íoslódáil mura bhfuil uait ach an luachan PDF."
@@ -981,6 +1026,9 @@ msgstr "Comhaontuithe sínithe"
 
 msgid "Signed"
 msgstr "Sínithe"
+
+msgid "Download"
+msgstr "Íoslódáil"
 
 msgid "No agreements recorded."
 msgstr "Gan aon chomhaontuithe taifeadta."
@@ -1337,6 +1385,14 @@ msgid ""
 msgstr ""
 "Éilíonn athnuachan Óstáilte custaiméir Óstáilte, íocaíocht EUR atá ann "
 "cheana féin, agus pacáiste míosúil nó bliantúil."
+
+#, fuzzy, python-format
+#| msgid "Issued invoices and receipts."
+msgid "Invoice emailed to %(recipient)s."
+msgstr "Sonraisc agus admhálacha eisithe."
+
+msgid "Could not confirm that the email was sent. Check before resending."
+msgstr ""
 
 msgid "All customers"
 msgstr "Gach custaiméir"
