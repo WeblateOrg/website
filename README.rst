@@ -161,6 +161,24 @@ username/email changes and account synchronization. Also check new-user login,
 inactive users, logout, automatic forwarding, and the manual fallback. Investigate
 association conflicts rather than deleting or reassigning identities.
 
+Admin permissions
+-----------------
+
+Grant staff the Django model permissions needed for their work. The website
+uses Django's standard admin permissions for projects, services, subscriptions,
+past subscription payments, images, hosted identities, posts, packages,
+customers, customer follow-ups, payments, interactions, agreements and discounts.
+Inline edits to past subscription payments and invoice items also require the
+corresponding permissions on the inline model. The custom user autocomplete
+changes how results are displayed and keeps Django's permission checks.
+
+Invoice creation and viewing use Django's standard permissions. Changing an
+invoice requires both ``invoices.change_invoice`` and an editable document.
+Even superusers cannot edit corrections, credited invoices or converted
+quotes through the admin. Saving a non-draft document with a negative total
+also requires ``invoices.manage_invoice_corrections``. Invoice deletion is
+disabled in the admin.
+
 Invoice archive
 ---------------
 

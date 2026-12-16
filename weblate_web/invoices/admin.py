@@ -106,7 +106,7 @@ class InvoiceAdmin(admin.ModelAdmin):
     def has_change_permission(
         self, request: HttpRequest, obj: Invoice | None = None
     ) -> bool:
-        if obj is None:
+        if obj is None or not super().has_change_permission(request, obj):
             return False
         return obj.is_editable()
 
