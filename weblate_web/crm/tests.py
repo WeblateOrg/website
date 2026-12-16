@@ -3125,6 +3125,143 @@ class CRMTestCase(BaseCRMTestCase):
         self.assertEqual(response.status_code, 404)
 
 
+class CRMIssuancePermissionTestCase(BaseCRMTestCase):
+    def setUp(self) -> None:
+        Package.objects.create(name="community", price=0)
+        self.package = Package.objects.create(
+            name="basic", verbose="Basic", price=100, category=ServiceCategory.SUPPORT
+        )
+        self.target = Package.objects.create(
+            name="extended",
+            verbose="Extended",
+            price=600,
+            category=ServiceCategory.SUPPORT,
+        )
+        self.customer = self.create_customer()
+        self.service = Service.objects.create(customer=self.create_customer("Service"))
+        self.subscription = self.service.subscription_set.create(
+            package=self.package,
+            payment=Payment.objects.create(customer=self.service.customer, amount=100),
+            expires=timezone.now() + timedelta(days=30),
+        )
+
+    def login_staff(self, *permissions: str) -> None:
+        user = User.objects.create_user(
+            username=str(User.objects.count()), is_staff=True
+        )
+        for permission in permissions:
+            app, codename = permission.split(".")
+            user.user_permissions.add(
+                Permission.objects.get(content_type__app_label=app, codename=codename)
+            )
+        self.client.force_login(user)
+
+    def issuance_requests(self):
+        yield self.customer, {"package": self.package.pk, "currency": Currency.EUR}
+        yield self.service, {"subscription": self.subscription.pk, "action": "renewal"}
+        yield (
+            self.service,
+            {
+                "subscription": self.subscription.pk,
+                "action": "upgrade",
+                "package": self.target.name,
+            },
+        )
+
+    @patch.object(Invoice, "generate_files")
+    def test_editors_without_add_permission(self, generate_files):
+        for permissions in (
+            (),
+            ("invoices.view_invoice",),
+            ("invoices.view_invoice", "invoices.change_invoice"),
+        ):
+            self.login_staff(
+                "payments.view_customer",
+                "payments.change_customer",
+                "weblate_web.change_service",
+                *permissions,
+            )
+            for source, data in self.issuance_requests():
+                url = source.get_absolute_url()
+                with self.subTest(permissions=permissions, data=data):
+                    response = self.client.get(url)
+                    self.assertNotContains(response, "data-crm-invoice-confirm")
+                    self.assertNotContains(response, "Upgrade to Extended")
+                    for kind in (InvoiceKind.QUOTE, InvoiceKind.INVOICE):
+                        response = self.client.post(
+                            url, {**data, "kind": kind, "confirm_invoice": "1"}
+                        )
+                        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Invoice.objects.exists())
+        generate_files.assert_not_called()
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.package, self.package)
+
+    def test_add_permission_requires_source_edit_permission(self):
+        self.login_staff("payments.view_customer", "invoices.add_invoice")
+        self.assertNotContains(
+            self.client.get(self.customer.get_absolute_url()), "New service purchase"
+        )
+        for source, data in self.issuance_requests():
+            response = self.client.post(
+                source.get_absolute_url(), {**data, "kind": InvoiceKind.QUOTE}
+            )
+            self.assertEqual(response.status_code, 403)
+        self.assertFalse(Invoice.objects.exists())
+
+    @patch.object(Invoice, "generate_files")
+    def test_editors_with_add_permission(self, _generate_files):
+        for permissions in ((), ("invoices.view_invoice",)):
+            self.login_staff(
+                "payments.view_customer",
+                "payments.change_customer",
+                "weblate_web.change_service",
+                "invoices.add_invoice",
+                *permissions,
+            )
+            for source, data in self.issuance_requests():
+                url = source.get_absolute_url()
+                self.assertContains(self.client.get(url), "data-crm-invoice-confirm")
+                for kind in (InvoiceKind.QUOTE, InvoiceKind.INVOICE):
+                    with self.subTest(permissions=permissions, data=data, kind=kind):
+                        existing = set(Invoice.objects.values_list("pk", flat=True))
+                        response = self.client.post(
+                            url, {**data, "kind": kind, "confirm_invoice": "1"}
+                        )
+                        invoice = Invoice.objects.exclude(pk__in=existing).get()
+                        self.assertEqual(invoice.kind, kind)
+                        self.assertRedirects(
+                            response,
+                            invoice.get_absolute_url() if permissions else url,
+                            fetch_redirect_response=False,
+                        )
+
+    def test_upgrade_without_payment_requires_add_permission(self):
+        self.login_staff("weblate_web.change_service")
+        self.target.price = 105
+        self.target.save(update_fields=["price"])
+        url = self.service.get_absolute_url()
+        response = self.client.get(url)
+        self.assertNotContains(response, "Upgrade to Extended")
+        data = {
+            "action": "upgrade",
+            "package": self.target.name,
+            "subscription": self.subscription.pk,
+        }
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 403)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.package, self.package)
+
+        self.login_staff("weblate_web.change_service", "invoices.add_invoice")
+        self.assertContains(self.client.get(url), "Upgrade to Extended")
+        response = self.client.post(url, data)
+        self.assertRedirects(response, url)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.package, self.target)
+        self.assertFalse(Invoice.objects.exists())
+
+
 class CRMVATIssuanceTestCase(BaseCRMTestCase):
     def setUp(self):
         self.user = User.objects.create_superuser(

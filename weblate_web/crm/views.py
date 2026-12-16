@@ -122,7 +122,7 @@ LOGGER = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from uuid import UUID
 
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponseRedirect
 
     from weblate_web.models import ServiceQuerySet
     from weblate_web.views import AuthenticatedHttpRequest
@@ -233,6 +233,22 @@ class CRMMixin:
     title: str = "CRM"
     permission: str | None = None
     request: AuthenticatedHttpRequest
+
+    def can_add_invoice(self) -> bool:
+        return self.request.user.has_perm("invoices.add_invoice")
+
+    def redirect_after_issuance(
+        self, invoice: Invoice, source: Customer | Service
+    ) -> HttpResponseRedirect:
+        if self.request.user.has_perm("invoices.view_invoice"):
+            return redirect(invoice)
+        messages.success(
+            self.request,
+            gettext("Quote created.")
+            if invoice.kind == InvoiceKind.QUOTE
+            else gettext("Invoice created."),
+        )
+        return redirect(source)
 
     def get_title(self) -> str:
         return self.title
@@ -399,6 +415,8 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
             prefill_form = CustomerReferenceForm(
                 initial={"customer_reference": reference}
             )
+        can_add_invoice = self.can_add_invoice()
+        context["can_add_invoice"] = can_add_invoice
         context["renewal_subscriptions"] = [
             (
                 subscription,
@@ -413,7 +431,7 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
         )
         context["invoice_kind_quote"] = int(InvoiceKind.QUOTE)
         context["invoice_kind_invoice"] = int(InvoiceKind.INVOICE)
-        context["invoice_confirm_dialog"] = True
+        context["invoice_confirm_dialog"] = can_add_invoice
         activity = list(self.object.activity.order_by("-month")[:24])
         activity.reverse()
         maximum = max((item.changes for item in activity), default=0) or 1
@@ -547,12 +565,18 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
             _record_vat_issuance_warning(
                 request, service.customer, invoice, vat_warning
             )
-        return redirect(invoice)
+        return self.redirect_after_issuance(invoice, service)
 
     def post(self, request, *args, **kwargs):
         service = self.get_object()
         if "update_maintenance_window" in request.POST:
             return self.update_maintenance_window(request, service)
+
+        if (
+            request.POST.get("action") in ServiceSubscriptionActionForm.DOCUMENT_ACTIONS
+            and not self.can_add_invoice()
+        ):
+            raise PermissionDenied
 
         form = ServiceSubscriptionActionForm(request.POST, service=service)
         if not form.is_valid():
@@ -653,7 +677,6 @@ class InvoiceListView(CRMFilterTabsMixin, ListView[Invoice]):  # type: ignore[mi
 class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
     model = Invoice
     permission = "invoices.view_invoice"
-    convert_permission = "invoices.add_invoice"
     refund_permission = CORRECTION_PERMISSION
     quote_status_permission = "invoices.change_invoice"
     delivery_permission = "invoices.change_invoice"
@@ -676,9 +699,6 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
         return (
             self.is_unconverted_quote() and self.object.quote_status == QuoteStatus.OPEN
         )
-
-    def can_convert_permission(self) -> bool:
-        return self.request.user.has_perm(self.convert_permission)
 
     def can_update_quote_status_permission(self) -> bool:
         return self.request.user.has_perm(self.quote_status_permission)
@@ -722,7 +742,7 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
                 self.request.POST if "send_invoice" in self.request.POST else None,
                 invoice=self.object,
             )
-        if self.can_convert() and self.can_convert_permission():
+        if self.can_convert() and self.can_add_invoice():
             context["convert_form"] = CustomerReferenceForm(
                 self.request.POST if self.request.method == "POST" else None,
                 initial={
@@ -1028,7 +1048,7 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
         if "confirm_refund" in request.POST:
             return self.handle_refund_post(request, *args, **kwargs)
 
-        if not self.can_convert_permission():
+        if not self.can_add_invoice():
             raise PermissionDenied
 
         quote = self.object
@@ -1184,6 +1204,7 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
         show_new_subscription_form = (
             active_tab == "overview"
             and context["can_change_customer"]
+            and self.can_add_invoice()
             and (
                 not services
                 or services.filter(
@@ -1477,6 +1498,8 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
         return self.get(request)
 
     def create_new_subscription(self, request, customer: Customer):
+        if not self.can_add_invoice():
+            raise PermissionDenied
         subscription_form = NewSubscriptionForm(request.POST)
         if subscription_form.is_valid():
             kind = subscription_form.cleaned_data["kind"]
@@ -1500,7 +1523,7 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
                 )
             if vat_warning is not None:
                 _record_vat_issuance_warning(request, customer, invoice, vat_warning)
-            return redirect(invoice)
+            return self.redirect_after_issuance(invoice, customer)
 
         return self.get(request)
 
