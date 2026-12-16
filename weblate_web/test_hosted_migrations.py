@@ -4,13 +4,18 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.core.management import CommandError, call_command
 from django.template import Context, Template
 from django.template.loader import render_to_string
 from django.test import TestCase
@@ -26,6 +31,7 @@ from weblate_web.hosted_services import USAGE_FIELDS, apply_pending_hosted_owner
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.hosted_cutover import Audit
 from weblate_web.models import (
+    ExternalSyncState,
     HostedIdentity,
     Package,
     Service,
@@ -638,6 +644,160 @@ class HistoricalMigrationTest(TestCase):
         sub.service.customer = target
         sub.service.save(update_fields=["customer"])
         return target
+
+    def split_payers(self) -> Customer:
+        target = self.merge_target(ServiceCategory.DEDICATED)
+        self.customer.owners.add(self.admin)
+        other = Payment.objects.create(
+            customer=target, amount=10, state=Payment.PROCESSED, extra={"billing": 42}
+        )
+        self.row["references"][str(other.pk)] = ["billing.all"]
+        self.data["snapshots_enabled"] = False
+        return target
+
+    def run_merge(self, target: Customer, *args: str) -> str:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_text(json.dumps(self.data))
+            output = StringIO()
+            call_command(
+                "hosted_cutover",
+                "merge",
+                "--hosted-inventory",
+                str(path),
+                "--billing",
+                "42",
+                "--source",
+                str(self.customer.pk),
+                "--target",
+                str(target.pk),
+                *args,
+                stdout=output,
+            )
+            return output.getvalue()
+
+    def test_merge_before_registration(self) -> None:
+        target = self.split_payers()
+        expiry = timezone.now() + timedelta(days=2)
+        old = self.customer.owner_invitations.create(
+            email="former@example.com", expires_at=expiry
+        )
+        keep = target.owner_invitations.create(
+            email="keep@example.com", expires_at=expiry
+        )
+        with self.assertRaises(ValidationError):
+            target.merge(self.customer, confirm_migration=True)
+        preview = json.loads(self.run_merge(target, "--format=json"))
+        self.assertFalse(preview["applied"])
+        self.assertEqual(preview["excluded_owners"], [self.admin.pk])
+        self.assertEqual(preview["retained_owners"], [self.owner.pk])
+        self.assertEqual(preview["revoked_invitations"], 1)
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.customer, self.customer)
+        self.assertIn("Merged customer", self.run_merge(target, "--apply"))
+        self.assertFalse(Customer.objects.filter(pk=self.customer.pk).exists())
+        self.assertEqual(target.payment_set.count(), 2)
+        service = Service.objects.get(hosted_billing=42)
+        self.assertEqual(service.customer, target)
+        self.assertNotEqual(service.pk, self.sub.service_id)
+        self.assertIsNone(service.hosted_snapshot_at)
+        self.assertEqual(
+            service.hosted_snapshot["historical_migration"]["reason"], "customer_merge"
+        )
+        old.refresh_from_db()
+        keep.refresh_from_db()
+        self.assertEqual(old.status, CustomerOwnerInvitation.Status.REVOKED)
+        self.assertEqual(keep.status, CustomerOwnerInvitation.Status.PENDING)
+        with self.assertRaises(CommandError):
+            self.run_merge(target, "--apply")
+        result = post_snapshot(
+            self.client,
+            state="terminated",
+            paid=False,
+            payment_ids=list(self.row["references"]),
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["customer_id"], target.pk)
+        service.refresh_from_db()
+        self.assertIsNotNone(service.hosted_snapshot_at)
+        self.assertFalse(service.hosted_administrators.exists())
+        self.assertEqual(list(target.owners.all()), [self.owner])
+        stamp = result.json()["snapshot_at"]
+        self.row.update(customer_id=target.pk, snapshot_at=stamp, acknowledged_at=stamp)
+        self.data["snapshots_enabled"] = True
+        self.assertEqual(Audit(verify=True).run(self.data)["findings"], [])
+
+    def test_cutover_merge_inventory_guards(self) -> None:
+        target = self.split_payers()
+        self.data["checkout_paused"] = False
+        self.assertIn("Dry run", self.run_merge(target))
+        with self.assertRaisesMessage(CommandError, "Pause Hosted"):
+            self.run_merge(target, "--apply")
+        self.data["checkout_paused"] = True
+        for changes in (
+            {"state": "active"},
+            {"terminated": False},
+            {"deleted": True},
+            {"customer_id": target.pk},
+            {"invalid_sources": ["billing.all"]},
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(self.row, changes),
+                self.assertRaises(CommandError),
+            ):
+                self.run_merge(target, "--apply")
+        self.data["billings"].append(dict(self.row, id=43))
+        with self.assertRaisesMessage(CommandError, "competing claim"):
+            self.run_merge(target, "--apply")
+        self.data["billings"].pop()
+        self.data["generated_at"] = (timezone.now() - timedelta(minutes=16)).isoformat()
+        with self.assertRaisesMessage(CommandError, "fresh Hosted"):
+            self.run_merge(target, "--apply")
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+
+    def test_cutover_merge_live_guards(self) -> None:
+        target = self.merge_target(ServiceCategory.DEDICATED)
+        with self.assertRaisesMessage(CommandError, "only two processed payers"):
+            self.run_merge(target, "--apply")
+        Payment.objects.create(
+            customer=target, amount=10, state=Payment.PROCESSED, extra={"billing": 42}
+        )
+        with self.assertRaisesMessage(CommandError, "Only the destination"):
+            self.run_merge(
+                target,
+                "--source",
+                str(target.pk),
+                "--target",
+                str(self.customer.pk),
+                "--apply",
+            )
+        Payment.objects.create(customer=self.customer, amount=10, state=Payment.PENDING)
+        with self.assertRaisesMessage(CommandError, "outstanding payments"):
+            self.run_merge(target, "--apply")
+        ExternalSyncState.objects.create(key="hosted-deleted-42")
+        with self.assertRaisesMessage(CommandError, "deletion record"):
+            self.run_merge(target, "--apply")
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+
+    def test_cutover_merge_conflicting_subscription(self) -> None:
+        target = self.split_payers()
+        shared = self.subscribe(ServiceCategory.SHARED)
+        add_subscription_past_payments(shared, self.payment)
+        with self.assertRaisesMessage(CommandError, "subscription links"):
+            self.run_merge(target, "--apply")
+
+    def test_cutover_merge_rollback(self) -> None:
+        target = self.split_payers()
+        with (
+            patch.object(Customer, "delete", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            self.run_merge(target, "--apply")
+        self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.customer, self.customer)
 
     def test_confirmed_customer_merge(self) -> None:
         target = self.merge_target(ServiceCategory.DEDICATED)

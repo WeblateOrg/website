@@ -177,13 +177,9 @@ def independent_services(customer_id: int) -> list[RelatedService]:
     ]
 
 
-def historical_service(
-    billing: int, references: list[UUID], *, terminated: bool
-) -> Association:
+def validated_history(billing: int, references: list[UUID]) -> dict[UUID, Payment]:
+    """Collect processed payment families and reject conflicting billing tags."""
     payments = historical_payments(billing, references)
-    if not payments:
-        return Association(None, None)
-
     conflicts = []
     for payment in payments.values():
         tag = payment.extra.get("billing") if isinstance(payment.extra, dict) else None
@@ -195,6 +191,16 @@ def historical_service(
         raise BillingConflict(
             sorted(conflicts, key=lambda payment: payment.pk), payments
         )
+
+    return payments
+
+
+def historical_service(
+    billing: int, references: list[UUID], *, terminated: bool
+) -> Association:
+    payments = validated_history(billing, references)
+    if not payments:
+        return Association(None, None)
 
     customers = {payment.customer_id for payment in payments.values()}
     if len(customers) != 1:

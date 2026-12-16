@@ -68,6 +68,7 @@ if TYPE_CHECKING:
 
     from django_countries.fields import Country
 
+    from weblate_web.hosted_cutover_merge import CutoverMerge
     from weblate_web.invoices.models import Invoice
 
 SHORT_NAME_DISCARD = re.compile(r"[^a-zA-Z0-9_\s-]")
@@ -763,12 +764,15 @@ class Customer(models.Model):
         *,
         user: User | None = None,
         confirm_migration: bool = False,
+        cutover: CutoverMerge | None = None,
     ) -> None:
         # ruff:ignore[import-outside-top-level]
         from weblate_web.crm.models import Interaction
         from weblate_web.hosted_merge import prepare_merge  # ruff: ignore[import-outside-top-level]
 
-        migration = prepare_merge(other, self, user=user, confirmed=confirm_migration)
+        migration = prepare_merge(
+            other, self, user=user, confirmed=confirm_migration, cutover=cutover
+        )
         other.payment_set.update(customer=self)
         other.invoice_set.update(customer=self)
         other.agreement_set.update(customer=self)
