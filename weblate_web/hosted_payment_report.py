@@ -16,11 +16,10 @@ from django.utils import timezone
 
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.payments.cleanup import (
-    cleanup_action,
     manual_candidate,
     recurring_exclusion,
+    review_payments,
     with_cleanup_evidence,
-    with_later_purchases,
 )
 from weblate_web.payments.cleanup_report import (
     invoice_evidence,
@@ -68,7 +67,9 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
         payments = with_diagnostics(with_cleanup_evidence()).filter(
             pk__in=batch, customer__origin=HOSTED_ORIGIN
         )
-        for payment, later in with_later_purchases(payments):
+        for payment, later, action, renewal in review_payments(
+            payments, now, verbose=True
+        ):
             item = attempts[str(payment.pk)]
             billing = billing_key(item["billing"])
             if (
@@ -78,7 +79,7 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
             ):
                 raise CommandError("Payment changed. Export a fresh Hosted inventory.")
             invoice = payment.paid_invoice or payment.draft_invoice
-            kind, status = invoice_evidence(payment, now.date())
+            evidence = invoice_evidence(payment, now.date())
             exclusion = recurring_exclusion(payment, now)
             response = payment.details.get("response")
             provider = payment.details.get("cleanup_review") or (
@@ -101,8 +102,8 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "notification_queued": getattr(
                         payment, "notification_queued", False
                     ),
-                    "invoice_kind": kind,
-                    "invoice_status": status,
+                    "invoice_kind": evidence.kind,
+                    "invoice_status": evidence.status,
                     "recurring_eligible": exclusion is not None and not exclusion,
                     "recurring_exclusion": exclusion,
                     "invoice_due": invoice.due_date.isoformat() if invoice else None,
@@ -113,7 +114,9 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "later_payment": str(later.pk) if later else None,
                     "later_created": later.created.isoformat() if later else None,
                     "later_plan": later.extra.get("plan") if later else None,
-                    "action": cleanup_action(payment, now, later),
+                    "action": action,
+                    "renewal": renewal,
+                    "overdue_days": evidence.overdue_days,
                 }
             )
     if len(rows) != len(data["outstanding"]):

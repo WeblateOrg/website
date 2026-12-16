@@ -30,18 +30,23 @@ from .cleanup_invoices import (
     CANCEL_DRAFT,
     CANCEL_DUPLICATE,
     CANCEL_FIO,
+    CANCEL_MERGED,
     CANCEL_PROFORMA,
     CHECK_DRAFT,
     CHECK_DUPLICATE,
+    EXPIRED_INVOICES,
     RENEWAL_KEYS,
     flag_duplicate_receipt,
     historical_fio,
+    hosted_billing,
     invoice_action,
+    merged_customers,
 )
 from .cleanup_report import (
     RETIRED_THEPAY,
     CleanupReport,
     Disposition,
+    renewal_evidence,
     with_diagnostics,
     with_invoice_evidence,
 )
@@ -66,8 +71,8 @@ CANCEL_ACTIONS = {
     CANCEL,
     CANCEL_REPEAT,
     CANCEL_FIO,
-    CANCEL_PROFORMA,
-    CANCEL_DRAFT,
+    CANCEL_MERGED,
+    *EXPIRED_INVOICES,
     CANCEL_DUPLICATE,
 }
 
@@ -91,20 +96,10 @@ def with_cleanup_evidence() -> QuerySet[Payment]:
     )
 
 
-def hosted_billing(payment: Payment) -> int | None:
-    """Match canonical numeric billing IDs only, including historical strings."""
-    if not getattr(payment, "hosted_origin", False) or not isinstance(
-        payment.extra, dict
-    ):
-        return None
-    tag = str(payment.extra.get("billing"))
-    return int(tag) if re.fullmatch(r"[1-9][0-9]{0,18}", tag) else None
-
-
-def with_later_purchases(
-    payments: Iterable[Payment],
-) -> Iterator[tuple[Payment, Payment | None]]:
-    """Find the most recent processed Hosted purchase per billing in each batch."""
+def review_payments(
+    payments: Iterable[Payment], now: datetime, *, verbose: bool
+) -> Iterator[tuple[Payment, Payment | None, str, str]]:
+    """Share batched evidence between the private report and the weekly job."""
     for batch in iter_chunks(payments, 200):
         ids = {key for payment in batch if (key := hosted_billing(payment)) is not None}
         latest: dict[int, Payment] = {}
@@ -123,9 +118,16 @@ def with_later_purchases(
             for purchase in purchases.iterator(chunk_size=200):
                 if (key := hosted_billing(purchase)) is not None:
                     latest.setdefault(key, purchase)
+        merged = merged_customers(batch, now)
+        renewals = renewal_evidence(batch) if verbose else {}
         for payment in batch:
             later = latest.get(hosted_billing(payment) or 0)
-            yield payment, later if later and later.created > payment.created else None
+            if later and later.created <= payment.created:
+                later = None
+            action = cleanup_action(
+                payment, now, later, merged.get(payment.customer_id, set())
+            )
+            yield payment, later, action, renewals.get(payment, "")
 
 
 def legacy_settlement(payment: Payment) -> bool:
@@ -240,9 +242,14 @@ def recurring_exclusion(payment: Payment, now: datetime) -> str | None:
 
 
 def cleanup_action(
-    payment: Payment, now: datetime, later: Payment | None = None
+    payment: Payment,
+    now: datetime,
+    later: Payment | None = None,
+    merged: set[int] | None = None,
 ) -> str:
     """Classify a row from with_cleanup_evidence for both reporting and execution."""
+    if merged is None:
+        merged = merged_customers([payment], now).get(payment.customer_id, set())
     if (exclusion := recurring_exclusion(payment, now)) is not None:
         if not exclusion:
             return CHECK_REPEAT if payment.state == Payment.NEW else CHECK
@@ -250,7 +257,7 @@ def cleanup_action(
     if (
         reason := settlement_hold(payment)
         or protected_reference(payment)
-        or historical_fio(payment, now)
+        or historical_fio(payment, now, merged)
         or invoice_action(payment, now, later)
         or protected_payment(payment)
     ):
@@ -433,9 +440,9 @@ def apply_result(
     if result in CANCEL_ACTIONS:
         payment.state = Payment.CANCELLED
         payment.details.pop("cleanup_review", None)
-        if result in {CANCEL_DRAFT, CANCEL_PROFORMA}:
+        if result in EXPIRED_INVOICES:
             payment.details["hosted_invoice_expired"] = now.isoformat()
-        if result in {CANCEL_DRAFT, CANCEL_PROFORMA, CANCEL_DUPLICATE}:
+        if result in EXPIRED_INVOICES or result == CANCEL_DUPLICATE:
             payment.details["cleanup_reason"] = result
         payment.save(update_fields=["state", "details"])
         return result
@@ -494,7 +501,9 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
     report = CleanupReport(verbose=verbose, now=now)
     checks = ProviderChecks()
     failures = 0
-    for payment, later in with_later_purchases(candidates.iterator(chunk_size=200)):
+    for payment, later, action, renewal in review_payments(
+        candidates.iterator(chunk_size=200), now, verbose=verbose
+    ):
         threshold = NEW_RETENTION if payment.state == Payment.NEW else THEPAY_DELAY
         if (
             later is None
@@ -502,10 +511,9 @@ def cleanup_payments(*, apply: bool, verbose: bool = False) -> CleanupReport:
             and not payment.draft_invoice_id
         ):
             continue
-        action = cleanup_action(payment, now, later)
         if verbose:
             report.record_diagnostics(
-                payment, later, action, recurring_exclusion(payment, now)
+                payment, later, action, recurring_exclusion(payment, now), renewal
             )
         state = "expired" if action == EXPIRE else ""
         if action in CHECK_ACTIONS:
