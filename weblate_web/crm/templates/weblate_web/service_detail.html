@@ -324,7 +324,9 @@
         </div>
       </div>
 
-      {% if can_add_invoice %}
+      {% if hosted_renewal_blocked %}
+        <p>{% translate "Legacy Hosted renewals are unavailable for this service." %}</p>
+      {% elif can_add_invoice %}
         <div class="crm-action-group">
           <h3>{% translate "Purchases" %}</h3>
           <div class="crm-form-grid">

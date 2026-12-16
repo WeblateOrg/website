@@ -74,7 +74,7 @@ from weblate_web.const import (
 )
 from weblate_web.exchange_rates import ExchangeRates
 from weblate_web.pdf import count_pdf_pages, render_pdf
-from weblate_web.utils import HOSTED_ORIGIN, get_site_url
+from weblate_web.utils import HOSTED_ORIGIN, get_site_url, hosted_id
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -1429,6 +1429,8 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         tax_date: datetime.date | None = None,
     ) -> Invoice:
         """Create a final invoice from draft/proforma upon payment."""
+        if self.kind == InvoiceKind.QUOTE and self.hosted_renewal_blocked:
+            raise HostedRenewalValidationError("Hosted renewal is unavailable")
         invoice = Invoice.objects.create(
             kind=kind,
             category=self.category,
@@ -1466,18 +1468,29 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
                 )
         return invoice
 
+    @property
+    def hosted_renewal_blocked(self) -> bool:
+        if self.extra.get("hosted_renewal") is not True:
+            return False
+        from weblate_web.hosted_entitlements import legacy_renewal_blocked  # ruff: ignore[import-outside-top-level]
+
+        service = hosted_id(self.extra.get("service"))
+        billing = hosted_id(self.extra.get("billing"))
+        return (
+            service is None
+            or billing is None
+            or legacy_renewal_blocked(service, billing)
+        )
+
     def get_hosted_renewal_period(self) -> str:
         from weblate_web.models import Service  # ruff: ignore[import-outside-top-level]
 
-        service_id = self.extra.get("service")
-        billing_id = self.extra.get("billing")
+        service_id = hosted_id(self.extra.get("service"))
+        billing_id = hosted_id(self.extra.get("billing"))
         period = self.extra.get("period")
         if (
-            any(
-                not isinstance(value, int) or isinstance(value, bool)
-                for value in (service_id, billing_id)
-            )
-            or billing_id <= 0
+            service_id is None
+            or billing_id is None
             or not isinstance(period, str)
             or period not in {"m", "y"}
         ):
@@ -1524,7 +1537,12 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
 
     @transaction.atomic
     def create_payment(
-        self, *, recurring: str = "", backend: str = "", repeat: Payment | None = None
+        self,
+        *,
+        recurring: str = "",
+        backend: str = "",
+        repeat: Payment | None = None,
+        received_bank_transfer: bool = False,
     ) -> Payment:
         if self.kind == InvoiceKind.DRAFT:
             # Serialize new attempts with cleanup and bank reconciliation.
@@ -1533,6 +1551,8 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
             raise ValueError("Payment already exists for this invoice!")
         if self.extra.get("hosted_renewal") is True:
             recurring = self.get_hosted_renewal_period()
+            if not received_bank_transfer and self.hosted_renewal_blocked:
+                raise HostedRenewalValidationError("Hosted renewal is unavailable")
         return self.draft_payment_set.create(
             amount=self.total_amount,
             requested_amount=self.total_amount,

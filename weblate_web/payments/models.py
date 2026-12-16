@@ -51,7 +51,7 @@ from weblate_web.const import (
     MAX_UPCOMING_PAYMENT_NOTIFICATION_DAYS,
     SERVICE_RENEWAL_FOLLOW_UP_DAYS,
 )
-from weblate_web.utils import get_site_url
+from weblate_web.utils import HOSTED_ORIGIN, get_site_url, hosted_id
 
 from .mailboxes import mailbox_address
 from .utils import InvoiceEmailFormat, send_notification, validate_email
@@ -1206,6 +1206,31 @@ class Payment(models.Model):
 
     def get_absolute_url(self):
         return reverse("payment", kwargs={"pk": self.pk})
+
+    @property
+    def hosted_payment_blocked(self) -> bool:
+        from weblate_web.hosted_entitlements import legacy_renewal_blocked  # ruff: ignore[import-outside-top-level]
+        from weblate_web.invoices.models import HostedRenewalValidationError  # ruff: ignore[import-outside-top-level]
+
+        renewal = self.extra.get("hosted_renewal") is True
+        invoice = self.draft_invoice
+        if invoice and invoice.extra.get("hosted_renewal") is True:
+            # Old links may not carry the original invoice metadata.
+            try:
+                invoice.validate_hosted_renewal_payment(self)
+            except HostedRenewalValidationError:
+                return True
+            return invoice.hosted_renewal_blocked
+        if renewal and invoice:
+            return True
+        # Initial Hosted purchases omit the key. An explicit null is invalid.
+        raw_billing = self.extra.get("billing", ...)
+        if not renewal and (
+            self.customer.origin != HOSTED_ORIGIN or raw_billing is ...
+        ):
+            return False
+        billing = hosted_id(raw_billing, historical=not renewal)
+        return billing is None or legacy_renewal_blocked(None, billing)
 
     def normalize_fixed_amount(self) -> None:
         """Recalculate a new fixed payment from the originally requested amount."""

@@ -417,7 +417,7 @@ def get_subscription_invoice_start(subscription: Subscription) -> datetime:
 
 
 def process_repeated_payment(payment: Payment, repeated: Payment) -> Subscription:
-    subscription = Subscription.objects.get(payment=repeated)
+    subscription = Subscription.objects.select_for_update().get(payment=repeated)
     start = get_subscription_start(subscription, payment)
     payment.start = start
     subscription.expires = start + get_period_delta(
@@ -425,7 +425,7 @@ def process_repeated_payment(payment: Payment, repeated: Payment) -> Subscriptio
     )
     payment.end = subscription.expires
     subscription.enabled = True
-    subscription.save()
+    subscription.save(deferred_until=start)
     return subscription
 
 
@@ -457,7 +457,7 @@ def process_renewal_payment(payment: Payment) -> Subscription:
     subscription.payment = payment
     subscription.enabled = True
     update_fields = ["package", "payment", "expires", "enabled"]
-    subscription.save(update_fields=update_fields)
+    subscription.save(update_fields=update_fields, deferred_until=start)
     return subscription
 
 
@@ -492,6 +492,27 @@ def process_upgrade_payment(payment: Payment) -> Subscription:
     return subscription
 
 
+def lock_shared_subscription(service: Service) -> Subscription | None:
+    # MariaDB can lock every row scanned to sort by expiry, even with LIMIT 1.
+    # Select the ID without a lock, then read the current values under lock.
+    existing = service.shared_subscriptions
+    ids = existing.values_list("pk", flat=True)
+    pk = ids.first()
+    if pk is None:
+        # Serialize first purchases and recheck after a competing settlement.
+        Service.objects.select_for_update().get(
+            pk=service.pk, customer_id=service.customer_id
+        )
+        pk = ids.first()
+        if pk is None:
+            return None
+    try:
+        return existing.select_for_update().get(pk=pk)
+    except Subscription.DoesNotExist as error:
+        # The selected subscription was removed or reassigned during checkout.
+        raise UnprocessablePaymentError from error
+
+
 @transaction.atomic
 def process_new_payment(payment: Payment) -> Subscription:
     service = get_service(payment, payment.customer)
@@ -504,16 +525,13 @@ def process_new_payment(payment: Payment) -> Subscription:
     else:
         package = Package.objects.get(name=payment.extra["subscription"])
     repeat = package.get_repeat()
-    existing = (
-        service.hosted_subscriptions
-        if package.category == ServiceCategory.DEDICATED
-        else service.shared_subscriptions
-        if package.category == ServiceCategory.SHARED
-        else None
-    )
-    if existing:
+    subscription = None
+    if package.category == ServiceCategory.DEDICATED:
+        subscription = service.hosted_subscriptions.first()
+    elif package.category == ServiceCategory.SHARED:
+        subscription = lock_shared_subscription(service)
+    if subscription is not None:
         # Package upgrade / downgrade
-        subscription = existing[0]
         if not subscription.allows_new_package(package):
             raise UnprocessablePaymentError
         if subscription.payment:
@@ -525,7 +543,7 @@ def process_new_payment(payment: Payment) -> Subscription:
         payment.end = subscription.expires
         subscription.payment = payment
         subscription.enabled = True
-        subscription.save()
+        subscription.save(deferred_until=start)
     else:
         if start_date := payment.extra.get("start_date"):
             expires = datetime.fromisoformat(start_date)
@@ -542,6 +560,9 @@ def process_new_payment(payment: Payment) -> Subscription:
             payment=payment,
             package=package,
             expires=expires,
+            hosted_starts_at=payment.start
+            if package.category == ServiceCategory.SHARED
+            else None,
         )
     with override("en"):
         send_notification(
@@ -959,6 +980,14 @@ class Service(models.Model):  # ruff:ignore[too-many-public-methods]
     @property
     def is_hosted_workspace(self) -> bool:
         return bool(self.hosted_billing and self.hosted_billing > 0)
+
+    @property
+    def hosted_renewal_blocked(self) -> bool:
+        from .hosted_entitlements import legacy_renewal_blocked  # ruff: ignore[import-outside-top-level]
+
+        return bool(
+            self.hosted_billing and legacy_renewal_blocked(self.pk, self.hosted_billing)
+        )
 
     @property
     def hosted_workspace_url(self) -> str:
@@ -1501,6 +1530,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
     package = models.ForeignKey(Package, on_delete=models.deletion.PROTECT)
     created = models.DateTimeField(auto_now_add=True)
     expires = models.DateTimeField()
+    hosted_starts_at = models.DateTimeField(null=True, editable=False)
     renewal_follow_up_dismissed_for = models.DateTimeField(blank=True, null=True)
     # For services, False marks termination and a new paid period starts fresh.
     # For donations, this tracks whether renewal is enabled. Current activity is
@@ -1516,6 +1546,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
     def __str__(self) -> str:
         return f"{self.package}: {self.service}"
 
+    @transaction.atomic
     def save(  # type: ignore[override]
         self,
         *,
@@ -1523,17 +1554,92 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         force_update: bool = False,
         using=None,
         update_fields=None,
+        deferred_until: datetime | None = None,
     ) -> None:
+        previous = None
+        if self.pk and (
+            update_fields is None
+            or {
+                "expires",
+                "package",
+                "package_id",
+                "service",
+                "service_id",
+            }.intersection(update_fields)
+        ):
+            previous = (
+                Subscription.objects.select_for_update().filter(pk=self.pk).first()
+            )
+            # Renewing an enabled subscription extends its existing period.
+            # Only a fresh settlement after termination resets activation.
+            if (
+                previous
+                and not previous.enabled
+                and deferred_until is not None
+                and self.package.category == ServiceCategory.SHARED
+            ):
+                self.hosted_starts_at = deferred_until
+                if update_fields is not None:
+                    update_fields = {*update_fields, "hosted_starts_at"}
         super().save(
             force_insert=force_insert,
             force_update=force_update,
             using=using,
             update_fields=update_fields,
         )
+        if previous:
+            # A partial save can leave unrelated in-memory attributes stale.
+            saved = (
+                Subscription.objects.get(pk=self.pk)
+                if update_fields is not None
+                else self
+            )
+            saved.update_hosted_periods(previous, deferred_until)
         self.service.update_status()
 
     def get_absolute_url(self):
         return reverse("subscription-view", kwargs={"pk": self.pk})
+
+    def update_hosted_periods(
+        self, previous: Subscription, boundary: datetime | None
+    ) -> None:
+        if previous.service_id != self.service_id:
+            from .hosted_entitlements import queue_service  # ruff: ignore[import-outside-top-level]
+
+            queue_service(previous.service_id)
+        periods = HostedPlanPeriod.objects.filter(subscription=self)
+        if boundary is not None and not previous.enabled:
+            # Settlement starts a fresh period. An enabled-only toggle, on
+            # the other hand, must leave previously purchased periods intact.
+            periods.delete()
+        elif previous.package_id != self.package_id:
+            if (
+                boundary is None
+                or boundary <= timezone.now()
+                or previous.package.category != ServiceCategory.SHARED
+                or self.package.category != ServiceCategory.SHARED
+            ):
+                periods.delete()
+            elif previous.package.name.removesuffix(
+                MONTHLY_SUFFIX
+            ) != self.package.name.removesuffix(MONTHLY_SUFFIX):
+                periods.filter(until__lte=timezone.now()).delete()
+                # An expiry correction may already have capped the current
+                # package at this boundary. Keep that package in force.
+                periods.get_or_create(
+                    until=boundary,
+                    subscription=self,
+                    defaults={"package": previous.package},
+                )
+        elif self.expires < previous.expires:
+            # Preserve the package covering the corrected end, even when
+            # the subscription already points at a later purchased plan.
+            last = periods.filter(until__gte=self.expires).order_by("until").first()
+            if last:
+                periods.filter(until__gt=last.until).delete()
+                if last.until != self.expires:
+                    last.until = self.expires
+                    last.save(update_fields=["until"])
 
     @cached_property
     def yearly_package(self):
@@ -1593,6 +1699,16 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
             and self.package.category == package.category
             and package.name in PACKAGE_UPGRADES.get(self.package.name, ())
             and package.price > self.package.price
+            and not self.has_pending_hosted_change()
+        )
+
+    def has_pending_hosted_change(self) -> bool:
+        if self.package.category != ServiceCategory.SHARED:
+            return False
+        now = timezone.now()
+        return (self.hosted_starts_at is not None and self.hosted_starts_at > now) or (
+            self.pk is not None
+            and self.hostedplanperiod_set.filter(until__gt=now).exists()
         )
 
     def allows_new_package(self, package: Package) -> bool:
@@ -1644,7 +1760,10 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         package = self.get_valid_upgrade_package(package)
         return self.get_upgrade_price(package) >= MINIMUM_UPGRADE_PAYMENT
 
+    @transaction.atomic
     def upgrade_without_payment(self, package: Package | None = None) -> None:
+        # Recheck the schedule under the same lock used by paid upgrades.
+        self.refresh_from_db(from_queryset=Subscription.objects.select_for_update())
         package = self.get_valid_upgrade_package(package)
         if self.upgrade_requires_payment(package):
             raise ValueError("Subscription upgrade requires payment")
@@ -2037,6 +2156,8 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                 or package.category != ServiceCategory.SHARED
                 or period not in {"m", "y"}
             ):
+                raise ValueError("Invalid Hosted renewal")
+            if self.service.hosted_renewal_blocked:
                 raise ValueError("Invalid Hosted renewal")
             extra = {
                 "hosted_renewal": True,
@@ -2481,6 +2602,52 @@ def sync_packages() -> list[str]:
                 if getattr(package, field) != value
             }
             if changes:
-                Package.objects.filter(pk=package.pk).update(**changes)
+                for field, value in changes.items():
+                    setattr(package, field, value)
+                package.save(update_fields=list(changes))
                 output.append(f"Updating {name}: {', '.join(changes)}")
     return output
+
+
+class HostedPlanPeriod(models.Model):
+    """Package in force before an already settled future package change."""
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.CASCADE)
+    package = models.ForeignKey(Package, on_delete=models.PROTECT)
+    until = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subscription", "until"], name="unique_hosted_period"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.subscription_id} / {self.package_id} / {self.until}"
+
+
+class HostedEntitlementPublication(models.Model):
+    """Keep billing revision history even when the source records disappear."""
+
+    billing = models.PositiveIntegerField(primary_key=True)
+    service_id = models.PositiveBigIntegerField(db_index=True)
+    desired = models.JSONField()
+    revision = models.PositiveBigIntegerField(default=1)
+    acknowledged_revision = models.PositiveBigIntegerField(null=True)
+    acknowledged_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=32, default="pending")
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt = models.DateTimeField(null=True, db_index=True)
+    lease_until = models.DateTimeField(null=True)
+    diagnostic = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(revision__gt=0), name="positive_hosted_revision"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.billing} / {self.revision} / {self.status}"

@@ -21,6 +21,7 @@ from weblate_web.hosted_association import (
     registration_evidence,
     validate_linked_payments,
 )
+from weblate_web.hosted_entitlements import queue_service
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
 from weblate_web.models import (
     ExternalSyncState,
@@ -335,11 +336,17 @@ def synchronize_hosted_service(
                     "service_conflict", service_ids=[service.pk]
                 )
             service.hosted_billing = snapshot.billing
+            queue_service(service.pk)
     else:
         validate_linked_payments(service.customer_id, snapshot.payment_ids)
 
         migration = service.hosted_snapshot.get("historical_migration")
 
+    if snapshot.deleted:
+        ExternalSyncState.objects.get_or_create(
+            key=f"hosted-deleted-{snapshot.billing}"
+        )
+        queue_service(service.pk)
     update_workspace_access(service, snapshot, migration)
     service.hosted_snapshot_at = snapshot.timestamp
     service.hosted_synced_at = timezone.now()

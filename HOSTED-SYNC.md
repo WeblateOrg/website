@@ -281,12 +281,41 @@ can issue renewal invoices under the conditions below.
   payments. Review any legacy payment charged to a different customer before
   including its UUID in later snapshots.
 
-During the transition, CRM staff may issue renewal quotes or final invoices for
-existing monthly or yearly shared-hosting subscriptions with an existing EUR
-payment and a Hosted-origin customer. This manual exception does not enable
-website automatic renewals, expiry notifications, or CRM renewal follow-ups.
+While Hosted manages the billing locally, CRM staff may issue renewal quotes or
+final invoices for existing monthly or yearly shared-hosting subscriptions
+with an existing EUR payment and a Hosted-origin customer. This manual
+exception does not enable website automatic renewals, expiry notifications,
+or CRM renewal follow-ups.
 Staff must verify the plan, amount, and dates against Hosted before issuance.
-If they differ, use Hosted checkout.
+If they differ, use Hosted checkout while the billing is local.
+
+The website blocks new legacy renewal quotes, invoices, quote conversion and
+payment attempts on existing invoices when the incoming payment mode is
+`external`, the exact service and billing pair is enabled for publication, or
+a publication record exists for that billing. The same guard applies to
+ordinary Hosted checkout links and automatic repeats for the billing. The
+website checks on opening the page and again before contacting the payment
+provider. For an initial purchase, omit the `billing` key from the payment
+metadata. The website rejects an explicit `"billing": null`.
+
+A publication record keeps the block in place during pauses and after
+a lost acknowledgement because Hosted may already have accepted the snapshot.
+Existing documents remain accessible.
+
+Payments already initiated can still settle, including incoming bank transfers.
+The website records acceptance and leaves settlement to Hosted. On return
+or during background processing, Hosted locks the billing. For converted
+billings it sets `Payment.extra["hosted_reconciliation_required"]` and leaves
+the payment in `ACCEPTED` without extending hosting.
+
+Export `weblate hosted_cutover inventory --format=json` on Hosted. In
+`outstanding`, `reconciliation_required: true` identifies payments held for
+manual review. Earlier version 3 exports omit the flag. The website checks
+the shared payment records when it is absent. In the website cutover
+`payments` report, filter by **Reconcile Hosted payment manually**. Match
+the billing and payment IDs against the provider and website subscription
+and retain the financial evidence. These payments block cutover until
+resolved. If the flag changed since export, generate a fresh inventory.
 
 Keep the initial payment fixed to the invoice total. Before using this flow,
 deploy the Hosted scheduler change that creates future plan-priced recurring
@@ -297,6 +326,178 @@ applicable. Hosted upgrades stay on Hosted until CRM package mapping is availabl
 
 Historical subscription reconstruction and entitlement publishing remain
 separate rollout steps.
+
+## Website-managed Hosted entitlements
+
+Publication is independent of incoming snapshots. It starts disabled, including
+after migrations and subscription reconstruction. The website sends a complete
+entitlement only for a positive Hosted billing ID paired with the currently
+authorized website service.
+
+### Production rollout blocker
+
+**Use test billings only.** The first accepted entitlement switches Hosted to
+external payment mode. Hosted then blocks checkout and automatic renewals.
+Website checkout still redirects to Hosted and the website skips these
+subscriptions during automatic renewal. Production conversion must wait for
+website checkout, manual renewals and recurring payments to work end to end.
+
+Keep the defaults in production. Hosted has `PAYMENT_ENTITLEMENT_ENABLED=False`.
+The website has `HOSTED_ENTITLEMENTS_ENABLED=False` and an empty
+`HOSTED_ENTITLEMENTS_ALLOWLIST`.
+
+### Test activation and pause
+
+1. Apply website migrations, deploy the Hosted receiver and configure the same
+   `PAYMENT_SECRET` on both systems. Enable `PAYMENT_ENTITLEMENT_ENABLED` on
+   the Hosted test instance before the first delivery. Keep website publication
+   disabled during review.
+
+2. Run `./manage.py reconcile_hosted_entitlements --dry-run --billing 42`.
+   Confirm the service, workspace identity, subscription, plan and paid dates
+   against the purchase records. Verify that the workspace still exists.
+   Older linked deletion snapshots did not retain a deletion marker. Resolve
+   missing records and future changes predating this migration before activation.
+   Review outstanding purchases, quotes, invoices and pending payments.
+
+3. For a test billing, configure the website to use the test receiver.
+   Each tuple contains the website service ID followed by the Hosted billing ID.
+
+   ```python
+   HOSTED_ENTITLEMENTS_API = "https://hosted.example.org/hosted/api/entitlements/"
+   HOSTED_ENTITLEMENTS_ENABLED = True
+   HOSTED_ENTITLEMENTS_ALLOWLIST = {(123, 42)}
+   ```
+
+4. Run `./manage.py reconcile_hosted_entitlements --service 123`. Confirm the
+   acknowledged revision and the applied entitlement on Hosted before adding
+   more test pairs. Hosted binds each billing to the first accepted service ID.
+   Coordinate any reassignment with Hosted before authorizing a new pair.
+
+5. Schedule `./manage.py reconcile_hosted_entitlements --pending-only` every
+   minute and `./manage.py reconcile_hosted_entitlements` every five minutes.
+   Monitor exit codes and command output. The full scan detects expiry and
+   scheduled transitions even when no record has been saved.
+
+To pause publication, remove a pair or set `HOSTED_ENTITLEMENTS_ENABLED = False`.
+The allowlist defaults to an empty set. All live commands honor both controls.
+Pausing preserves revision history and the last entitlement delivered to Hosted.
+It cannot recall an in-flight request. Coordinate any reversal of billing
+authority with Hosted. Checkout, recurring charges, payment routing and payer
+association continue to follow their existing rules.
+
+### Effective entitlement
+
+The website selects the single enabled, unexpired shared hosting subscription.
+With no active subscription it follows the source of the last desired
+entitlement, or the latest expiration for an initial publication. If the
+source disappears, inactive historical rows cannot revoke access. A new
+active subscription can replace the missing source.
+Multiple active subscriptions always require review. Tied latest historical
+expirations require review when selecting an initial source without an active
+subscription. Once a source is established, its own expiration or termination
+takes precedence over other inactive rows. Dedicated packages, reported usage, administrator changes, incoming
+payment status and cached limits do not determine the entitlement.
+
+For a new purchase or a fresh settlement after termination, the website
+records the purchased start time. Before that instant reconciliation reports
+`scheduled` and grants no early access. An existing active subscription still
+applies. A pending termination for the same subscription keeps its retry
+schedule. If delivery failed, both live and dry runs report the failure.
+After correcting the cause, use `--retry-failed` to deliver the original
+termination at its existing revision. The first full reconciliation at or
+after the start activates the purchase. Existing subscriptions with no
+recorded start retain their previous behavior.
+
+An enabled subscription becomes `expired` at its purchased expiration. Hosted
+applies grace independently. Clearing automatic renewal preserves paid access.
+Disabling the service subscription in CRM or admin (`enabled=False`) explicitly
+terminates it, even with paid time remaining. Re-enabling it restores the
+purchased schedule. A fresh settlement after termination starts a new period.
+
+When settlement changes the package for a future period, the website retains
+the previous package and exact paid period end until that boundary. Same-plan
+renewals extend the period. Shortening the expiry retains the package covering
+the corrected end and removes later periods. Commercial upgrades are blocked
+until activation and any deferred package changes have taken effect. Direct
+administrative package edits take effect immediately. These records are maintained even while publication is off.
+
+### Outgoing API
+
+POST a form field named `payload` to `HOSTED_ENTITLEMENTS_API`. Sign the
+following object afresh immediately before every attempt using Django
+`signing.dumps(snapshot, key=PAYMENT_SECRET, salt="weblate.hosted.entitlement")`.
+
+```json
+{
+  "version": 1,
+  "billing": 42,
+  "service": 123,
+  "subscription": 456,
+  "revision": 17,
+  "plan": "40k",
+  "state": "active",
+  "paid_until": "2027-01-15T00:00:00Z"
+}
+```
+
+The service and subscription IDs are website primary keys. The plan is the
+canonical slug from `package_to_hosted_plan()`, independent of discounts and
+payment frequency. Send the purchased UTC end timestamp for `active` and
+`expired`, and JSON `null` for `terminated`. Revisions start at 1 per billing,
+increase only on changes to the complete entitlement and continue across
+subscription replacements. Newer snapshots supersede undelivered revisions.
+
+Hosted returns HTTP 200 with matching integer identities and revision.
+
+```json
+{"billing": 42, "service": 123, "revision": 17, "status": "applied"}
+```
+
+An identical replay may return `unchanged`. A delayed response cannot
+acknowledge a newer revision or a different delivery lease. A local change
+during delivery queues the new revision behind the in-flight attempt. A
+conflict from that attempt blocks the billing, including the queued change.
+
+### Reconciliation and diagnostics
+
+Use `--service ID` or `--billing ID` to narrow the command. The default batch
+size is 100 services. Set `--batch-size N` to change it. Dry runs inspect
+inactive pairs too, without writing records or contacting Hosted.
+
+Committed changes queue work in `HostedEntitlementPublication`. Inspect the
+desired snapshot, revision, acknowledged revision and time, status, attempts,
+next attempt, lease expiry and diagnostic by billing ID. The worker releases
+database locks before sending. A crashed worker's lease expires after three
+minutes.
+
+- `missing` skips services awaiting reconstruction. `ambiguous` and `unmapped`
+  require subscription or package review. These conditions suspend pending
+  deliveries without revoking access. Accepted workspace deletions leave a
+  billing tombstone and suppress delivery.
+- `retry` indicates a network error, HTTP 408, 429 or server error. The worker
+  retries the same revision after 1, 5, 15, 60 and 240 minutes. After exhaustion,
+  other HTTP failures or invalid acknowledgements, correct the cause and run
+  `./manage.py reconcile_hosted_entitlements --billing 42 --retry-failed`.
+- `free_plan` means Hosted rejected a free plan for a commercial entitlement.
+  Check the package mapping and the target Hosted plan before retrying.
+- Use `--resend` to replay an acknowledged snapshot at the same revision.
+  It does not bypass backoff or resolve conflicts.
+- `conflict` blocks publication for a stale revision (`stale_revision`), a
+  different payload at the same revision (`revision_conflict`), a changed
+  website service ID (`service_conflict`) or a replay that finds the billing
+  no longer matches the accepted entitlement (`entitlement_drift`). For drift,
+  check the Hosted plan, payment mode, paid end and termination state against
+  the accepted snapshot. Live and dry-run reconciliation
+  continue to report the conflict even if the source subscription disappears.
+  Pause the pair and compare both systems' billing identity, accepted revision
+  and payload with the website record. Resolve the discrepancy with Hosted
+  before manually clearing the block. Never delete publication history or
+  advance a local revision to overwrite unexplained remote state.
+
+The command finishes processing other services and exits nonzero for
+ambiguous or unmapped subscriptions, conflicts and delivery failures,
+including scheduled retries.
 
 ## Hosted plan and package mapping
 
@@ -318,7 +519,7 @@ undiscounted services before applying a customer-wide discount. Some Hosted
 prices round down from exactly half the regular price. Flag differences for
 review and preserve recorded payment amounts.
 
-For future entitlement synchronization, `package_to_hosted_plan(name)`
+For entitlement synchronization, `package_to_hosted_plan(name)`
 returns the canonical regular Hosted slug. Use the subscription period and
 customer discount separately.
 

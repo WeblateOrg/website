@@ -524,6 +524,11 @@ class PaymentView(FormView, PaymentObjectMixin):
                 messages.info(
                     self.request,
                     gettext(
+                        "Payment received. Your Hosted renewal requires manual review."
+                    )
+                    if self.object.hosted_payment_blocked
+                    or self.object.extra.get("hosted_reconciliation_required")
+                    else gettext(
                         "Payment received. Hosted Weblate is processing your renewal."
                     ),
                 )
@@ -636,6 +641,14 @@ class PaymentView(FormView, PaymentObjectMixin):
                         raise PermissionDenied
                 elif not owns_payment_customer(self.object, request.user):
                     return hosted_access_denied(request)
+            if self.object.state == Payment.NEW and self.object.hosted_payment_blocked:
+                messages.error(
+                    request,
+                    gettext(
+                        "This Hosted payment is unavailable. Please contact support."
+                    ),
+                )
+                return redirect("home")
             if self.object.state == Payment.NEW and self.is_draft_invoice_paid():
                 return self.redirect_paid_draft_invoice()
             if self.object.state == Payment.CANCELLED:

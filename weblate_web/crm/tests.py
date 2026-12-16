@@ -40,6 +40,7 @@ from weblate_web.exchange_rates import ExchangeRates
 from weblate_web.invoices.models import (
     Currency,
     Discount,
+    HostedRenewalValidationError,
     Invoice,
     InvoiceKind,
     QuoteStatus,
@@ -53,6 +54,7 @@ from weblate_web.models import (
     ServiceKind,
     get_donation_package,
 )
+from weblate_web.payments.backends import DebugPay, FioBank, PaymentMethodUnavailable
 from weblate_web.payments.models import (
     Customer,
     CustomerFollowUp,
@@ -5020,8 +5022,7 @@ class IncomeTrackingTestCase(BaseCRMTestCase):
                 subscription.refresh_from_db()
                 self.assertEqual(subscription.package, package)
 
-    @override_settings(PAYMENT_DEBUG=True)
-    def test_owner_can_pay_crm_hosted_renewal_invoice(self) -> None:
+    def hosted_renewal_subscription(self):
         Package.objects.create(name="community", price=0)
         customer = self.create_customer()
         customer.origin = HOSTED_ORIGIN
@@ -5030,11 +5031,170 @@ class IncomeTrackingTestCase(BaseCRMTestCase):
         package = Package.objects.create(
             name="hosted:10k-m", price=100, category=ServiceCategory.SHARED
         )
-        subscription = service.subscription_set.create(
+        return service.subscription_set.create(
             package=package,
             expires=timezone.now() + timedelta(days=30),
             payment=Payment.objects.create(customer=customer, amount=100),
         )
+
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_hosted_renewal_card_return_after_conversion(self) -> None:
+        subscription = self.hosted_renewal_subscription()
+        service = subscription.service
+        with patch.object(Invoice, "generate_files"):
+            invoice = subscription.create_invoice(
+                kind=InvoiceKind.INVOICE, hosted_renewal=True
+            )
+        payment = invoice.create_payment()
+        DebugPay(payment).initiate(None, "", payment.get_complete_url())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PENDING)
+        service.hosted_snapshot = {"payment_mode": "external"}
+        service.save(update_fields=["hosted_snapshot"])
+        response = self.client.get(payment.get_complete_url())
+        self.assertIn(
+            "Payment received. Your Hosted renewal requires manual review.",
+            [str(message) for message in get_messages(response.wsgi_request)],
+        )
+        call_command("process_payments")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.ACCEPTED)
+        self.assertEqual(service.subscription_set.get().expires, subscription.expires)
+
+    def test_hosted_renewal_settlement_after_conversion(self) -> None:
+        subscription = self.hosted_renewal_subscription()
+        service = subscription.service
+        with patch.object(Invoice, "generate_files"):
+            invoice = subscription.create_invoice(
+                kind=InvoiceKind.INVOICE, hosted_renewal=True
+            )
+        payment = invoice.create_payment()
+        FioBank(payment).initiate(None, "", payment.get_complete_url())
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PENDING)
+        service.hosted_snapshot = {"payment_mode": "external"}
+        service.save(update_fields=["hosted_snapshot"])
+        received = FioBank.get_invoice_payment(invoice)
+        self.assertEqual(received.pk, payment.pk)
+        received.get_payment_backend().success()
+        call_command("process_payments")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.ACCEPTED)
+        self.assertEqual(invoice.draft_payment_set.count(), 1)
+        self.assertEqual(service.subscription_set.get().expires, subscription.expires)
+
+    def test_invalid_hosted_quote_ids(self) -> None:
+        subscription = self.hosted_renewal_subscription()
+        with patch.object(Invoice, "generate_files"):
+            quote = subscription.create_invoice(
+                kind=InvoiceKind.QUOTE, hosted_renewal=True
+            )
+        extra = quote.extra
+        for key in ("billing", "service"):
+            for value in (True, False, 0, -1):
+                quote.extra = {**extra, key: value}
+                with self.assertRaises(HostedRenewalValidationError):
+                    quote.duplicate(kind=InvoiceKind.INVOICE)
+                with self.assertRaises(HostedRenewalValidationError):
+                    quote.get_hosted_renewal_period()
+
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_external_hosted_renewal(self) -> None:
+        subscription = self.hosted_renewal_subscription()
+        service = subscription.service
+        customer = service.customer
+        with patch.object(Invoice, "generate_files"):
+            quote = subscription.create_invoice(
+                kind=InvoiceKind.QUOTE, hosted_renewal=True
+            )
+            invoice = subscription.create_invoice(
+                kind=InvoiceKind.INVOICE, hosted_renewal=True
+            )
+        payment = invoice.create_payment()
+        Service.objects.filter(pk=service.pk).update(
+            hosted_snapshot={"payment_mode": "external"}
+        )
+        blocked = "Legacy Hosted renewals are unavailable for this service."
+        service.subscription_set.create(
+            package=subscription.package, expires=subscription.expires
+        )
+        with patch(
+            "weblate_web.hosted_entitlements.legacy_renewal_blocked", return_value=True
+        ) as check:
+            self.assertContains(self.client.get(service.get_absolute_url()), blocked)
+        check.assert_called_once_with(service.pk, 42)
+        response = self.client.post(
+            service.get_absolute_url(),
+            {
+                "subscription": subscription.pk,
+                "action": "upgrade",
+                "kind": InvoiceKind.INVOICE,
+                "confirm_invoice": "1",
+            },
+            follow=True,
+        )
+        self.assertContains(response, "Upgrade this subscription on Hosted Weblate.")
+        for kind in (InvoiceKind.QUOTE, InvoiceKind.INVOICE):
+            with self.assertRaisesMessage(ValueError, "Invalid Hosted renewal"):
+                subscription.create_invoice(kind=kind, hosted_renewal=True)
+            self.client.post(
+                service.get_absolute_url(),
+                {
+                    "subscription": subscription.pk,
+                    "action": "renewal",
+                    "kind": kind,
+                    "confirm_invoice": "1",
+                },
+            )
+        with self.assertRaises(HostedRenewalValidationError):
+            quote.duplicate(kind=InvoiceKind.INVOICE)
+        response = self.client.post(quote.get_absolute_url(), {"confirm_invoice": "1"})
+        self.assertContains(response, blocked)
+        self.assertNotIn("convert_form", response.context)
+        self.assertEqual(customer.invoice_set.count(), 2)
+
+        owner = User.objects.create_user(username="renewal-owner")
+        customer.owners.add(owner)
+        self.client.force_login(owner)
+        for url in (
+            reverse("invoice-pay", args=[invoice.pk]),
+            payment.get_absolute_url(),
+        ):
+            for response in (
+                self.client.get(url),
+                self.client.post(url, {"method": "pay"}),
+            ):
+                self.assertRedirects(
+                    response, reverse("home"), fetch_redirect_response=False
+                )
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.NEW)
+        payment.extra.pop("hosted_renewal")
+        payment.save(update_fields=["extra"])
+        response = self.client.post(payment.get_absolute_url(), {"method": "pay"})
+        self.assertRedirects(response, reverse("home"), fetch_redirect_response=False)
+        with self.assertRaises(PaymentMethodUnavailable):
+            FioBank(payment).initiate(None, "", "")
+        with self.assertRaises(HostedRenewalValidationError):
+            invoice.create_payment()
+        self.assertEqual(invoice.draft_payment_set.count(), 1)
+
+        # An unsolicited transfer can also arrive without a prior Fio attempt.
+        received = FioBank.get_invoice_payment(invoice)
+        received.get_payment_backend().success()
+        received.refresh_from_db()
+        self.assertEqual(received.state, Payment.ACCEPTED)
+        response = self.client.get(received.get_complete_url())
+        self.assertIn(
+            "Payment received. Your Hosted renewal requires manual review.",
+            [str(message) for message in get_messages(response.wsgi_request)],
+        )
+
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_owner_can_pay_crm_hosted_renewal_invoice(self) -> None:
+        subscription = self.hosted_renewal_subscription()
+        service = subscription.service
+        customer = service.customer
         with patch.object(Invoice, "generate_files"):
             response = self.client.post(
                 service.get_absolute_url(),

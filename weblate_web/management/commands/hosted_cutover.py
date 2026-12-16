@@ -444,7 +444,7 @@ class Audit:
                     state=payment.get_state_display(),
                 )
 
-    def verify_inventory(self, data: dict[str, Any]) -> None:
+    def verify_inventory(self, data: dict[str, Any]) -> set[str]:
         if settings.PAYMENT_HOSTED_PRE_CUTOVER_COMPATIBILITY:
             self.finding(
                 "website_compatibility_enabled",
@@ -462,27 +462,55 @@ class Audit:
                 "Verify with checkout paused and snapshot synchronization enabled.",
             )
         local = {
-            (str(pk), state, customer)
-            for pk, state, customer in Payment.objects.filter(
+            str(pk): (
+                state,
+                customer,
+                extra.get("hosted_reconciliation_required") is True,
+            )
+            for pk, state, customer, extra in Payment.objects.filter(
                 customer__origin=HOSTED_ORIGIN,
                 state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED],
-            ).values_list("pk", "state", "customer_id")
+            ).values_list("pk", "state", "customer_id", "extra")
         }
         states = {
             "new": Payment.NEW,
             "pending": Payment.PENDING,
             "accepted": Payment.ACCEPTED,
         }
-        exported = {
-            (item["payment"], states[item["state"]], item["customer"])
-            for item in data["outstanding"]
-        }
-        if local != exported:
+        changed = local.keys() - {item["payment"] for item in data["outstanding"]}
+        for item in data["outstanding"]:
+            key = item["payment"]
+            current = local.get(key)
+            if current is None or current != (
+                states[item["state"]],
+                item["customer"],
+                item.get("reconciliation_required", current[2]),
+            ):
+                changed.add(key)
+        if changed:
             self.finding(
                 "outstanding_changed",
                 "Check the shared payments database and export a fresh inventory.",
-                changed=sorted({key for key, _, _ in local ^ exported}),
+                changed=sorted(changed),
             )
+
+        return {key for key, (_, _, required) in local.items() if required}
+
+    def review_flags(self, data: dict[str, Any]) -> set[str]:
+        if self.verify:
+            return self.verify_inventory(data)
+        # Earlier v3 exports omitted the flag. Check the shared payments
+        # database so operators never wait for a payment held for review.
+        if any("reconciliation_required" not in item for item in data["outstanding"]):
+            return {
+                str(pk)
+                for pk in Payment.objects.filter(
+                    customer__origin=HOSTED_ORIGIN,
+                    state=Payment.ACCEPTED,
+                    extra__hosted_reconciliation_required=True,
+                ).values_list("pk", flat=True)
+            }
+        return set()
 
     def effective_history(
         self, row: dict[str, Any], states: dict[str, int]
@@ -608,8 +636,7 @@ class Audit:
                 hosted_only=sorted(hosted - configured),
                 website_only=sorted(configured - hosted),
             )
-        if self.verify:
-            self.verify_inventory(data)
+        flagged = self.review_flags(data)
         self.check_billings(data["billings"])
         predicted_payers = {
             str(item["billing"]): item["customer"] for item in self.associations
@@ -619,12 +646,14 @@ class Audit:
         candidates = []
         for payment in data["outstanding"]:
             key = payment["payment"]
-            if key in excluded:
+            required = key in flagged or payment.get("reconciliation_required", False)
+            if key in excluded and not required:
                 continue
-            candidate = payment["legacy_candidate"] and payment["state"] in {
-                "new",
-                "pending",
-            }
+            candidate = (
+                not required
+                and payment["legacy_candidate"]
+                and payment["state"] in {"new", "pending"}
+            )
             payer = predicted_payers.get(str(payment["billing"]))
             if payer and payer != payment["customer"]:
                 self.finding(
@@ -639,8 +668,10 @@ class Audit:
             if candidate:
                 candidates.append(key)
             self.finding(
-                "outstanding_payment",
-                {
+                "reconciliation_required" if required else "outstanding_payment",
+                "Reconcile the payment with the provider and website subscription manually."
+                if required
+                else {
                     "new": "Finish checkout or review eligibility for a legacy exception.",
                     "pending": "Reconcile the provider attempt before retrying payment.",
                     "accepted": "Wait for Hosted settlement.",
@@ -651,6 +682,7 @@ class Audit:
                 customer=payment["customer"],
                 state=payment["state"],
                 legacy_candidate=payment["legacy_candidate"],
+                reconciliation_required=required,
             )
         for key in sorted(configured - set(candidates)):
             self.finding(
@@ -765,6 +797,13 @@ class Command(BaseCommand):
         ):
             raise CommandError(
                 "Missing or invalid active_libre classification in Hosted inventory."
+            )
+        if any(
+            not isinstance(item.get("reconciliation_required", False), bool)
+            for item in data["outstanding"]
+        ):
+            raise CommandError(
+                "Invalid reconciliation_required flag in Hosted inventory."
             )
         return data
 

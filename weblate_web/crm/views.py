@@ -94,6 +94,7 @@ from weblate_web.invoices.models import (
     CURRENCY_MAP,
     CURRENCY_MAP_FROM_PAYMENT,
     Currency,
+    HostedRenewalValidationError,
     Invoice,
     InvoiceCalculationVersion,
     InvoiceKind,
@@ -417,6 +418,9 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
             )
         can_add_invoice = self.can_add_invoice()
         context["can_add_invoice"] = can_add_invoice
+        context["hosted_renewal_blocked"] = (
+            can_add_invoice and self.object.hosted_renewal_blocked
+        )
         context["renewal_subscriptions"] = [
             (
                 subscription,
@@ -514,6 +518,12 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
         if upgrade and service.is_hosted_workspace:
             messages.error(
                 request, gettext("Upgrade this subscription on Hosted Weblate.")
+            )
+            return redirect(service)
+        if service.hosted_renewal_blocked:
+            messages.error(
+                request,
+                gettext("Legacy Hosted renewals are unavailable for this service."),
             )
             return redirect(service)
         if upgrade:
@@ -697,7 +707,9 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
 
     def can_convert(self) -> bool:
         return (
-            self.is_unconverted_quote() and self.object.quote_status == QuoteStatus.OPEN
+            self.is_unconverted_quote()
+            and self.object.quote_status == QuoteStatus.OPEN
+            and not self.object.hosted_renewal_blocked
         )
 
     def can_update_quote_status_permission(self) -> bool:
@@ -966,13 +978,20 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
         vat_valid, vat_warning = _validate_vat_for_invoice(request, quote.customer)
         if not vat_valid:
             return redirect(quote)
-        with override("en"):
-            invoice = quote.duplicate(
-                kind=InvoiceKind.INVOICE,
-                customer_reference=convert_form.cleaned_data["customer_reference"],
-                customer_note=convert_form.cleaned_data["customer_note"],
+        try:
+            with override("en"):
+                invoice = quote.duplicate(
+                    kind=InvoiceKind.INVOICE,
+                    customer_reference=convert_form.cleaned_data["customer_reference"],
+                    customer_note=convert_form.cleaned_data["customer_note"],
+                )
+                invoice.generate_files()
+        except HostedRenewalValidationError:
+            messages.error(
+                request,
+                gettext("Legacy Hosted renewals are unavailable for this service."),
             )
-            invoice.generate_files()
+            return redirect(quote)
         if vat_warning is not None:
             _record_vat_issuance_warning(request, quote.customer, invoice, vat_warning)
         return redirect(invoice)

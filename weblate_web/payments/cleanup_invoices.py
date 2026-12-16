@@ -19,6 +19,7 @@ from django.conf import settings
 
 from weblate_web.crm.models import Interaction
 from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.utils import hosted_id
 
 from .backends import Backend, DuplicatePaymentRecord
 from .models import Customer, Payment
@@ -148,8 +149,7 @@ def hosted_billing(payment: Payment) -> int | None:
         payment.extra, dict
     ):
         return None
-    tag = str(payment.extra.get("billing"))
-    return int(tag) if re.fullmatch(r"[1-9][0-9]{0,18}", tag) else None
+    return hosted_id(payment.extra.get("billing"), historical=True)
 
 
 def eligible_document(payment: Payment, invoice: Invoice) -> bool:
