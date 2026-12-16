@@ -1,4 +1,4 @@
-{% load l10n %}
+{% load hosted_reports l10n %}
 
 {% localize off %}
   <!DOCTYPE html>
@@ -20,6 +20,33 @@
           {% for decision,count in summary.items %}· {{ count }} pairs — {{ decision }}{% endfor %}
         </p>
         <p>Private operator report. Check the legal entity, access and live payments in CRM before merging. Suggested survivors apply to individual pairs.</p>
+        {% if migration_obligations %}
+          <h2>Open obligations for migrated customers</h2>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Payment or invoice</th>
+                  <th>Responsibility</th>
+                  <th>Service</th>
+                  <th>Hosted billing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in migration_obligations %}
+                  <tr>
+                    <td>{{ item.customer }}</td>
+                    <td>{% if item.payment %}Payment {{ item.payment|payment_link }}{% else %}Invoice {{ item.invoice }}{% endif %}</td>
+                    <td>{{ item.responsibility }}</td>
+                    <td>{{ item.service|default:"—" }}</td>
+                    <td>{{ item.billing|billing_link|default:"—" }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
         <nav aria-label="Filter payer pairs">
           <label>
             Billing ID<input id="billing" type="search" inputmode="numeric">
@@ -53,7 +80,7 @@
         {% for group in groups %}
           <article data-billing="{{ group.billing }}"
                    data-open="{{ group.outstanding|yesno:'Yes,No' }}">
-            <h2>Billing {{ group.billing }}</h2>
+            <h2>Billing {{ group.billing|billing_link }}</h2>
             {% for customer in group.outside_customers %}
               <p>
                 {% if customer.url %}<a href="{{ customer.url }}" target="_blank" rel="noreferrer">{{ customer.id }} · {{ customer.name|default:"Unnamed" }}</a>{% else %}Customer {{ customer.id }} (missing from CRM){% endif %}
@@ -108,12 +135,12 @@
                       <td>VAT {{ customer.vat|default:"—" }}<small>Registration {{ customer.registration|default:"—" }}</small><small>End client {{ customer.end_client|default:"—" }}</small></td>
                       <td>Owners {{ customer.owners|join:", "|default:"—" }}<small>Invited {{ customer.invitations|join:", "|default:"—" }}</small><small>User {{ customer.user }} · {{ customer.origin }}</small></td>
                       <td>
-                        Billings {{ customer.billings|join:", " }}<small>Linked {{ customer.linked|join:", "|default:"—" }} · Recurring {{ customer.recurring|join:", "|default:"—" }}</small>
+                        Billings {{ customer.billings|billing_links }}<small>Linked {{ customer.linked|billing_links|default:"—" }} · Recurring {{ customer.recurring|billing_links|default:"—" }}</small>
                         <small>Services {{ customer.services|join:", "|default:"—" }} · Subscriptions {{ customer.subscriptions|join:", "|default:"—" }}</small>
                         {% if customer.related_services %}<small>Services tied to this history {{ customer.related_services|join:", " }}</small>{% endif %}
                         {% if customer.unpaid %}<strong>Unpaid invoices {% for invoice in customer.unpaid %}<a href="{{ invoice.url }}" target="_blank" rel="noreferrer">{{ invoice.number|default:invoice.id }}</a> {% endfor %}</strong>{% endif %}
                         {% if customer.open %}<details><summary>{{ customer.open|length }} open payments</summary>
-                          {% for payment in customer.open %}{{ payment.state }} · Billing {{ payment.billing|default:"untagged" }}<code>{{ payment.id }}</code>{% endfor %}
+                          {% for payment in customer.open %}{{ payment.state }} · Billing {{ payment.billing|billing_link|default:"untagged" }}<code>{{ payment.id|payment_link }}</code>{% endfor %}
                           </details>
                         {% endif %}
                       </td>
@@ -153,8 +180,8 @@
                         <td>{{ payment.customer }} · {{ payment.name }}<small><strong>{{ payment.flags|join:", " }}</strong></small></td>
                         <td>{% if payment.invoice_url %}<a href="{{ payment.invoice_url }}" target="_blank" rel="noreferrer">{{ payment.invoice|default:"Invoice" }}</a>{% else %}{{ payment.invoice|default:"—" }}{% endif %}</td>
                         <td>{{ payment.amount }} {{ payment.currency }}</td>
-                        <td>Tag {{ payment.billing|default:"—" }}<small>Claims {{ payment.claims|join:", "|default:"—" }}</small><small>{{ payment.sources|join:", " }} {{ payment.recurring }}</small></td>
-                        <td><code>{{ payment.id }}</code>{% if payment.parent %}Parent<code>{{ payment.parent }}</code>{% endif %}</td>
+                        <td>Tag {{ payment.billing|billing_link|default:"—" }}<small>Claims {{ payment.claims|billing_links|default:"—" }}</small><small>{{ payment.sources|join:", " }} {{ payment.recurring }}</small></td>
+                        <td><code>{{ payment.id|payment_link }}</code>{% if payment.parent %}Parent<code>{{ payment.parent|payment_link }}</code>{% endif %}</td>
                       </tr>
                     {% endfor %}
                   </tbody>

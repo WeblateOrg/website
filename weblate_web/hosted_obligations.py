@@ -1,0 +1,201 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Read-only attribution of open obligations for former Hosted customers."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from django.db.models import Prefetch, Q
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_association import MIGRATION_CATEGORIES
+from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.models import ServiceKind, Subscription
+from weblate_web.payments.models import Payment
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+    from weblate_web.invoices.models import Invoice
+
+
+class Target(NamedTuple):
+    responsibility: str
+    service: int | None = None
+    billing: int | None = None
+
+
+REVIEW = Target("Unresolved")
+WEBSITE_CATEGORIES = {
+    "Dedicated": ServiceCategory.DEDICATED,
+    "Support": ServiceCategory.SUPPORT,
+    "Donation": ServiceCategory.DONATE,
+}
+
+
+def positive_id(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+class CustomerLinks:
+    def __init__(self, customer: int, associations: list[dict[str, Any]]) -> None:
+        self.customer = customer
+        self.billing: dict[str, Target] = {}
+        self.services: dict[int, set[Target]] = defaultdict(set)
+        self.subscriptions: dict[int, Target] = {}
+        self.donations: dict[int, set[Target]] = defaultdict(set)
+        self.payments: dict[UUID, set[Target]] = defaultdict(set)
+        for row in associations:
+            if row["customer"] != customer:
+                continue
+            hosted = Target("Hosted", row["service"], row["billing"])
+            self.billing[str(row["billing"])] = hosted
+            if row["service"]:
+                self.services[row["service"]].add(hosted)
+        for sub in (
+            Subscription.objects.filter(service__customer_id=customer)
+            .select_related("service", "package")
+            .prefetch_related(
+                Prefetch("past_payments", queryset=Payment.objects.only("pk"))
+            )
+        ):
+            category = sub.package.category
+            target = REVIEW
+            if sub.service.kind == ServiceKind.SERVICE:
+                if sub.service.hosted_billing:
+                    target = self.billing.get(str(sub.service.hosted_billing), REVIEW)
+                elif category in MIGRATION_CATEGORIES:
+                    target = Target(
+                        ServiceCategory(category).name.title(), sub.service_id
+                    )
+            elif (
+                sub.service.kind == ServiceKind.DONATION
+                and sub.service.hosted_billing is None
+                and category == ServiceCategory.DONATE
+            ):
+                target = Target("Donation", sub.service_id)
+                if sub.service.donation_legacy_id:
+                    self.donations[sub.service.donation_legacy_id].add(target)
+            self.services[sub.service_id].add(target)
+            self.subscriptions[sub.pk] = target
+            if sub.payment_id:
+                self.payments[sub.payment_id].add(target)
+            for payment in sub.past_payments.all():
+                self.payments[payment.pk].add(target)
+
+    def metadata(self, extra: dict[str, Any]) -> set[Target]:
+        if not isinstance(extra, dict):
+            return {REVIEW}
+        targets: set[Target] = set()
+        if "billing" in extra:
+            targets.add(self.billing.get(str(extra["billing"]), REVIEW))
+        if "service" in extra:
+            service = positive_id(extra["service"])
+            targets.update(self.services.get(service or 0) or {REVIEW})
+        if "donation_service" in extra:
+            service = positive_id(extra["donation_service"])
+            donation = Target("Donation", service)
+            targets.add(
+                donation if self.services.get(service or 0) == {donation} else REVIEW
+            )
+        if "donation" in extra:
+            legacy = positive_id(extra["donation"])
+            targets.update(self.donations.get(legacy or 0) or {REVIEW})
+        for key in ("subscription", "subscription_upgrade"):
+            if key in extra and not (
+                key == "subscription" and isinstance(extra[key], str)
+            ):
+                targets.add(
+                    self.subscriptions.get(positive_id(extra[key]) or 0, REVIEW)
+                )
+        if {"hosted_renewal", "hosted_purchaser", "plan"}.intersection(
+            extra
+        ) and not any(t.billing for t in targets):
+            targets.add(REVIEW)
+        return targets
+
+    def invoice(self, invoice: Invoice) -> set[Target]:
+        if invoice.customer_id != self.customer:
+            return {REVIEW}
+        return self.metadata(invoice.extra)
+
+    def payment(self, payment: Payment) -> set[Target]:
+        targets = self.metadata(payment.extra)
+        targets.update(self.payments[payment.pk])
+        if payment.repeat_id:
+            targets.update(self.payments[payment.repeat_id])
+        for invoice in (payment.draft_invoice, payment.paid_invoice):
+            if invoice:
+                targets.update(self.invoice(invoice))
+        return targets
+
+
+def resolve(targets: set[Target], invoice: Invoice | None) -> Target:
+    if len(targets) != 1:
+        return REVIEW
+    target = next(iter(targets))
+    if invoice and target != REVIEW:
+        category = (
+            ServiceCategory.SHARED
+            if target.billing
+            else WEBSITE_CATEGORIES[target.responsibility]
+        )
+        if invoice.category not in {category, ServiceCategory.UNCATEGORIZED}:
+            return REVIEW
+    return target
+
+
+def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only explicit evidence can take a payment out of the Hosted inventory."""
+    customers = {
+        row["customer"]
+        for row in associations
+        if row["outcome"] == "historical_migration"
+    }
+    result = []
+    for customer in sorted(customers):
+        links = CustomerLinks(customer, associations)
+        attempts = (
+            Payment.objects.filter(
+                customer_id=customer,
+                state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED],
+            )
+            .select_related("draft_invoice", "paid_invoice")
+            .order_by("pk")
+        )
+        documents: dict[UUID, set[Target]] = defaultdict(set)
+        payments = {attempt: links.payment(attempt) for attempt in attempts}
+        for attempt, targets in payments.items():
+            for invoice in (attempt.draft_invoice, attempt.paid_invoice):
+                if invoice:
+                    documents[invoice.pk].update(targets)
+        for attempt, targets in payments.items():
+            for invoice in (attempt.draft_invoice, attempt.paid_invoice):
+                if invoice:
+                    targets.add(resolve(documents[invoice.pk], invoice))
+            destination = resolve(targets, None)
+            result.append(
+                {
+                    "customer": customer,
+                    "payment": str(attempt.pk),
+                    **destination._asdict(),
+                }
+            )
+        for invoice in unpaid_invoices(Q(customer_id=customer)).order_by("pk"):
+            destination = resolve(
+                links.invoice(invoice) | documents[invoice.pk], invoice
+            )
+            result.append(
+                {
+                    "customer": customer,
+                    "invoice": str(invoice.pk),
+                    **destination._asdict(),
+                }
+            )
+    return result

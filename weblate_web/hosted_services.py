@@ -35,6 +35,8 @@ from weblate_web.utils import HOSTED_ORIGIN
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from weblate_web.hosted_association import HistoricalMigration
+
 
 SYNC_LOCK = "hosted-service-sync"
 HOSTED_URL = "https://hosted.weblate.org"
@@ -185,9 +187,15 @@ def apply_pending_hosted_owners(external_ids: set[str]) -> None:
 @transaction.atomic
 def apply_pending_hosted_owner_batch(external_ids: list[str]) -> None:
     lock_hosted_sync()
-    pending = HostedBillingAdministrator.objects.filter(
-        external_id__in=external_ids, user__isnull=True, service__hosted_billing__gt=0
-    ).select_related("service__customer")
+    pending = (
+        HostedBillingAdministrator.objects.filter(
+            external_id__in=external_ids,
+            user__isnull=True,
+            service__hosted_billing__gt=0,
+        )
+        .exclude(service__hosted_snapshot__has_key="historical_migration")
+        .select_related("service__customer")
+    )
     identities = dict(
         HostedIdentity.objects.filter(
             provider=get_default_hosted_provider(),
@@ -223,7 +231,7 @@ def synchronize_hosted_owners(service: Service, external_ids: list[str]) -> None
     if removed_ids:
         retained = HostedBillingAdministrator.objects.filter(
             service__customer_id=service.customer_id, service__hosted_billing__gt=0
-        )
+        ).exclude(service__hosted_snapshot__has_key="historical_migration")
         retained_ids = set(retained.values_list("user_id", flat=True))
         retained_ids.update(
             HostedIdentity.objects.filter(
@@ -255,6 +263,18 @@ def synchronize_hosted_owners(service: Service, external_ids: list[str]) -> None
         service.customer.owners.add(*identities.values())
 
 
+def update_workspace_access(
+    service: Service, snapshot: HostedSnapshot, migration: HistoricalMigration | None
+) -> None:
+    service.hosted_snapshot = dict(snapshot.metadata)
+    if migration is not None:
+        # Reactivation changes operational state only. The customer also owns
+        # independent services whose administrators are managed on the website.
+        service.hosted_snapshot["historical_migration"] = migration
+    else:
+        synchronize_hosted_owners(service, snapshot.administrators)
+
+
 @transaction.atomic
 def synchronize_hosted_service(
     snapshot: HostedSnapshot,
@@ -267,6 +287,7 @@ def synchronize_hosted_service(
         and service.hosted_snapshot_at >= snapshot.timestamp
     ):
         return service.pk, service.customer_id, service.hosted_snapshot_at
+    terminated = snapshot.metadata["state"] == "terminated"
     if service is None:
         tombstone = f"hosted-deleted-{snapshot.billing}"
         if (
@@ -274,8 +295,8 @@ def synchronize_hosted_service(
             and ExternalSyncState.objects.filter(key=tombstone).exists()
         ):
             raise HostedAssociationConflict("billing_deleted")
-        service, customer_id = historical_service(
-            snapshot.billing, snapshot.payment_ids
+        service, customer_id, migration = historical_service(
+            snapshot.billing, snapshot.payment_ids, terminated=terminated
         )
         if customer_id is not None:
             Customer.objects.select_for_update().get(pk=customer_id)
@@ -317,8 +338,9 @@ def synchronize_hosted_service(
     else:
         validate_linked_payments(service.customer_id, snapshot.payment_ids)
 
-    synchronize_hosted_owners(service, snapshot.administrators)
-    service.hosted_snapshot = snapshot.metadata
+        migration = service.hosted_snapshot.get("historical_migration")
+
+    update_workspace_access(service, snapshot, migration)
     service.hosted_snapshot_at = snapshot.timestamp
     service.hosted_synced_at = timezone.now()
     service.site_title = str(snapshot.metadata["workspace_name"])

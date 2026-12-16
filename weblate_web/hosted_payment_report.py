@@ -55,6 +55,12 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
     expected = {
         str(item["billing"]): item["customer"] for item in audit["associations"]
     }
+    obligations = {
+        item["payment"]: item
+        for item in audit["migration_obligations"]
+        if "payment" in item
+    }
+    candidates = set(audit["legacy_candidates"])
     url = settings.SITE_URL.rstrip("/")
     rows = []
     attempts = {item["payment"]: item for item in data["outstanding"]}
@@ -82,13 +88,12 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
             evidence = invoice_evidence(payment, now.date())
             exclusion = recurring_exclusion(payment, now)
             response = payment.details.get("response")
-            provider = payment.details.get("cleanup_review") or (
-                response.get("state") if isinstance(response, dict) else None
-            )
             rows.append(
                 {
                     **item,
+                    "legacy_candidate": str(payment.pk) in candidates,
                     "kind": payment_kind(payment),
+                    "obligation": obligations.get(str(payment.pk)),
                     "created": payment.created.isoformat(),
                     "age_days": (now - payment.created).days,
                     "backend": payment.backend,
@@ -110,7 +115,8 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
                     "settlement_reason": settlement_reason(payment),
                     "crm_followup": getattr(payment, "crm_followup", False),
                     "manual_candidate": manual_candidate(payment, now),
-                    "provider_state": provider,
+                    "provider_state": payment.details.get("cleanup_review")
+                    or (response.get("state") if isinstance(response, dict) else None),
                     "later_payment": str(later.pk) if later else None,
                     "later_created": later.created.isoformat() if later else None,
                     "later_plan": later.extra.get("plan") if later else None,
