@@ -381,6 +381,9 @@ class Backend:
         if self.payment.state != Payment.NEW:
             raise InvalidState(self.payment.get_state_display())
 
+        if self.payment.hosted_payment_blocked:
+            raise PaymentMethodUnavailable("Hosted payment is unavailable")
+
         if self.payment.repeat and not self.recurring:
             raise InvalidState(self.payment.get_state_display())
 
@@ -804,7 +807,9 @@ class FioBank(Backend):
         if payment is not None:
             invoice.validate_hosted_renewal_payment(payment)
             return payment
-        return invoice.create_payment(backend=cls.name)
+        # The transfer has already arrived. Record it for reconciliation
+        # even when new checkout attempts are no longer permitted.
+        return invoice.create_payment(backend=cls.name, received_bank_transfer=True)
 
     @classmethod
     def get_duplicate_bank_payment_key(

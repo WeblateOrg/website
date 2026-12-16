@@ -53,7 +53,12 @@ from weblate_web.categories import ServiceCategory
 from weblate_web.crm.models import Interaction
 from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
 from weblate_web.legal.models import Agreement
-from weblate_web.payments.backends import PaymentError, ThePay2Card
+from weblate_web.payments.backends import (
+    DebugPay,
+    PaymentError,
+    PaymentMethodUnavailable,
+    ThePay2Card,
+)
 from weblate_web.payments.invitations import create_invitation, get_invitation_token
 from weblate_web.payments.models import (
     Customer,
@@ -1711,6 +1716,65 @@ class PaymentCustomerAccessTest(UserTestCase):
             self.assertEqual(response.status_code, 302)
             payment.refresh_from_db()
             self.assertEqual(payment.state, Payment.ACCEPTED)
+
+    @override_settings(PAYMENT_DEBUG=True)
+    def test_hosted_checkout_after_conversion(self) -> None:
+        user = self.login()
+        customer = self.create_customer(user, origin=HOSTED_ORIGIN)
+        service = Service.objects.create(customer=customer, hosted_billing=42)
+        extra = {"billing": 42, "plan": 7, "period": "m", "hosted_purchaser": user.pk}
+        payment, url, _ = create_payment(user=user, customer=customer, extra=extra)
+        repeat, repeat_url, _ = create_payment(
+            user=user,
+            customer=customer,
+            repeat=payment,
+            extra={"billing": "42", "plan": None, "period": "m"},
+        )
+        self.assertEqual(self.client.get(url).status_code, 200)
+        backend = DebugPay(payment)
+        service.hosted_snapshot = {"payment_mode": "external"}
+        service.save(update_fields=["hosted_snapshot"])
+        with patch.object(DebugPay, "perform") as perform:
+            for response in (
+                self.client.get(url),
+                self.client.post(url, {"method": "pay"}),
+                self.client.post(
+                    repeat_url, {"method": "pay", "secret": settings.PAYMENT_SECRET}
+                ),
+            ):
+                self.assertRedirects(
+                    response, reverse("home"), fetch_redirect_response=False
+                )
+            with self.assertRaises(PaymentMethodUnavailable):
+                backend.initiate(None, "", "")
+            with self.assertRaises(PaymentMethodUnavailable):
+                repeat.trigger_recurring()
+            perform.assert_not_called()
+        for attempt in (payment, repeat):
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.state, Payment.NEW)
+
+        standalone, standalone_url, _ = create_payment(
+            user=user, customer=customer, extra={"plan": 7, "period": "m"}
+        )
+        self.client.post(standalone_url, {"method": "pay"})
+        standalone.refresh_from_db()
+        self.assertEqual(standalone.state, Payment.ACCEPTED)
+        unrelated, _, _ = create_payment(user=user, extra=extra)
+        self.assertFalse(unrelated.hosted_payment_blocked)
+
+    def test_hosted_invalid_billing_ids(self) -> None:
+        user = self.create_user()
+        customer = self.create_customer(user, origin=HOSTED_ORIGIN)
+        payment, _, _ = self.create_payment(user, customer)
+        for value in (True, False, 0, -1, None, "0", "bad", 1.5):
+            with self.subTest(value=value):
+                payment.extra = {"billing": value}
+                self.assertTrue(payment.hosted_payment_blocked)
+                payment.extra["hosted_renewal"] = True
+                self.assertTrue(payment.hosted_payment_blocked)
+        payment.extra = {"billing": "42", "hosted_renewal": True}
+        self.assertTrue(payment.hosted_payment_blocked)
 
     def test_hosted_automated_payment_scope(self) -> None:
         user = self.create_user()

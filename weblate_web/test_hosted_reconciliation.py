@@ -274,6 +274,50 @@ class ReconciliationTest(TestCase):
             self.assertIn("not_found", output)
             self.assertIn("Draft", output)
 
+    def test_manual_reconciliation(self) -> None:
+        payment = Payment.objects.create(
+            customer=self.left,
+            amount=40,
+            state=Payment.ACCEPTED,
+            extra={"billing": 42, "hosted_reconciliation_required": True},
+        )
+        item = {
+            "payment": str(payment.pk),
+            "state": "accepted",
+            "customer": self.left.pk,
+            "billing": 42,
+            "legacy_candidate": False,
+            "reconciliation_required": True,
+        }
+        self.data["outstanding"] = [item]
+        audit = Audit(verify=True)
+        audit.run(self.data)
+        codes = {entry["code"] for entry in audit.findings if entry["blocking"]}
+        self.assertIn("reconciliation_required", codes)
+        self.assertNotIn("outstanding_changed", codes)
+        action = "Reconcile Hosted payment manually"
+        for fmt in ("json", "text", "html"):
+            self.assertIn(action, self.report(fmt, "payments"))
+        report = json.loads(self.report(mode="payments"))
+        self.assertEqual(report["summary"], {action: 1})
+        self.assertTrue(report["payments"][0]["reconciliation_required"])
+        self.assertFalse(report["payments"][0]["manual_candidate"])
+        item["reconciliation_required"] = False
+        audit = Audit(verify=True)
+        audit.verify_inventory(self.data)
+        self.assertIn("outstanding_changed", {row["code"] for row in audit.findings})
+        with self.assertRaisesMessage(CommandError, "Payment changed"):
+            self.report(mode="payments")
+        item["reconciliation_required"] = 1
+        with self.assertRaisesMessage(CommandError, "Invalid reconciliation_required"):
+            self.report(mode="payments")
+        del item["reconciliation_required"]
+        self.assertIn(action, self.report(mode="payments"))
+        for verify in (True, False):
+            findings = Audit(verify=verify).run(self.data)["findings"]
+            self.assertIn("reconciliation_required", {row["code"] for row in findings})
+            self.assertNotIn("outstanding_changed", {row["code"] for row in findings})
+
     def test_payment_review_billing_ids(self) -> None:
         self.second.delete()
         payment = Payment.objects.create(

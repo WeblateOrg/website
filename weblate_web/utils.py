@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -37,6 +38,16 @@ FOSDEM_ORIGIN = "https://weblate.org/fosdem/"
 FOST_ORIGIN = "https://weblate.org/donate/events/fost/"
 AUTO_ORIGIN = "https://weblate.org/auto"
 HOSTED_ORIGIN = "https://hosted.weblate.org/create/billing/"
+
+
+def hosted_id(value: object, *, historical: bool = False) -> int | None:
+    """Only historical checkout metadata can contain decimal strings."""
+    if historical:
+        tag = str(value)
+        return int(tag) if re.fullmatch(r"[1-9][0-9]{0,18}", tag) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
 
 
 def get_site_url(name: str, *, strip_language: bool = True, **kwargs) -> str:

@@ -103,6 +103,14 @@ def pay_invoice(request: HttpRequest, pk: str):
     if hosted_renewal:
         try:
             recurring = invoice.get_hosted_renewal_period()
+            if invoice.hosted_renewal_blocked:
+                messages.error(
+                    request,
+                    gettext(
+                        "This Hosted renewal is unavailable. Please contact support."
+                    ),
+                )
+                return redirect("home")
         except HostedRenewalValidationError as error:
             raise Http404("Invalid Hosted renewal invoice") from error
     elif billing := get_linked_hosted_billing(invoice):
@@ -138,7 +146,10 @@ def pay_invoice(request: HttpRequest, pk: str):
     ):
         recurring = package.get_repeat()
     if payment is None:
-        payment = invoice.create_payment(recurring=recurring or "")
+        try:
+            payment = invoice.create_payment(recurring=recurring or "")
+        except HostedRenewalValidationError as error:
+            raise Http404("Invalid Hosted renewal invoice") from error
         payment.extra["exclude_backends"] = ["fio-bank"]
         payment.save(update_fields=["extra"])
     elif (

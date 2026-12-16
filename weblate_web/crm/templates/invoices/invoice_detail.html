@@ -216,6 +216,10 @@
     </div>
   </section>
 
+  {% if object.hosted_renewal_blocked and not object.is_paid %}
+    <p>{% translate "Legacy Hosted renewals are unavailable for this service." %}</p>
+  {% endif %}
+
   {% if convert_form or quote_status_form or can_reopen_quote %}
     <section class="crm-section content">
       {% translate "Quote actions" as section_title %}

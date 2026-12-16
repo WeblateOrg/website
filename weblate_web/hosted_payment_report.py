@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from collections import Counter
 from operator import itemgetter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from django.core.management import CommandError
 from django.utils import timezone
 
+from weblate_web.hosted_association import PAYMENT_STATES
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.payments.cleanup import (
     manual_candidate,
@@ -26,8 +27,10 @@ from weblate_web.payments.cleanup_report import (
     settlement_reason,
     with_diagnostics,
 )
-from weblate_web.payments.models import Payment
 from weblate_web.utils import HOSTED_ORIGIN
+
+if TYPE_CHECKING:
+    from weblate_web.payments.models import Payment
 
 
 def billing_key(value: object) -> str | None:
@@ -61,14 +64,9 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
         if "payment" in item
     }
     candidates = set(audit["legacy_candidates"])
-    url = settings.SITE_URL.rstrip("/")
     rows = []
     attempts = {item["payment"]: item for item in data["outstanding"]}
-    states = {
-        Payment.NEW: "new",
-        Payment.PENDING: "pending",
-        Payment.ACCEPTED: "accepted",
-    }
+    url = settings.SITE_URL.rstrip("/")
     for batch in iter_chunks(attempts, 400):
         payments = with_diagnostics(with_cleanup_evidence()).filter(
             pk__in=batch, customer__origin=HOSTED_ORIGIN
@@ -78,10 +76,12 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
         ):
             item = attempts[str(payment.pk)]
             billing = billing_key(item["billing"])
+            required = payment.extra.get("hosted_reconciliation_required") is True
             if (
-                states.get(payment.state) != item["state"]
+                PAYMENT_STATES.get(payment.state) != item["state"]
                 or payment.customer_id != item["customer"]
                 or billing_key(payment.extra.get("billing")) != billing
+                or item.get("reconciliation_required", required) != required
             ):
                 raise CommandError("Payment changed. Export a fresh Hosted inventory.")
             invoice = payment.paid_invoice or payment.draft_invoice
@@ -91,6 +91,7 @@ def payment_report(data: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any
             rows.append(
                 {
                     **item,
+                    "reconciliation_required": required,
                     "legacy_candidate": str(payment.pk) in candidates,
                     "kind": payment_kind(payment),
                     "obligation": obligations.get(str(payment.pk)),

@@ -1356,6 +1356,9 @@ class HostedServiceTest(TestCase):
             "Payment does not match Hosted renewal invoice",
         ):
             FioBank.get_invoice_payment(invoice)
+        self.assertTrue(payment.hosted_payment_blocked)
+        payment.extra = {**invoice.extra, "billing": 43}
+        self.assertTrue(payment.hosted_payment_blocked)
         self.assertEqual(list(Payment.objects.all()), [payment])
 
     @override("en")
