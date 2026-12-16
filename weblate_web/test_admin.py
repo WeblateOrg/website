@@ -4,7 +4,7 @@ from typing import cast
 from unittest.mock import Mock, patch
 
 from django.contrib import admin
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.core.exceptions import ValidationError
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
@@ -23,7 +23,9 @@ from weblate_web.crm.models import Interaction
 from weblate_web.invoices.admin import InvoiceAdmin
 from weblate_web.invoices.forms import InvoiceAdminForm
 from weblate_web.invoices.models import (
+    Currency,
     Invoice,
+    InvoiceItem,
     InvoiceKind,
 )
 from weblate_web.models import Post, Subscription, SubscriptionPastPayment
@@ -269,6 +271,126 @@ class InvoiceAdminTestCase(TestCase):
 
         self.assertTrue(is_valid, form.errors)
         self.assertIs(form.vat_validation_warning, warning)
+
+    def login_staff(self, *permissions: str) -> User:
+        user = User.objects.create_user(
+            username="staff-" + "-".join(permissions), is_staff=True
+        )
+        for codename in permissions:
+            user.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="invoices", codename=codename
+                )
+            )
+        self.client.force_login(user)
+        return user
+
+    def change_data(self, item: InvoiceItem, price: int) -> dict[str, object]:
+        return {
+            **self.get_form_data(item.invoice.customer),
+            "currency": Currency.USD,
+            "invoiceitem_set-TOTAL_FORMS": 1,
+            "invoiceitem_set-INITIAL_FORMS": 1,
+            "invoiceitem_set-0-id": item.pk,
+            "invoiceitem_set-0-description": item.description,
+            "invoiceitem_set-0-quantity": item.quantity,
+            "invoiceitem_set-0-quantity_unit": item.quantity_unit,
+            "invoiceitem_set-0-unit_price": price,
+        }
+
+    @patch.object(Invoice, "generate_files")
+    def test_invoice_change_requires_permission(self, generate_files: Mock) -> None:
+        invoice = self.create_invoice()
+        item = invoice.invoiceitem_set.create(description="Service", unit_price=100)
+        url = reverse("admin:invoices_invoice_change", args=[invoice.pk])
+        for permissions, status in (
+            ((), 403),
+            (("add_invoice",), 403),
+            (("view_invoice",), 200),
+            (("view_invoice", "change_invoiceitem"), 200),
+        ):
+            with self.subTest(permissions=permissions):
+                self.login_staff(*permissions)
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, status)
+                if status == 200:
+                    self.assertNotContains(response, 'name="_save"')
+                    self.assertNotContains(response, 'name="currency"')
+                response = self.client.post(url, self.change_data(item, 120))
+                self.assertEqual(response.status_code, 403)
+                invoice.refresh_from_db()
+                item.refresh_from_db()
+                self.assertEqual(invoice.currency, Currency.EUR)
+                self.assertEqual(item.unit_price, 100)
+                generate_files.assert_not_called()
+
+    @patch.object(Invoice, "generate_files")
+    def test_invoice_editor_can_save(self, generate_files: Mock) -> None:
+        self.login_staff("change_invoice")
+        invoice = self.create_invoice()
+        url = reverse("admin:invoices_invoice_change", args=[invoice.pk])
+        self.assertContains(self.client.get(url), 'name="_save"')
+        data = self.get_form_data(invoice.customer)
+        data["currency"] = Currency.USD
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 302)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.currency, Currency.USD)
+        generate_files.assert_called_once()
+
+    @patch.object(Invoice, "generate_files")
+    def test_negative_invoice_requires_correction_permission(
+        self, generate_files: Mock
+    ) -> None:
+        invoice = self.create_invoice()
+        item = invoice.invoiceitem_set.create(description="Service", unit_price=100)
+        url = reverse("admin:invoices_invoice_change", args=[invoice.pk])
+        data = self.change_data(item, -100)
+        self.login_staff("change_invoice", "change_invoiceitem")
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 403)
+        invoice.refresh_from_db()
+        item.refresh_from_db()
+        self.assertEqual(invoice.currency, Currency.EUR)
+        self.assertEqual(item.unit_price, 100)
+        self.assertFalse(invoice.prepaid)
+        generate_files.assert_not_called()
+
+        self.login_staff(
+            "change_invoice", "change_invoiceitem", "manage_invoice_corrections"
+        )
+        response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 302)
+        invoice.refresh_from_db()
+        item.refresh_from_db()
+        self.assertEqual(invoice.currency, Currency.USD)
+        self.assertEqual(item.unit_price, -100)
+        self.assertTrue(invoice.prepaid)
+        generate_files.assert_called_once()
+
+    def test_invoice_editors_respect_lifecycle(self) -> None:
+        credited = self.create_invoice(credited_amount=100)
+        correction = self.create_invoice(correction_of=credited)
+        quote = self.create_invoice(kind=InvoiceKind.QUOTE)
+        self.create_invoice(parent=quote)
+        editable = self.create_invoice(kind=InvoiceKind.DRAFT)
+        request = self.factory.get("/")
+        for user in (
+            self.user,
+            self.login_staff("view_invoice", "change_invoice", "delete_invoice"),
+        ):
+            with self.subTest(user=user):
+                request.user = user
+                self.assertTrue(
+                    self.invoice_admin.has_change_permission(request, editable)
+                )
+                self.assertFalse(
+                    self.invoice_admin.has_delete_permission(request, editable)
+                )
+                for invoice in (credited, correction, quote):
+                    self.assertFalse(
+                        self.invoice_admin.has_change_permission(request, invoice)
+                    )
 
     def test_has_delete_permission_always_false(self) -> None:
         request = self.factory.get("/")
