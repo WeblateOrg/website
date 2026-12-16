@@ -718,7 +718,10 @@ class Command(BaseCommand):
             "applied": options["apply"],
         }
         if options["apply"]:
-            target.merge(source, confirm_migration=True, cutover=cutover)
+            try:
+                target.merge(source, confirm_migration=True, cutover=cutover)
+            except ValidationError as exc:
+                raise CommandError(exc.messages[0]) from exc
             report["service"] = Service.objects.get(hosted_billing=billing).pk
         else:
             report["services"] = cutover.review(source, target, apply=False)
@@ -777,14 +780,12 @@ class Command(BaseCommand):
             raise CommandError("Merge options require merge mode.")
         try:
             data = self.load_inventory(hosted_inventory)
-            if mode == "merge":
-                self.merge(data, options)
-                return
-            report = self.build_report(mode, data)
-        except ValidationError as exc:
-            raise CommandError(exc.messages[0]) from exc
+            report = None if mode == "merge" else self.build_report(mode, data)
         except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
             raise CommandError(f"Invalid Hosted inventory: {exc}") from exc
+        if report is None:
+            self.merge(data, options)
+            return
         self.write_report(mode, report, options["format"])
         if mode in {"audit", "verify"} and any(
             finding["blocking"] for finding in report["findings"]

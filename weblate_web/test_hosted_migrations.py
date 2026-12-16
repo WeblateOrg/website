@@ -741,6 +741,9 @@ class HistoricalMigrationTest(TestCase):
             {"deleted": True},
             {"customer_id": target.pk},
             {"invalid_sources": ["billing.all"]},
+            {"references": "invalid"},
+            {"references": {"bad-id": ["billing.all"]}},
+            {"received": ["unmatched"]},
         ):
             with (
                 self.subTest(changes=changes),
@@ -756,6 +759,48 @@ class HistoricalMigrationTest(TestCase):
         with self.assertRaisesMessage(CommandError, "fresh Hosted"):
             self.run_merge(target, "--apply")
         self.assertFalse(Service.objects.filter(hosted_billing=42).exists())
+
+    def test_cutover_merge_arguments(self) -> None:
+        target = self.split_payers()
+        with self.assertRaisesMessage(CommandError, "positive IDs"):
+            self.run_merge(target, "--source", "0")
+        with self.assertRaisesMessage(CommandError, "exactly one entry"):
+            self.run_merge(target, "--billing", "43")
+        with self.assertRaisesMessage(CommandError, "Merge options require merge"):
+            call_command(
+                "hosted_cutover", "audit", "--hosted-inventory", "unused", "--apply"
+            )
+        with self.assertRaisesMessage(CommandError, "HTML output"):
+            self.run_merge(target, "--format=html")
+        self.data.pop("version")
+        with self.assertRaisesMessage(CommandError, "Invalid Hosted inventory"):
+            self.run_merge(target, "--apply")
+
+    def test_cutover_merge_payment_evidence(self) -> None:
+        target = self.split_payers()
+        self.data["billings"].append(dict(self.row, id=43, references={}))
+        self.data["outstanding"].append({"customer": target.pk, "billing": 42})
+        with self.assertRaisesMessage(CommandError, "outstanding Hosted"):
+            self.run_merge(target, "--apply")
+        self.data["outstanding"].clear()
+        other = Payment.objects.create(
+            customer=target, amount=10, state=Payment.PROCESSED, extra={"billing": 43}
+        )
+        with self.assertRaisesMessage(CommandError, "linked to billing 43"):
+            self.run_merge(target, "--apply")
+        self.row["references"][str(other.pk)] = ["billing.all"]
+        with self.assertRaisesMessage(CommandError, "payment_billing_conflict"):
+            self.run_merge(target, "--apply")
+
+    def test_cutover_merge_validation_error(self) -> None:
+        target = self.split_payers()
+        with (
+            patch.object(
+                Customer, "merge", side_effect=ValidationError("Merge refused")
+            ),
+            self.assertRaisesMessage(CommandError, "Merge refused"),
+        ):
+            self.run_merge(target, "--apply")
 
     def test_cutover_merge_live_guards(self) -> None:
         target = self.merge_target(ServiceCategory.DEDICATED)
@@ -791,8 +836,8 @@ class HistoricalMigrationTest(TestCase):
     def test_cutover_merge_rollback(self) -> None:
         target = self.split_payers()
         with (
-            patch.object(Customer, "delete", side_effect=RuntimeError),
-            self.assertRaises(RuntimeError),
+            patch.object(Customer, "delete", side_effect=OSError("write failed")),
+            self.assertRaisesMessage(OSError, "write failed"),
         ):
             self.run_merge(target, "--apply")
         self.assertFalse(Service.objects.filter(hosted_billing=42).exists())

@@ -162,8 +162,9 @@ requires operator review even after the website acknowledges the new state.
 If `multiple_payers` prevents initial synchronization and CRM requires a
 synchronized service, use the website command below only after confirming
 both customers represent the same organization. It requires a terminated,
-unregistered local billing with exactly two processed payers. Only the
-destination may have independent Dedicated or Support subscriptions.
+unregistered local billing with exactly two processed payers. The destination
+must have at least one independent Dedicated or Support subscription.
+The source must have none.
 Resolve competing billing claims and outstanding Hosted payments first.
 
 Pause Hosted checkout and keep the billing unchanged. Export the full
