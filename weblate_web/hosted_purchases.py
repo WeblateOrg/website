@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -16,6 +17,7 @@ from dateutil.relativedelta import relativedelta
 from weblate_web.categories import ServiceCategory
 from weblate_web.models import Package
 from weblate_web.packages import (
+    HOSTED_PACKAGE_LIMITS,
     hosted_plan_requires_nonprofit_discount,
     hosted_plan_to_package,
 )
@@ -63,10 +65,22 @@ class Purchase:
 
 
 @dataclass(frozen=True)
+class PlanTransition:
+    previous: Purchase
+    following: Purchase
+    at: datetime
+
+
+@dataclass(frozen=True)
 class Episode:
     purchases: tuple[Purchase, ...]
     enabled: bool
     source: UUID | None
+    transitions: tuple[PlanTransition, ...]
+
+    @property
+    def periods(self) -> list[tuple[datetime, Package]]:
+        return [(change.at, change.previous.package) for change in self.transitions]
 
     @property
     def latest(self) -> Purchase:
@@ -80,13 +94,54 @@ class Episode:
     def payment(self) -> UUID | None:
         return self.source or (self.payments[-1] if self.payments else None)
 
-    @property
-    def periods(self) -> list[tuple[datetime, int]]:
-        return [
-            (p.end, p.package.pk)
-            for p, n in zip(self.purchases[:-1], self.purchases[1:], strict=True)
-            if p.package.pk != n.package.pk
-        ]
+
+def upgrade_time(
+    previous: Purchase, purchase: Purchase, row: Row, inventory: Inventory
+) -> datetime | None:
+    """Use the Hosted receipt time only for a confirmed increase in string limits."""
+    old = HOSTED_PACKAGE_LIMITS.get(previous.package.name)
+    new = HOSTED_PACKAGE_LIMITS.get(purchase.package.name)
+    if not purchase.payment or not old or not new or new <= old:
+        return None
+    receipts = [
+        event
+        for event in row["events"]
+        if event["event"] == "payment"
+        and event.get("payment_id") == str(purchase.payment)
+    ]
+    if len(receipts) != 1:
+        return None
+    receipt = receipts[0]
+    received = datetime.fromisoformat(receipt["timestamp"]).astimezone(UTC)
+    if not previous.start < received < purchase.start or received > inventory.generated:
+        return None
+    if (
+        "old_plan_id" in receipt
+        and inventory.plans.get(str(receipt["old_plan_id"])) != previous.slug
+    ):
+        return None
+    # Preserve scheduled changes when Hosted still enforces the earlier plan.
+    if hosted_plan_to_package(
+        row["plan"], purchase.period
+    ) != purchase.package.name and (
+        purchase.start > inventory.generated or "new_plan_id" not in receipt
+    ):
+        return None
+    return received
+
+
+def plan_transitions(
+    group: list[Purchase], row: Row, inventory: Inventory
+) -> tuple[PlanTransition, ...]:
+    return tuple(
+        PlanTransition(
+            previous,
+            purchase,
+            upgrade_time(previous, purchase, row, inventory) or previous.end,
+        )
+        for previous, purchase in pairwise(group)
+        if previous.package.pk != purchase.package.pk
+    )
 
 
 def invoice_payment(invoice: Row, payments: dict[UUID, Payment]) -> Payment | None:
@@ -396,6 +451,7 @@ def episodes(
     history: list[Purchase],
     terminations: list[datetime],
     cutoff: datetime | None,
+    inventory: Inventory,
 ) -> tuple[Episode, ...]:
     groups: list[list[Purchase]] = []
     disabled = set()
@@ -421,6 +477,7 @@ def episodes(
             tuple(group),
             group[0].invoice not in disabled,
             source if group is groups[-1] else None,
+            plan_transitions(group, row, inventory),
         )
         for group in groups
     )

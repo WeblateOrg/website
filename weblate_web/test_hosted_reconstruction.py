@@ -750,7 +750,7 @@ class ReconstructionTest(ReconstructionTestCase):
 
 
 class ReconstructionEvidenceTest(ReconstructionTestCase):
-    def prepaid(self, first: int, second: int) -> None:
+    def prepaid(self, first: int, second: int, *, receipt: bool) -> None:
         self.data["plans"]["4"] = "160k"
         Package.objects.create(
             name="hosted:160k-m", price=120, category=ServiceCategory.SHARED
@@ -759,8 +759,20 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
         self.snapshot["plan"] = self.row["plan"] = self.data["plans"][str(second)]
         self.service.save(update_fields=["hosted_snapshot"])
         self.purchase("2090-12-01", "2090-12-31", first)
-        self.purchase("2091-01-01", "2091-01-31", second)
-        self.data["generated_at"] = timezone.now().isoformat()
+        payment = self.purchase("2091-01-01", "2091-01-31", second)
+        if receipt:
+            self.row["received"] = [str(payment.pk)]
+            self.row["events"] = [
+                {
+                    "id": 8,
+                    "event": "payment",
+                    "payment_id": str(payment.pk),
+                    "timestamp": "2090-12-10T00:00:00Z",
+                    "old_plan_id": first,
+                    "new_plan_id": second,
+                }
+            ]
+        self.data["generated_at"] = "2090-12-14T00:00:00Z"
         with patch(
             "django.utils.timezone.now", return_value=datetime(2090, 12, 15, tzinfo=UTC)
         ):
@@ -778,11 +790,72 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
         ):
             self.execute("--verify")
 
+    def test_prepaid_upgrade_at_receipt(self):
+        for key, name in (("4", "10k"), ("5", "160k")):
+            self.data["plans"][key] = name
+            Package.objects.create(
+                name=f"hosted:{name}", price=120, category=ServiceCategory.SHARED
+            )
+        self.row.update(plan_id=5, plan="160k")
+        self.snapshot["plan"] = "160k"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2090-02-19", "2091-02-18", 4, "y")
+        upgrade = self.purchase("2091-02-19", "2092-02-18", 5, "y")
+        received = datetime(2090, 12, 12, 12, 34, 56, tzinfo=UTC)
+        with patch(
+            "django.utils.timezone.now", return_value=received + timedelta(days=1)
+        ):
+            # An earlier import may have retained the invoice boundary.
+            self.execute("--apply", blocked=True)
+            self.row["received"] = [str(upgrade.pk)]
+            self.row["events"] = [
+                {
+                    "id": 8,
+                    "event": "payment",
+                    "payment_id": str(upgrade.pk),
+                    "timestamp": received.isoformat(),
+                    "old_plan_id": 4,
+                    "new_plan_id": 5,
+                }
+            ]
+            self.data.pop("generated_at")
+            self.row["events"][0]["old_plan_id"] = 1
+            self.assertFalse(self.execute(blocked=True)["immediate_upgrades"])
+            self.row["events"][0]["old_plan_id"] = 4
+            self.row["events"].append({**self.row["events"][0], "id": 9})
+            self.assertFalse(self.execute(blocked=True)["immediate_upgrades"])
+            self.row["events"].pop()
+            self.assertEqual(self.execute()["status"], "would_update")
+            report = self.execute("--apply")
+            self.assertEqual(report["status"], "updated")
+            self.assertEqual(report["entitlement"]["plan"], "160k")
+            self.assertEqual(
+                report["immediate_upgrades"][0]["effective_at"], received.isoformat()
+            )
+            self.assertEqual(
+                report["purchases"][1]["start"], "2091-02-18T23:00:00+00:00"
+            )
+            self.assertEqual(self.execute("--verify")["status"], "synchronized")
+            self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        sub = Subscription.objects.get()
+        self.assertEqual(sub.expires, midnight(date(2092, 2, 19), HOSTED_ZONE))
+        self.assertEqual(HostedPlanPeriod.objects.get().until, received)
+        for now, plan in (
+            (received - timedelta(microseconds=1), "10k"),
+            (received, "160k"),
+        ):
+            entitlement = calculate_entitlement(
+                self.service, now, include_reconstructed=True
+            )
+            if isinstance(entitlement, Outcome):
+                self.fail(entitlement.status)
+            self.assertEqual(entitlement.plan, plan)
+
     def test_prepaid_upgrade(self):
-        self.prepaid(1, 4)
+        self.prepaid(1, 4, receipt=False)
 
     def test_prepaid_downgrade(self):
-        self.prepaid(4, 1)
+        self.prepaid(4, 1, receipt=True)
 
     def test_duplicate_recovered_number(self):
         payment = self.purchase()
