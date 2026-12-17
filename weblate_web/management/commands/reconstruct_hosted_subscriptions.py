@@ -512,7 +512,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--payment-approvals",
             type=Path,
-            help="Reviewed duplicate imports and reversed historical payments.",
+            help="Reviewed historical payments that do not add Hosted coverage.",
         )
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")

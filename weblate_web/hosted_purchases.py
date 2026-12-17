@@ -82,6 +82,13 @@ class Episode:
     enabled: bool
     source: UUID | None
     transitions: tuple[PlanTransition, ...]
+    historical: tuple[UUID, ...] = ()
+
+    @property
+    def past_payments(self) -> set[UUID]:
+        return {key for key in self.payments if key != self.payment} | set(
+            self.historical
+        )
 
     @property
     def periods(self) -> list[tuple[datetime, Package]]:
@@ -575,6 +582,7 @@ def purchases(
     payments: dict[UUID, Payment],
     inventory: Inventory,
     decisions: Row,
+    receipts: dict[UUID, Payment],
 ) -> list[Purchase]:
     result: list[Purchase] = []
     used: set[UUID] = set()
@@ -620,7 +628,9 @@ def purchases(
             invoice, payment, row, result[-1] if result else None, hints
         )
         if payment and payment.repeat_id:
-            root = payments[payment.repeat_id]
+            # A reviewed historical charge can still identify a renewal's
+            # parent without being eligible as a recurring source.
+            root = receipts[payment.repeat_id]
             period = root.recurring_period_for_settlement or root.extra.get("period")
             # A prepaid source can cover a later period than its renewals.
             # Uninvoiced sources still fail the complete payment check below.
@@ -792,6 +802,22 @@ def late_reactivation(
     return None
 
 
+def historical_payments(group: list[Purchase], decisions: Row) -> tuple[UUID, ...]:
+    approval = decisions.get("payment_exclusions", {}).get("approval", {})
+    if approval.get("reason") != "historical_payment":
+        return ()
+    for purchase in group:
+        if purchase.invoice != approval["hosted_invoice"]:
+            continue
+        if "duplicate_group" not in approval and any(
+            not purchase.start <= datetime.fromisoformat(item["created"]) < purchase.end
+            for item in approval["history"]
+        ):
+            raise Review("payment_approval_conflict", invoice=purchase.invoice)
+        return tuple(UUID(item["payment"]) for item in approval["history"])
+    return ()
+
+
 def episodes(
     row: Row,
     history: list[Purchase],
@@ -844,6 +870,7 @@ def episodes(
             group[0].invoice not in disabled,
             source if group is groups[-1] else None,
             plan_transitions(group, row, inventory),
+            historical_payments(group, decisions),
         )
         for group in groups
     )

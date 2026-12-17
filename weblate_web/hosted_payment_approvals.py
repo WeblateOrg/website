@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -24,19 +25,66 @@ if TYPE_CHECKING:
     from weblate_web.models import Service
 
 
+WITHOUT_COVERAGE = {"historical_only", "dedicated_migration"}
+
+
+def payment_detail(payment: Payment) -> Row:
+    return {
+        "payment": str(payment.pk),
+        "created": payment.created.isoformat(),
+        "amount": str(payment.amount),
+        "currency": payment.currency,
+        "backend": payment.backend,
+        "invoice": payment.invoice,
+        "paid_invoice": str(payment.paid_invoice_id)
+        if payment.paid_invoice_id
+        else None,
+        "repeat": str(payment.repeat_id) if payment.repeat_id else None,
+        "recurring_period": payment.recurring_period_for_settlement,
+    }
+
+
+def validate_history(entry: Row) -> None:
+    fields = {"billing", "customer", "service", "reason", "history"}
+    if entry["reason"] == "historical_payment":
+        fields.add("hosted_invoice")
+        if "duplicate_group" in entry:
+            fields.add("duplicate_group")
+            group = entry["duplicate_group"]
+            if not isinstance(group, dict) or set(group) != {
+                "original",
+                "duplicates",
+                "payment",
+            }:
+                raise ValueError
+            UUID(group["payment"])
+            if not isinstance(group["duplicates"], list) or not group["duplicates"]:
+                raise ValueError
+    if (
+        set(entry) != fields
+        or not isinstance(entry["history"], list)
+        or not entry["history"]
+    ):
+        raise ValueError
+    seen = set()
+    for item in entry["history"]:
+        key = UUID(item["payment"])
+        if (
+            key in seen
+            or not item["invoice"]
+            or item["currency"] != Payment.CURRENCY_EUR
+        ):
+            raise ValueError
+        seen.add(key)
+        datetime.fromisoformat(item["created"])
+        if Decimal(item["amount"]) <= 0:
+            raise ValueError
+
+
 def validate_entry(entry: Row) -> None:
     identifiers = {"billing", "customer", "service"}
-    fields = identifiers | {"payment", "invoice", "amount", "reason", "currency"}
-    duplicate = entry["reason"] == "duplicate"
-    if duplicate:
-        fields.update({"duplicate_payment", "duplicate_amount", "hosted_invoice"})
+    if entry["reason"] in {"duplicate", "historical_payment"}:
         identifiers.add("hosted_invoice")
-    elif entry["reason"] in {"chargeback", "refund"}:
-        fields.add("reversal_invoice")
-    else:
-        raise ValueError
-    if set(entry) != fields or entry["currency"] != "EUR":
-        raise ValueError
     for key in identifiers:
         if (
             not isinstance(entry[key], int)
@@ -44,6 +92,19 @@ def validate_entry(entry: Row) -> None:
             or entry[key] <= 0
         ):
             raise ValueError
+    if entry["reason"] in WITHOUT_COVERAGE | {"historical_payment"}:
+        validate_history(entry)
+        return
+    fields = identifiers | {"payment", "invoice", "amount", "reason", "currency"}
+    duplicate = entry["reason"] == "duplicate"
+    if duplicate:
+        fields.update({"duplicate_payment", "duplicate_amount", "hosted_invoice"})
+    elif entry["reason"] in {"chargeback", "refund"}:
+        fields.add("reversal_invoice")
+    else:
+        raise ValueError
+    if set(entry) != fields or entry["currency"] != "EUR":
+        raise ValueError
     for key in fields - identifiers:
         value = entry[key]
         if not isinstance(value, str) or not value:
@@ -76,7 +137,14 @@ def payment_approvals(path: Path) -> dict[int, Row]:
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
         return validate_entries(entries)
-    except (OSError, InvalidOperation, ValueError, TypeError, KeyError) as exc:
+    except (
+        OSError,
+        InvalidOperation,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+    ) as exc:
         raise CommandError("Invalid Hosted payment approvals.") from exc
 
 
@@ -156,15 +224,77 @@ def reviewed_reversal(
     return reversal
 
 
+def check_duplicate_group(
+    entry: Row, retained: Payment, history: list[Payment]
+) -> None:
+    group = entry["duplicate_group"]
+    original = history[0]
+    if (
+        group["original"] != original.invoice
+        or group["payment"] != str(retained.pk)
+        or group["duplicates"] != [p.invoice for p in [*history[1:], retained]]
+        or not original.repeat_id
+    ):
+        raise Review("payment_approval_conflict", invoice=entry["hosted_invoice"])
+    for payment in [*history[1:], retained]:
+        if (
+            payment.amount != original.amount
+            or payment.currency != original.currency
+            or payment.repeat_id != original.repeat_id
+            or payment.created <= original.created
+        ):
+            raise Review("payment_approval_conflict", payment=str(payment.pk))
+
+
+def historical_exclusions(row: Row, entry: Row, payments: dict[UUID, Payment]) -> Row:
+    history = []
+    for item in entry["history"]:
+        payment = payments.get(UUID(item["payment"]))
+        if (
+            not payment
+            or payment_detail(payment) != item
+            or item["payment"] == row["recurring_payment"]
+            or item["payment"] in row["received"]
+            or any(
+                i["payment"] == item["payment"] or i["ref"] == item["invoice"]
+                for i in row["invoices"]
+            )
+        ):
+            raise Review("payment_approval_conflict", payment=item["payment"])
+        history.append(payment)
+    if entry["reason"] in WITHOUT_COVERAGE:
+        if (
+            row["state"] != "terminated"
+            or row["paid"]
+            or row["invoices"]
+            or row["recurring_payment"]
+            or len(payments) != len(history)
+        ):
+            raise Review("payment_approval_conflict", reason=entry["reason"])
+    else:
+        invoice = next(
+            (i for i in row["invoices"] if i["id"] == entry["hosted_invoice"]), None
+        )
+        if not invoice or not invoice["payment"]:
+            raise Review("payment_approval_conflict", invoice=entry["hosted_invoice"])
+        if "duplicate_group" in entry:
+            check_duplicate_group(entry, payments[UUID(invoice["payment"])], history)
+    return {
+        "approval": entry,
+        "payments": [str(p.pk) for p in history],
+        "documents": [str(p.paid_invoice_id) for p in history if p.paid_invoice_id],
+    }
+
+
 def payment_exclusions(
     row: Row, service: Service, entry: Row, payments: dict[UUID, Payment]
 ) -> Row:
+    if service.pk != entry["service"] or service.customer_id != entry["customer"]:
+        raise Review("payment_approval_conflict", billing=row["id"])
+    if "history" in entry:
+        return historical_exclusions(row, entry, payments)
     original = payments.get(UUID(entry["payment"]))
-    if (
-        service.pk != entry["service"]
-        or service.customer_id != entry["customer"]
-        or not original
-    ):
+    if not original:
         raise Review("payment_approval_conflict", invoice=entry["invoice"])
     if (
         original.invoice != entry["invoice"]

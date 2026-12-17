@@ -571,6 +571,46 @@ absent. The command saves the approval and resolved identifiers for reruns
 and verification. Investigate `payment_approval_conflict` against the original
 documents. Never edit financial records to make an approval match.
 
+### Preserve reviewed payments without adding coverage
+
+Some old charges have no corresponding Hosted invoice. Do not derive a
+purchase interval from the transaction date, amount or recurring cadence.
+Use the same private `--payment-approvals` file. For each reviewed billing,
+copy `billing`, `service` and `customer` from the report. Copy the complete
+`payment_details` objects for the reviewed charges into a `history` array.
+Keep the numeric currency code (0 for EUR), exact timestamps and UUIDs.
+Choose one `reason` per billing.
+
+- `historical_payment` requires a numeric `hosted_invoice` identifying an
+  existing payment-backed period containing the charge. The command adds
+  the reviewed charges to that subscription's past payments. They cannot
+  establish a plan, extend coverage, become the latest purchase or authorize
+  renewal. An invoice number alone cannot identify the payer.
+- `historical_only` records a terminated, unpaid billing with no surviving
+  Hosted invoice periods.
+- `dedicated_migration` records a reviewed transfer to dedicated hosting
+  where no shared hosting was used. The existing dedicated service and its
+  subscriptions remain untouched.
+
+For a confirmed group of duplicate renewals, use `historical_payment` and
+anchor the group to the Hosted invoice that retained the coverage, even
+when the original payment arrived before that period. List the original
+charge first in `history`, then the unmatched duplicates. Add a
+`duplicate_group` object with the original financial invoice number in
+`original`, the ordered duplicate numbers in `duplicates` (retained invoice
+last), and the retained payment UUID in `payment`. All charges must have
+the same amount, currency and recurring parent. Only the retained invoice
+contributes a period.
+
+For the two classifications without coverage, omit `hosted_invoice` and
+include every processed payment. The billing must be terminated and unpaid
+with no Hosted invoices or recurring pointer. Application stores the
+classification and evidence in `HostedReconstruction` without creating a
+subscription. Verification expects an empty subscription list and a
+`missing` shared entitlement. Changed evidence, new unmatched charges or
+a conflicting subscription require review. Keep the original export and
+approvals for audit and use a fresh export on reruns.
+
 ### Approve historical plans for specific invoices
 
 For exceptions, prepare a private JSON file with one entry per reviewed

@@ -31,7 +31,12 @@ from weblate_web.hosted_entitlements import (
 )
 from weblate_web.hosted_invoice_approvals import reviewed_invoices
 from weblate_web.hosted_obligations import renewal_obligations
-from weblate_web.hosted_payment_approvals import invoice_payments, payment_exclusions
+from weblate_web.hosted_payment_approvals import (
+    WITHOUT_COVERAGE,
+    invoice_payments,
+    payment_detail,
+    payment_exclusions,
+)
 from weblate_web.hosted_purchases import (
     NONCOMMERCIAL,
     Episode,
@@ -565,7 +570,7 @@ def desired(group: Episode) -> Row:
         "end": group.latest.end.isoformat(),
         "enabled": group.enabled,
         "payment": str(group.payment) if group.payment else None,
-        "past": sorted(str(pk) for pk in group.payments if pk != group.payment),
+        "past": sorted(map(str, group.past_payments)),
         "periods": [
             [until.isoformat(), package.pk] for until, package in group.periods
         ],
@@ -899,40 +904,63 @@ def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -
         raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
 
 
-def payment_detail(payment: Payment) -> Row:
-    return {
-        "payment": str(payment.pk),
-        "created": payment.created.isoformat(),
-        "amount": str(payment.amount),
-        "currency": payment.currency,
-        "backend": payment.backend,
-        "invoice": payment.invoice,
-        "paid_invoice": str(payment.paid_invoice_id)
-        if payment.paid_invoice_id
-        else None,
-        "repeat": str(payment.repeat_id) if payment.repeat_id else None,
-        "recurring_period": payment.recurring_period_for_settlement,
-    }
-
-
-def purchased_payments(
+def check_payment_approval(
     row: Row,
     service: Service,
     inventory: Inventory,
     payments: dict[UUID, Payment],
     decisions: Row,
-) -> dict[UUID, Payment]:
+) -> None:
     saved = decisions.get("payment_exclusions")
     approval = inventory.payment_approvals.get(row["id"])
     if not approval:
         if saved:
             raise Review("payment_approval_conflict")
-        return payments
+        return
     excluded = payment_exclusions(row, service, approval, payments)
     if saved and saved != excluded:
         raise Review("payment_approval_conflict")
     decisions["payment_exclusions"] = excluded
-    return {pk: p for pk, p in payments.items() if str(pk) not in excluded["payments"]}
+
+
+def resolve_purchases(
+    row: Row,
+    receipts: dict[UUID, Payment],
+    inventory: Inventory,
+    decisions: Row,
+    result: Row,
+) -> list[Purchase]:
+    excluded = decisions.get("payment_exclusions", {})
+    reason = excluded.get("approval", {}).get("reason")
+    if reason in WITHOUT_COVERAGE:
+        decisions["classification"] = reason
+        return []
+    payments = receipts
+    if excluded:
+        payments = {
+            pk: p for pk, p in receipts.items() if str(pk) not in excluded["payments"]
+        }
+    try:
+        return purchases(row, payments, inventory, decisions, receipts)
+    except Review as exc:
+        if exc.finding["code"] in {"missing_period", "ambiguous_payment"}:
+            result["payment_details"] = [
+                payment_detail(payments[UUID(key)])
+                for key in exc.finding.get("payments", [])
+                if UUID(key) in payments
+            ]
+        raise
+
+
+def latest_purchase_payment(
+    history: list[Purchase], payments: dict[UUID, Payment]
+) -> str | None:
+    latest = max(
+        (payments[p.payment] for p in history if p.payment),
+        key=lambda payment: (payment.created, payment.pk),
+        default=None,
+    )
+    return str(latest.pk) if latest else None
 
 
 def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
@@ -982,23 +1010,18 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         row, service, inventory, record.evidence if record else {}, result
     )
     # Validate receipts against the full history, including reversed renewals.
-    receipts = payments
-    payments = purchased_payments(row, service, inventory, payments, decisions)
-    try:
-        history = purchases(row, payments, inventory, decisions)
-    except Review as exc:
-        if exc.finding["code"] in {"missing_period", "ambiguous_payment"}:
-            result["payment_details"] = [
-                payment_detail(payments[UUID(key)])
-                for key in exc.finding.get("payments", [])
-                if UUID(key) in payments
-            ]
-        raise
+    check_payment_approval(row, service, inventory, payments, decisions)
+    history = resolve_purchases(row, payments, inventory, decisions, result)
     result["purchases"] = [p.evidence() for p in history]
-    check_current_plan(row, history, inventory.generated)
-    renewal = recurring(row, receipts, history)
-    groups = episodes(
-        row, history, record.evidence if record else None, inventory, decisions
+    if history:
+        check_current_plan(row, history, inventory.generated)
+    renewal = recurring(row, payments, history)
+    groups = (
+        episodes(
+            row, history, record.evidence if record else None, inventory, decisions
+        )
+        if history
+        else ()
     )
     result.update(decisions)
     result["immediate_upgrades"] = [
@@ -1018,11 +1041,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         "customer": service.customer_id,
         "workspace_id": row["workspace_id"],
         "recurring": renewal,
-        "latest_payment": (
-            str(max(payments.values(), key=lambda p: (p.created, p.pk)).pk)
-            if payments
-            else None
-        ),
+        "latest_payment": latest_purchase_payment(history, payments),
         "purchases": result["purchases"],
         "terminated": row["state"] == "terminated",
     }
@@ -1036,10 +1055,16 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         recurring=renewal,
         latest_payment=evidence["latest_payment"],
         purchases=evidence["purchases"],
-        package=history[-1].package.name,
+        package=history[-1].package.name if history else None,
     )
     approval = record_discount_approval(row["id"], inventory, record, evidence)
-    review = customer_review(service, history, payments, approval, result)
+    if not history and approval:
+        raise Review("discount_approval_conflict")
+    review = (
+        customer_review(service, history, payments, approval, result)
+        if history
+        else None
+    )
     return match_groups(service, groups, evidence, review, record)
 
 
@@ -1074,6 +1099,11 @@ def projection(plan: Plan, now: datetime) -> Row:
         plan.service.pk, plan.service.hosted_billing or 0, now, choice
     )
     if isinstance(expected, Outcome):
+        if (
+            expected.status == "missing"
+            and plan.evidence.get("classification") in WITHOUT_COVERAGE
+        ):
+            return {"state": "missing"}
         if expected.status != "scheduled":
             raise Review("entitlement_mismatch", actual=expected.status)
         return {"state": "scheduled"}
@@ -1099,6 +1129,8 @@ def readiness_findings(plan: Plan, entitlement: Row, now: datetime) -> list[Row]
                 "overdue": datetime.fromisoformat(deadline) <= now,
             }
         )
+    if plan.evidence.get("classification") in WITHOUT_COVERAGE:
+        return findings
     if "noncommercial" in plan.evidence:
         if entitlement["state"] not in {"terminated", "expired"}:
             raise Review("entitlement_mismatch", actual=entitlement["state"])
@@ -1194,7 +1226,7 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
     )
     past = SubscriptionPastPayment.objects.filter(subscription_id=pk)
     # A newly documented termination can split a previously continuous group.
-    wanted = set(group.payments) - {group.payment}
+    wanted = group.past_payments
     past.exclude(payment_id__in=wanted).delete()
     missing = wanted - set(past.values_list("payment_id", flat=True))
     SubscriptionPastPayment.objects.bulk_create(
