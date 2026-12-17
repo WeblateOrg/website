@@ -47,6 +47,15 @@
       <a href="https://docs.weblate.org/">{% translate "Docs" %}</a>
     </li>
     {% if mobile_menu %}
+      <li>
+        <a href="{% url 'user' %}">
+          {% if user.is_authenticated %}
+            {% translate "My account" %}
+          {% else %}
+            {% translate "Sign in" %}
+          {% endif %}
+        </a>
+      </li>
       <li class="menu-light">
         <a href="https://hosted.weblate.org/" target="_blank">{% translate "Go Weblate!" %}</a>
       </li>

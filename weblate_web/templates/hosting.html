@@ -516,10 +516,10 @@
                 </div>
                 <div class="clear"></div>
                 <div class="pricing-table-tabs-menu">
-                  <ul>
-                    <li class="current" data-tab="monthly">{% translate "Monthly" %}</li>
-                    <li data-tab="yearly" id="yearly-pricing">{% translate "Yearly" %}</li>
-                  </ul>
+                  <div class="billing-period">
+                    <button type="button" aria-pressed="true" data-tab="monthly">{% translate "Monthly" %}</button>
+                    <button type="button" aria-pressed="false" data-tab="yearly">{% translate "Yearly" %}</button>
+                  </div>
                   <div class="tabs-checkbox">
                     <input type="checkbox" name="dedicated" id="dedicated-checkbox">
                     <label for="dedicated-checkbox">{% translate "Dedicated instance" %}</label>

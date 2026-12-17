@@ -30,6 +30,7 @@ import pytest
 from django.utils import timezone
 
 from weblate_web.crm.models import Interaction
+from weblate_web.tests_e2e.accessibility import assert_accessibility
 from weblate_web.tests_e2e.test_donation import log_in
 from weblate_web.tests_e2e.test_upgrade import create_active_subscription
 
@@ -37,7 +38,11 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import User
     from playwright.sync_api import Page
 
-pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("e2e_setup")]
+pytestmark = [
+    pytest.mark.accessibility,
+    pytest.mark.django_db,
+    pytest.mark.usefixtures("e2e_setup"),
+]
 
 
 def test_invoice_request(page: Page, live_server, authenticated_user: User) -> None:
@@ -56,6 +61,7 @@ def test_invoice_request(page: Page, live_server, authenticated_user: User) -> N
     request_button.click()
     assert page.get_by_role("heading", name="Request invoice", exact=True).is_visible()
     page.get_by_label("Customer reference").fill("PO-2026-001")
+    assert_accessibility(page, "Invoice request")
     page.screenshot(
         path=str(screenshot_dir / "invoice-request-form.png"), full_page=True
     )

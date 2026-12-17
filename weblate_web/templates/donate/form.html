@@ -21,20 +21,28 @@
           </p>
         </div>
         <div class="payment-form">
-          <div class="title">{% translate "Choose your amount in EUR" %}</div>
+          <label class="title" for="donate-amount">{% translate "Choose your amount in EUR" %}</label>
           <form method="post">
             {% csrf_token %}
+            {{ form.amount.errors }}
             <input type="number"
+                   required
+                   aria-describedby="donation-minimum{% if form.amount.errors %} {{ form.amount.aria_describedby }}{% endif %}"
+                   {% if form.amount.errors %}aria-invalid="true"{% endif %}
                    min="{{ form.fields.amount.min_value }}"
                    value="{{ form.amount.value }}"
                    class="payment-input"
                    name="amount"
                    id="donate-amount" />
-            <p class="small">
+            <p class="small" id="donation-minimum">
               {% blocktranslate with minimum=form.fields.amount.min_value|price_format context "Minimal donation amount in a form" %}From {{ minimum }}{% endblocktranslate %}
             </p>
-            <div class="title pick">{% translate "Pick how often to donate" %}</div>
-            <div class="pick-items">
+            <div class="title pick" id="frequency-label">{% translate "Pick how often to donate" %}</div>
+            {{ form.recurring.errors }}
+            <div class="pick-items"
+                 role="radiogroup"
+                 aria-labelledby="frequency-label"
+                 {% if form.recurring.errors %}aria-invalid="true" aria-describedby="{{ form.recurring.aria_describedby }}"{% endif %}>
               <input id="single-payment"
                      name="recurring"
                      type="radio"
@@ -63,12 +71,17 @@
                      {% if form.recurring.value == "y" %}checked="checked"{% endif %} />
               <label for="year" class="biglabel">{% translate "Every year" %}</label>
             </div>
-            <div class="title nowhoa">{% translate "Your reward options" %}</div>
-            <div class="title whoa">
+            {% translate "Your reward options" as reward_label %}
+            <div class="title" id="reward-status" role="status">{{ reward_label }}</div>
+            <template id="all-rewards">
               {% blocktranslate %}<strong>Whoa!</strong> You can get any reward.{% endblocktranslate %}
-            </div>
+            </template>
 
-            <div class="rewards">
+            {{ form.reward.errors }}
+            <div class="rewards"
+                 role="group"
+                 aria-label="{{ reward_label }}"
+                 {% if form.reward.errors %}aria-invalid="true" aria-describedby="{{ form.reward.aria_describedby }}"{% endif %}>
               <button class="reward big"
                       type="button"
                       data-amount="{{ reward_levels.1 }}"

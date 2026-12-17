@@ -43,12 +43,14 @@
               <div class="img">
                 <a href="{{ service.site_url|safe_site_url }}" target="_blank" rel="ugc">
                   {% if service.discover_image %}
-                    <img class="discover-img" src="{{ service.discover_image.url }}" />
+                    <img class="discover-img"
+                         src="{{ service.discover_image.url }}"
+                         alt="{{ service.site_title }}" />
                   {% else %}
                     <div class="discover-panel layered">
-                      <img src="{% static "img/discover-bg.png" %}" />
+                      <img src="{% static "img/discover-bg.png" %}" alt="" />
                       <div class="discover-name">
-                        <img src="{% static "img/discover-weblate-logo.png" %}" class="discover-logo" />
+                        <img src="{% static "img/discover-weblate-logo.png" %}" class="discover-logo" alt="" />
                         <span>{{ service.site_title }}</span>
                       </div>
                     </div>
@@ -90,8 +92,10 @@
                   {% endfor %}
                   {% if service.non_matched_projects_count %}
                     <a href="{{ service.site_url|safe_site_url }}/projects/" target="_blank" rel="ugc">
+                      {% blocktranslate count count=service.non_matched_projects_count asvar more_projects %}…and {{ count }} more{% plural %}…and {{ count }} more{% endblocktranslate %}
                       <img src="{% static "img/three-dots.svg" %}"
-                           title="{% blocktranslate count count=service.non_matched_projects_count %}…and {{ count }} more{% plural %}…and {{ count }} more{% endblocktranslate %}" />
+                           alt="{{ more_projects }}"
+                           title="{{ more_projects }}" />
                     </a>
                   {% endif %}
                   {% if service.pk in user_services %}

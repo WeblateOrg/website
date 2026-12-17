@@ -16,6 +16,8 @@ from playwright.sync_api import expect
 from weblate_web.categories import ServiceCategory
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.payments.models import Customer
+from weblate_web.tests_e2e.accessibility import assert_accessibility
+from weblate_web.tests_e2e.test_donation import log_in
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
@@ -26,9 +28,34 @@ pytestmark = [
 ]
 
 
+def check_mobile_payment(page: Page) -> None:
+    """Check accessible payment methods and renewal labels in both directions."""
+    checkout_url = page.url
+    viewport = page.viewport_size
+    assert viewport is not None
+    page.set_viewport_size({"width": 390, "height": 900})
+    for direction, url in (
+        ("ltr", checkout_url),
+        ("rtl", checkout_url.replace("/en/", "/ar/", 1)),
+    ):
+        page.goto(url)
+        expect(page.locator("html")).to_have_attribute("dir", direction)
+        options = page.locator(".payment-renewal-option")
+        expect(options.first).to_be_visible()
+        assert_accessibility(page, f"Mobile payment {direction}")
+        assert options.evaluate_all(
+            "options => options.every(option => "
+            "option.scrollHeight <= option.clientHeight && "
+            "option.scrollWidth <= option.clientWidth)"
+        )
+    page.set_viewport_size(viewport)
+    page.goto(checkout_url)
+
+
 class TestServicePurchase:  # pylint: disable=redefined-outer-name
     """Test suite for purchasing services."""
 
+    @pytest.mark.accessibility
     def test_anonymous_invoice_payment(self, page: Page) -> None:
         invoice = Invoice.objects.create(
             customer=Customer.objects.create(user_id=-1),
@@ -50,6 +77,7 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         button = page.get_by_role("button", name="Continue to payment")
         expect(button).to_be_visible()
         assert not invoice.draft_payment_set.exists()
+        assert_accessibility(page, "Invoice confirmation")
         page.screenshot(
             path="test-results/invoice-payment-confirmation.png", full_page=True
         )
@@ -57,7 +85,9 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         button.click()
         expect(page.get_by_role("heading", name="Payment Summary")).to_be_visible()
         assert invoice.draft_payment_set.count() == 1
+        assert_accessibility(page, "Invoice payment")
 
+    @pytest.mark.accessibility
     def test_price_calculator(self, page: Page, live_server):
         page.goto(f"{live_server.url}/en/hosting/")
         strings = page.locator("#calculator-strings")
@@ -71,6 +101,7 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
             "1,000 × (9 + 1) = 10,000"
         )
         expect(name).to_have_text("10k")
+        assert_accessibility(page, "Calculator result")
         expect(page.locator("#calculator-monthly")).to_have_text("€47")
         expect(page.locator("#calculator-yearly")).to_have_text("€470")
         expect(page.locator("#calculator-trial")).to_have_attribute(
@@ -110,6 +141,7 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
             strings.fill(invalid)
             expect(page.locator("#calculator-error")).to_be_visible()
             expect(page.locator("#calculator-result")).to_be_hidden()
+        assert_accessibility(page, "Calculator error")
         strings.fill("1000")
         for invalid in ("-1", "1.5", "9007199254740991"):
             languages.fill(invalid)
@@ -293,6 +325,7 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         # Check for common elements
         assert page.locator("h1").count() > 0
 
+    @pytest.mark.accessibility
     def test_full_purchase_flow(  # pylint: disable=redefined-outer-name
         self, page: Page, live_server, authenticated_user
     ):
@@ -304,14 +337,11 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         appears on the /user/ page.
         """
         # Step 1: Log in through the admin interface
-        page.goto(f"{live_server.url}/admin/login/")
-        page.fill('input[name="username"]', "testuser")
-        page.fill('input[name="password"]', "testpassword123")
-        page.click('input[type="submit"]')
-        page.wait_for_load_state("networkidle")
+        log_in(page, live_server)
 
         # Step 2: Confirm the selected plan before creating a payment.
         response = page.goto(f"{live_server.url}/en/subscription/new/?plan=basic")
+        assert_accessibility(page, "Confirm subscription")
         page.locator('input[value="Continue to payment"]').click()
         page.wait_for_load_state("networkidle")
 
@@ -326,6 +356,18 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         page.screenshot(
             path="test-results/purchase-flow-01-billing-form.png", full_page=True
         )
+
+        assert_accessibility(page, "Billing form")
+        # Exercise server-side validation even with native required fields.
+        page.locator(".payment-form form").evaluate("form => form.noValidate = true")
+        page.get_by_role("button", name="Save").click()
+        expect(page.locator("#id_name_error")).to_be_visible()
+        expect(page.locator("#id_name")).to_have_attribute("aria-invalid", "true")
+        expect(page.locator("#id_name")).to_have_accessible_description(
+            f"{page.locator('#id_name_helptext').inner_text()} "
+            f"{page.locator('#id_name_error').inner_text()}"
+        )
+        assert_accessibility(page, "Billing errors")
 
         # Step 3: Fill in billing information (required to proceed with payment)
         page.fill('input[name="name"]', "Test Company")
@@ -356,31 +398,16 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
             path="test-results/purchase-flow-03-payment-methods.png", full_page=True
         )
 
-        checkout_url = page.url
-        viewport = page.viewport_size
-        assert viewport is not None
-        page.set_viewport_size({"width": 390, "height": 900})
-        for direction, url in (
-            ("ltr", checkout_url),
-            ("rtl", checkout_url.replace("/en/", "/ar/", 1)),
-        ):
-            page.goto(url)
-            expect(page.locator("html")).to_have_attribute("dir", direction)
-            options = page.locator(".payment-renewal-option")
-            expect(options.first).to_be_visible()
-            assert options.evaluate_all(
-                "options => options.every(option => "
-                "option.scrollHeight <= option.clientHeight && "
-                "option.scrollWidth <= option.clientWidth)"
-            )
-        page.set_viewport_size(viewport)
-        page.goto(checkout_url)
+        assert_accessibility(page, "Payment methods")
+        check_mobile_payment(page)
 
         # Verify we're on the payment page with method selection
         assert page.locator("text=Payment Summary").is_visible()
 
         # Select the debug "Pay" method (auto-succeeds)
-        page.click('label[for="pay-pay"]')
+        method = page.locator("#pay-pay")
+        method.press("Space")
+        expect(method).to_be_checked()
         page.click('input[type="submit"].make-payment')
         page.wait_for_load_state("networkidle")
 
@@ -393,6 +420,7 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         assert "/user/" in page.url, f"Expected /user/ page, got: {page.url}"
 
         # Verify the service appears on the user page
+        assert_accessibility(page, "Purchased service")
         assert page.locator("text=My services").is_visible(), (
             "Purchased service should appear under 'My services' on /user/ page"
         )

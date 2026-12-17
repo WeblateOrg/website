@@ -2,8 +2,8 @@
 
 {% if object.image %}
   <div class="img">
-    <a href="{{ object.get_absolute_url }}">
-      <img src="{{ object.image.image.url }}" />
+    <a href="{{ object.get_absolute_url }}" lang="en" dir="ltr">
+      <img src="{{ object.image.image.url }}" alt="{{ object.title }}" />
     </a>
   </div>
 {% endif %}

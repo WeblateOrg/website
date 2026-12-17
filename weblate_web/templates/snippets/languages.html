@@ -1,11 +1,11 @@
 {% load i18n %}
 
 <div class="langs">
-  <a class="open-langs" href="#">
+  <button type="button" class="open-langs" aria-expanded="false">
     {% for lang in LANGUAGES %}
       {% if lang.0 == LANGUAGE_CODE %}{{ lang.1 }}{% endif %}
     {% endfor %}
-  </a>
+  </button>
 
   <div class="langs-list">
     {% for column in language_columns %}

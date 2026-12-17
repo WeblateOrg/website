@@ -19,6 +19,7 @@ from playwright.sync_api import expect
 
 from weblate_web.models import Package, Service
 from weblate_web.payments.models import Customer, Payment
+from weblate_web.tests_e2e.accessibility import assert_accessibility
 from weblate_web.tests_e2e.test_donation import log_in
 from weblate_web.utils import PAYMENTS_ORIGIN
 
@@ -35,6 +36,7 @@ pytestmark = [
 class TestCustomerManagement:  # pylint: disable=redefined-outer-name
     """Test suite for customer management features."""
 
+    @pytest.mark.accessibility
     def test_customer_can_view_profile(
         self, page: Page, live_server, authenticated_user
     ):
@@ -67,6 +69,7 @@ class TestCustomerManagement:  # pylint: disable=redefined-outer-name
         assert not page.locator("text=Server Error").is_visible()
 
         # Take screenshot of user profile page
+        assert_accessibility(page, "Account profile")
         page.screenshot(path="test-results/user-profile.png", full_page=True)
 
         # Verify we're on the user page (not redirected to login)
@@ -84,6 +87,7 @@ class TestServiceManagement:  # pylint: disable=redefined-outer-name
         "provisioned", [False, True], ids=["unprovisioned", "provisioned"]
     )
     @pytest.mark.parametrize("expired", [False, True], ids=["active", "expired"])
+    @pytest.mark.accessibility
     def test_backup_setup_guidance(  # ruff: ignore[too-many-parameters]
         self,
         page: Page,
@@ -151,6 +155,7 @@ class TestServiceManagement:  # pylint: disable=redefined-outer-name
         screenshot_dir.mkdir(exist_ok=True)
         state = "expired" if expired else "active"
         storage = "provisioned" if provisioned else "unprovisioned"
+        assert_accessibility(page, f"Backup setup {state} {storage} {width}")
         page.screenshot(
             path=str(screenshot_dir / f"backup-setup-{state}-{storage}-{width}.png"),
             full_page=True,

@@ -6,25 +6,19 @@ const ready = (callback) => {
   }
 };
 
-/* Actual table switching logic */
-function switchTabs(removal, enable) {
-  for (const child of document.querySelectorAll(removal)) {
-    child.classList.remove("current");
+function selectPricing(button) {
+  const dedicated = document.getElementById("dedicated-checkbox");
+  const tab = button.dataset.tab;
+  if (tab === "monthly") {
+    dedicated.checked = false;
   }
-  document.getElementById(enable).classList.add("current");
-}
-
-/* Generic tab toggling code */
-function tabToggle(targets, removal) {
-  for (const element of document.querySelectorAll(targets)) {
-    element.addEventListener("click", (e) => {
-      const tab = e.target.getAttribute("data-tab");
-      switchTabs(removal, tab);
-      e.target.classList.add("current");
-      if (tab === "monthly") {
-        document.getElementById("dedicated-checkbox").checked = false;
-      }
-    });
+  for (const option of button.parentElement.querySelectorAll("[data-tab]")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+  const selected = tab === "yearly" && dedicated.checked ? "dedicated" : tab;
+  const panel = document.getElementById(selected);
+  for (const item of panel.parentElement.querySelectorAll(".tab-content")) {
+    item.classList.toggle("current", item === panel);
   }
 }
 
@@ -85,55 +79,54 @@ ready(() => {
   }
 
   /* Mobile menu display */
-  document.querySelector(".menu-show").addEventListener("click", (e) => {
-    document.querySelector("body").classList.toggle("open-mobile");
-    document.querySelector(".mobile-menu").classList.toggle("is-visible");
-    e.preventDefault();
+  const menuButton = document.querySelector(".menu-show");
+  const menu = document.querySelector(".mobile-menu");
+  const showMenu = (expanded) => {
+    document.body.classList.toggle("open-mobile", expanded);
+    menu.classList.toggle("is-visible", expanded);
+    menuButton.setAttribute("aria-expanded", String(expanded));
+  };
+  menuButton.addEventListener("click", () => {
+    showMenu(menuButton.getAttribute("aria-expanded") !== "true");
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      menuButton.getAttribute("aria-expanded") === "true"
+    ) {
+      showMenu(false);
+      menuButton.focus();
+    }
   });
 
   /* Languages menu */
-  document.querySelector(".open-langs").addEventListener("click", (e) => {
-    const thisParent = e.target.parentElement;
-    const thisNext = e.target.nextElementSibling;
-    if (thisParent.classList.contains("opened")) {
-      thisParent.classList.remove("opened");
-      thisNext.style.opacity = "0";
-      setTimeout(() => {
-        thisNext.classList.toggle("is-visible");
-        thisNext.style.opacity = null;
-      }, 350);
-    } else {
-      thisNext.style.display = "block";
-      thisParent.classList.add("opened");
-      setTimeout(() => {
-        thisNext.classList.toggle("is-visible");
-        thisNext.style.display = null;
-      }, 20);
-    }
-    e.preventDefault();
-  });
-
-  /* Pricing tabs */
-  tabToggle("ul.pricing-tabs li", "ul.pricing-tabs li, .tab-content");
-
-  /* Yearly/monthly toggle */
-  tabToggle(
-    ".pricing-table-tabs-menu ul li",
-    ".pricing-table-tabs-menu ul li, .tab-content",
-  );
-  /* Dedicated hosting toggle */
-  for (const element of document.querySelectorAll("#dedicated-checkbox")) {
-    element.addEventListener("change", (e) => {
-      const yearlyPricing = document.getElementById("yearly-pricing");
-      if (e.target.checked) {
-        yearlyPricing.dispatchEvent(new Event("click"));
-        switchTabs(".pricing-table-tabs-menu ul li, .tab-content", "dedicated");
-      } else {
-        switchTabs(".pricing-table-tabs-menu ul li, .tab-content", "yearly");
+  for (const button of document.querySelectorAll(".open-langs")) {
+    const languages = button.parentElement;
+    const showLanguages = (expanded) => {
+      languages.classList.toggle("opened", expanded);
+      button.setAttribute("aria-expanded", String(expanded));
+    };
+    button.addEventListener("click", () => {
+      showLanguages(!languages.classList.contains("opened"));
+    });
+    languages.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && languages.classList.contains("opened")) {
+        event.stopPropagation();
+        showLanguages(false);
+        button.focus();
       }
-      yearlyPricing.classList.add("current");
     });
   }
+
+  /* Pricing tabs */
+  for (const button of document.querySelectorAll("[data-tab]")) {
+    button.addEventListener("click", () => selectPricing(button));
+  }
+  document
+    .getElementById("dedicated-checkbox")
+    ?.addEventListener("change", () => {
+      selectPricing(document.querySelector('[data-tab="yearly"]'));
+    });
   for (const element of document.querySelectorAll(".dedicated-toggle")) {
     element.addEventListener("click", (_e) => {
       for (const target of document.querySelectorAll(
@@ -183,6 +176,10 @@ ready(() => {
         e.preventDefault();
       });
     }
+    const rewardStatus = document.getElementById("reward-status");
+    const rewardLabel = rewardStatus.textContent;
+    const allRewards = document.getElementById("all-rewards");
+    let allAvailable = false;
     donateInput.addEventListener("change", (e) => {
       const amount = Number.parseInt(e.target.value, 10) || 0;
       let availableRewards = 0;
@@ -215,12 +212,12 @@ ready(() => {
       }
       selectReward(highest);
 
-      if (availableRewards === rewardCount) {
-        document.querySelector(".whoa").classList.add("is-visible");
-        document.querySelector(".nowhoa").classList.remove("is-visible");
-      } else {
-        document.querySelector(".whoa").classList.remove("is-visible");
-        document.querySelector(".nowhoa").classList.add("is-visible");
+      const available = availableRewards === rewardCount;
+      if (available !== allAvailable) {
+        allAvailable = available;
+        rewardStatus.replaceChildren(
+          available ? allRewards.content.cloneNode(true) : rewardLabel,
+        );
       }
     });
     donateInput.dispatchEvent(new Event("change"));

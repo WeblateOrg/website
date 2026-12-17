@@ -78,6 +78,7 @@ class DiscoveryVerificationTest(TestCase):
     def test_publish_with_matching_instance_proof(self) -> None:
         self.report_discovery(
             site_title="Example instance",
+            projects="3",
             public_projects=json.dumps(
                 [
                     {
@@ -104,6 +105,8 @@ class DiscoveryVerificationTest(TestCase):
         self.assertEqual(self.service.discovery_verified_url, self.site_url)
         response = self.client.get("/en/discover/")
         self.assertContains(response, "Example instance")
+        self.assertContains(response, 'alt="…and 2 more"')
+        self.assertContains(response, 'title="…and 2 more"')
         self.assertContains(response, f'href="{self.site_url}/projects/example/"')
         self.assertFalse(
             self.service.project_set.filter(name="Invalid project").exists()

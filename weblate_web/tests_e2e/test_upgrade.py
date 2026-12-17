@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from weblate_web.models import Package, Service
 from weblate_web.payments.models import Customer, Payment
+from weblate_web.tests_e2e.accessibility import assert_accessibility
 from weblate_web.tests_e2e.test_donation import (
     assert_no_server_error,
     complete_debug_payment,
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from weblate_web.models import Subscription
 
 pytestmark = [
+    pytest.mark.accessibility,
     pytest.mark.django_db,
     pytest.mark.usefixtures("e2e_setup"),
 ]
@@ -104,10 +106,12 @@ class TestSubscriptionUpgradeFlow:  # pylint: disable=redefined-outer-name
         assert response is not None
         assert response.ok, f"User page returned status {response.status}"
         assert_no_server_error(page)
+        assert_accessibility(page, "Support upgrade")
         page.screenshot(path="test-results/upgrade-support-options.png", full_page=True)
         assert page.locator("text=Upgrade to Weblate premium").is_visible()
 
         submit_upgrade(page, "premium")
+        assert_accessibility(page, "Support upgrade payment")
         page.screenshot(path="test-results/upgrade-support-payment.png", full_page=True)
         assert page.locator("text=Payment Summary").is_visible()
         complete_debug_payment(page)
@@ -132,6 +136,7 @@ class TestSubscriptionUpgradeFlow:  # pylint: disable=redefined-outer-name
         assert response is not None
         assert response.ok, f"User page returned status {response.status}"
         assert_no_server_error(page)
+        assert_accessibility(page, "Hosted upgrade")
         page.screenshot(path="test-results/upgrade-hosted-options.png", full_page=True)
         assert page.get_by_role("link", name="Change plan").get_attribute("href") == (
             "https://hosted.weblate.org/create/billing/?billing=42&upgrade=1"
