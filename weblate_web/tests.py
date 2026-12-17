@@ -934,6 +934,12 @@ class ViewTestCase(PostTestCase):
         self.assertRedirects(response, "/.well-known/security.txt", status_code=301)
         self.assertContains(response, "https://hackerone.com/weblate")
 
+    def test_accesslint_verify(self) -> None:
+        response = self.client.get("/.well-known/accesslint-verify")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/plain")
+        self.assertEqual(response.content.strip(), b"D2ifmEaL8T8EpoTJnees2AzK")
+
     def test_robots_txt_content_signals(self) -> None:
         response = self.client.get("/robots.txt")
 
