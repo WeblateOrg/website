@@ -227,6 +227,31 @@ def unchanged_plan(
     return None if changed else previous.slug
 
 
+def invoice_period(invoice: Row, start: date, end: date, periods: set[str]) -> str:
+    """Recognize both inclusive end dates used by Hosted for a full period."""
+    expected = {}
+    for code, months in (("m", 1), ("y", 12)):
+        anniversary = start + relativedelta(months=months)
+        # Hosted cf9bcf43 started subtracting a day in February 2019.
+        expected[code] = (anniversary - timedelta(days=1), anniversary)
+    period = next((code for code, dates in expected.items() if end in dates), None)
+    if not period or periods - {period} or invoice["amount"] < 0:
+        raise Review(
+            "conflicting_period",
+            invoice=invoice["id"],
+            start=start.isoformat(),
+            end=end.isoformat(),
+            expected_ends={
+                code: [day.isoformat() for day in dates]
+                for code, dates in expected.items()
+            },
+            periods=sorted(periods),
+            derived=period,
+            negative_amount=invoice["amount"] < 0,
+        )
+    return period
+
+
 def resolve_purchase(
     invoice: Row,
     payment: Payment | None,
@@ -236,7 +261,7 @@ def resolve_purchase(
 ) -> Purchase:
     zone = inventory.zone
     start = date.fromisoformat(invoice["start"])
-    stop = date.fromisoformat(invoice["end"]) + timedelta(days=1)
+    end = date.fromisoformat(invoice["end"])
     key = str(payment.pk) if payment else None
     records = plan_events(events, key, start, zone)
     extra = payment.extra if payment else {}
@@ -260,21 +285,7 @@ def resolve_purchase(
             payment=key,
         )
     periods = {record["period"] for record in [*records, extra] if record.get("period")}
-    period = next(
-        (
-            code
-            for code, months in (("m", 1), ("y", 12))
-            if start + relativedelta(months=months) == stop
-        ),
-        None,
-    )
-    if not period or periods - {period}:
-        raise Review(
-            "conflicting_period",
-            invoice=invoice["id"],
-            periods=sorted(periods),
-            derived=period,
-        )
+    period = invoice_period(invoice, start, end, periods)
     try:
         name = hosted_plan_to_package(slug, period)
     except ValueError as exc:
@@ -289,7 +300,7 @@ def resolve_purchase(
     return Purchase(
         invoice["id"],
         starts_at,
-        midnight(stop, zone),
+        midnight(end + timedelta(days=1), zone),
         slug,
         period,
         package,
@@ -313,8 +324,6 @@ def purchases(
         purchase = resolve_purchase(
             invoice, payment, row["events"], inventory, result[-1] if result else None
         )
-        if invoice["amount"] < 0:
-            raise Review("conflicting_period", invoice=purchase.invoice)
         if payment and payment.repeat_id:
             root = payments[payment.repeat_id]
             period = root.recurring_period_for_settlement or root.extra.get("period")
