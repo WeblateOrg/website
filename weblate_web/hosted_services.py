@@ -58,7 +58,7 @@ class HostedSnapshot:
     timestamp: datetime
     payment_ids: list[UUID]
     administrators: list[str]
-    metadata: dict[str, str | bool]
+    metadata: dict[str, str | bool | int]
     usage: dict[str, int]
     version: str
     registration: str
@@ -165,6 +165,15 @@ def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
             "plan": plan,
             "state": state,
             "payment_mode": mode,
+            **(
+                {
+                    "website_checkout_service": read_counter(
+                        payload["website_checkout_service"], minimum=1
+                    )
+                }
+                if "website_checkout_service" in payload
+                else {}
+            ),
             "paid": paid,
         },
         usage={field: read_counter(usage[field]) for field in USAGE_FIELDS},

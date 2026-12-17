@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% load i18n prices %}
+
+{% block title %}
+  {% translate "Hosted Weblate subscription" %}
+{% endblock title %}
+
+{% block content %}
+  <section class="content">
+    <div class="row">
+      <div class="wrap">
+        <h1 class="section-title min-m">{{ service.hosted_snapshot.workspace_name|default:service.site_title }}</h1>
+        <div class="payment-form hosted-checkout">
+          <h2>{% translate "Hosted Weblate subscription" %}</h2>
+          <p>{% blocktranslate with plan=service.hosted_snapshot.plan billing=service.hosted_billing %}Hosted billing #{{ billing }} · Current plan {{ plan }}{% endblocktranslate %}</p>
+          {% for period in periods %}
+            <p>{% blocktranslate with package=period.package end=period.until %}{{ package }} applies until {{ end }}{% endblocktranslate %}</p>
+          {% endfor %}
+          {% if subscription %}
+            <p>{% blocktranslate with end=subscription.expires package=subscription.package %}Purchased coverage ends on {{ end }} · {{ package }}{% endblocktranslate %}</p>
+          {% endif %}
+          {% if service.customer.discount %}
+            <p>{% blocktranslate with discount=service.customer.discount.percents %}Your customer discount is {{ discount }}%.{% endblocktranslate %}</p>
+          {% endif %}
+          {% if payment %}
+            {% if payment.state == payment.NEW %}
+              <a class="button" href="{{ payment.get_absolute_url }}">{% translate "Continue to payment" %}</a>
+              {% if not payment.backend and not invoice.is_final and not invoice.is_proforma %}
+                <form method="post">
+                  {% csrf_token %}
+                  <button class="link"
+                          name="cancel_draft"
+                          value="{{ payment.pk }}"
+                          type="submit">{% translate "Cancel this purchase" %}</button>
+                </form>
+              {% endif %}
+            {% elif payment.details.hosted_checkout_review %}
+              <p>{% translate "Your payment was received and requires manual review." %}</p>
+            {% else %}
+              <p>{% translate "Your payment is awaiting processing." %}</p>
+            {% endif %}
+          {% elif invoice %}
+            {% if invoice.get_payment_url %}
+              <a class="button" href="{{ invoice.get_payment_url }}">{% translate "Pay invoice" %}</a>
+            {% else %}
+              <p>{% translate "Please settle the outstanding invoice before changing your subscription." %}</p>
+            {% endif %}
+          {% elif offers %}
+            <p>{% translate "Prices exclude VAT and customer discounts. The payment page shows the final total." %}</p>
+            {% for offer in offers %}
+              <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="version" value="{{ version }}">
+                <p id="offer-{{ offer.package.pk }}">
+                  <strong>{{ offer.package.verbose }}</strong>
+                  <br />
+                  {% if offer.upgrade %}
+                    {% blocktranslate with end=subscription.expires|date %}Upgrade for the remaining period ending {{ end }}{% endblocktranslate %}
+                  {% else %}
+                    {% blocktranslate with start=offer.start|date %}Effective {{ start }}{% endblocktranslate %}
+                  {% endif %}
+                </p>
+                <strong id="price-{{ offer.package.pk }}">{{ offer.price|price_format }}</strong>
+                <button aria-describedby="offer-{{ offer.package.pk }} price-{{ offer.package.pk }}"
+                        class="button small inline"
+                        type="submit"
+                        name="plan"
+                        value="{{ offer.package.name }}">{{ offer.action }}</button>
+              </form>
+            {% endfor %}
+            {% if subscription.can_request_invoice %}
+              <a href="{% url 'subscription-invoice-request' subscription.pk %}">{% translate "Request an invoice" %}</a>
+            {% endif %}
+          {% else %}
+            <p>{% translate "Checkout is temporarily unavailable. Please contact customer care." %}</p>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </section>
+{% endblock content %}

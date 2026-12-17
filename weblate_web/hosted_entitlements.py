@@ -22,6 +22,7 @@ from django.utils import timezone
 from weblate_web.categories import ServiceCategory
 from weblate_web.models import (
     ExternalSyncState,
+    HostedCheckoutActivation,
     HostedPlanPeriod,
     Package,
     Service,
@@ -202,11 +203,16 @@ def enabled(service_id: int, billing: int | None) -> bool:
     )
 
 
-def legacy_renewal_blocked(service_id: int | None, billing: int) -> bool:
+def legacy_renewal_blocked(
+    service_id: int | None, billing: int, *, reconstruction: bool = False
+) -> bool:
     """Only locally managed billings can settle a legacy CRM renewal."""
     # A missing acknowledgement can mean Hosted already applied a snapshot.
     # Retain this protection across retries, subsequent revisions and pauses.
-    if Publication.objects.filter(pk=billing).exists():
+    if (
+        HostedCheckoutActivation.objects.filter(billing=billing).exists()
+        or Publication.objects.filter(pk=billing).exists()
+    ):
         return True
     service = (
         Service.objects.filter(hosted_billing=billing).only("hosted_snapshot").first()
@@ -216,6 +222,10 @@ def legacy_renewal_blocked(service_id: int | None, billing: int) -> bool:
         return service_id is not None
     return (
         (service_id is not None and service_id != service.pk)
+        or (
+            not reconstruction and "website_checkout_service" in service.hosted_snapshot
+        )
+        or HostedCheckoutActivation.objects.filter(service=service).exists()
         or enabled(service.pk, billing)
         or service.hosted_snapshot.get("payment_mode") == "external"
     )
@@ -227,6 +237,21 @@ def reconciliation_target(
     """Keep live reconciliation and its read-only preview in agreement."""
     if publication and publication.status == "conflict":
         return Outcome("conflict", publication.diagnostic)
+    reservation = service.hosted_snapshot.get("website_checkout_service")
+    activation = HostedCheckoutActivation.objects.filter(
+        Q(service=service) | Q(billing=service.hosted_billing)
+    ).first()
+    if reservation is not None and (reservation != service.pk or not activation):
+        return Outcome("conflict", "checkout_reservation")
+    missing_lock = (
+        not reservation and service.hosted_snapshot.get("payment_mode") != "external"
+    )
+    if activation and (
+        not activation.matches(service)
+        or missing_lock
+        or (publication and publication.service_id != service.pk)
+    ):
+        return Outcome("conflict", "checkout_authority")
     result = calculate_entitlement(service, timezone.now(), publication)
     if not isinstance(result, Outcome):
         return result

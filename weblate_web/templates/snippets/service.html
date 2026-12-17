@@ -227,10 +227,19 @@
     <div class="form-line service-text-formatting">
       <div class="line-left">{% translate "Billing" %}</div>
       <div class="line-right">
-        <a class="button small inline"
-           href="https://hosted.weblate.org/billing/{{ service.hosted_billing }}/">{% translate "Manage Hosted payments" %}</a>
-        <a class="button small inline"
-           href="https://hosted.weblate.org/create/billing/?billing={{ service.hosted_billing }}&amp;upgrade=1">{% translate "Change plan" %}</a>
+        {% with state=service.hosted_checkout_state %}
+          {% if state == "local" %}
+            <a class="button small inline"
+               href="https://hosted.weblate.org/billing/{{ service.hosted_billing }}/">{% translate "Manage Hosted payments" %}</a>
+            <a class="button small inline"
+               href="https://hosted.weblate.org/create/billing/?billing={{ service.hosted_billing }}&amp;upgrade=1">{% translate "Change plan" %}</a>
+          {% elif state == "external" or state == "reserved" %}
+            <a class="button small inline"
+               href="{% url 'subscription-hosted' service.hosted_billing %}">{% translate "Manage subscription" %}</a>
+          {% else %}
+            {% translate "Checkout is temporarily unavailable." %}
+          {% endif %}
+        {% endwith %}
       </div>
       <div class="clear"></div>
     </div>

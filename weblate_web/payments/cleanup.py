@@ -142,11 +142,12 @@ def legacy_settlement(payment: Payment) -> bool:
 
 def settlement_hold(payment: Payment, *, recheck_missing: bool = False) -> str:
     if payment.state == Payment.ACCEPTED:
-        return (
-            "Reconcile Hosted payment manually"
-            if payment.extra.get("hosted_reconciliation_required") is True
-            else "Await settlement"
-        )
+        status = "Await settlement"
+        if payment.details.get("hosted_checkout_review"):
+            status = "Reconcile website Hosted checkout manually"
+        elif payment.extra.get("hosted_reconciliation_required") is True:
+            status = "Reconcile Hosted payment manually"
+        return status
     if legacy_settlement(payment):
         return "Review settlement"
     received = any(

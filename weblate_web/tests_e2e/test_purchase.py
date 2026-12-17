@@ -9,15 +9,24 @@ Tests cover:
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import pytest
+from django.utils import timezone
 from playwright.sync_api import expect
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.models import (
+    HostedCheckoutActivation,
+    HostedEntitlementPublication,
+    Service,
+    Subscription,
+)
 from weblate_web.payments.models import Customer
 from weblate_web.tests_e2e.accessibility import assert_accessibility
 from weblate_web.tests_e2e.test_donation import log_in
+from weblate_web.utils import HOSTED_ORIGIN
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
@@ -424,3 +433,70 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         assert page.locator("text=My services").is_visible(), (
             "Purchased service should appear under 'My services' on /user/ page"
         )
+
+    def test_reserved_hosted_checkout(
+        self, page: Page, live_server, authenticated_user, settings
+    ):
+        customer = Customer.objects.create(
+            origin=HOSTED_ORIGIN,
+            user_id=-1,
+            name="Example",
+            address="123 Test Street",
+            city="Test City",
+            country="CZ",
+            postcode="12345",
+        )
+        customer.owners.add(authenticated_user)
+        workspace = UUID(int=42)
+        service = Service.objects.create(
+            customer=customer,
+            hosted_billing=42,
+            site_title="Hosted sandbox",
+            hosted_snapshot_at=timezone.now(),
+        )
+        service.hosted_snapshot = {
+            "workspace_name": service.site_title,
+            "workspace_id": str(workspace),
+            "plan": "40k",
+            "state": "trial",
+            "payment_mode": "local",
+            "website_checkout_service": service.pk,
+        }
+        service.save()
+        HostedCheckoutActivation.objects.create(
+            service=service,
+            customer_id=customer.pk,
+            billing=42,
+            workspace_id=workspace,
+            reason="Browser test",
+            evidence={"first_purchase": True, "state": "trial", "plan": "40k"},
+        )
+        settings.HOSTED_ENTITLEMENTS_ENABLED = True
+        settings.HOSTED_CHECKOUT_ENABLED = True
+        settings.HOSTED_ENTITLEMENTS_ALLOWLIST = {(service.pk, 42)}
+        settings.HOSTED_CHECKOUT_ALLOWLIST = {(service.pk, 42)}
+        log_in(page, live_server)
+        for locale, width in (("ar", 390), ("en", 1280)):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.goto(f"{live_server.url}/{locale}/subscription/hosted/42/")
+            expect(page.get_by_role("heading", name="Hosted sandbox")).to_be_visible()
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+        page.locator('button[value="hosted:40k-m"]').click()
+        expect(page.locator(".payment-renewal-option")).to_have_count(0)
+        page.locator("#pay-pay").press("Space")
+        page.click('input[type="submit"].make-payment')
+        page.wait_for_url("**/en/user/")
+        assert (
+            Subscription.operational.get(service=service).package.name == "hosted:40k-m"
+        )
+        publication = HostedEntitlementPublication.objects.get()
+        publication.status = "acknowledged"
+        publication.acknowledged_revision = publication.revision
+        publication.save()
+        service.hosted_snapshot.update(payment_mode="external", state="active")
+        service.save(update_fields=["hosted_snapshot"])
+        page.goto(f"{live_server.url}/en/subscription/hosted/42/")
+        expect(page.get_by_role("button", name="Renew", exact=True)).to_be_visible()
+        page.screenshot(path="test-results/hosted-manual-renewal.png", full_page=True)

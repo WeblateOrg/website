@@ -6,8 +6,9 @@ salt="weblate.hosted")`. Sign each delivery no more than five minutes
 before sending it.
 
 Every snapshot, including a deletion, requires all fields in this example.
-Two additional fields are optional: `registration` defaults to `"create"` and
-`deleted` defaults to `false`. A deletion must explicitly select
+Optional fields include `registration` (default `"create"`), `deleted`
+(default `false`) and `website_checkout_service` (omit unless reserved,
+see step 06). A deletion must explicitly select
 `"existing"` or `"if_present"` and send the full snapshot with `state` set to
 `"terminated"`, `paid` set to `false`, and an empty administrator list.
 
@@ -252,7 +253,7 @@ alone. Hosted user sync or login can apply a pending grant as soon as the
 identity is known. Each newer accepted snapshot also retries pending grants.
 Users manage access in Hosted workspace settings.
 Customer owners can download invoices and DPAs on the website. Self-service
-plan and renewal controls remain on Hosted during this transition. CRM staff
+plan and renewal controls remain on Hosted until step 06 activation. CRM staff
 can issue renewal invoices under the conditions below.
 
 ## Hosted checkout integration (step 03b)
@@ -679,7 +680,7 @@ in the report. Application saves the approval in reconstruction evidence.
 Subsequent verification and reruns reuse it without the file.
 
 `retain` preserves an existing 50% discount. `apply_at_transfer` records a
-50% discount due when billing authority moves to the website. Neither
+50% discount that an operator must resolve before activation. Neither
 action changes live pricing, payments or invoices. Check the recorded
 approvals before transferring authority. Mixed history and price differences
 remain visible in the report. When retaining an existing 50% discount,
@@ -794,15 +795,19 @@ authorized website service.
 
 **Use test billings only.** The first accepted entitlement switches Hosted to
 external payment mode. Hosted then blocks checkout and automatic renewals.
-Website checkout still redirects to Hosted and the website skips these
-subscriptions during automatic renewal. Production conversion must wait for
-website checkout, manual renewals and recurring payments to work end to end.
+Step 06 enables manual checkout only for explicitly activated pairs.
+Website automatic renewal still skips these subscriptions. Production
+conversion must wait for recurring billing and cancellation migration in step 07.
 
 Keep the defaults in production. Hosted has `PAYMENT_ENTITLEMENT_ENABLED=False`.
 The website has `HOSTED_ENTITLEMENTS_ENABLED=False` and an empty
 `HOSTED_ENTITLEMENTS_ALLOWLIST`.
 
 ### Test activation and pause
+
+This procedure tests entitlement delivery alone. For step 06, **reserve and
+activate before enabling publication**. Already transferred test pairs cannot
+use the local reconstruction procedure. Use a fresh test workspace.
 
 1. Apply website migrations, deploy the Hosted receiver and configure the same
    `PAYMENT_SECRET` on both systems. Enable `PAYMENT_ENTITLEMENT_ENABLED` on
@@ -954,6 +959,157 @@ minutes.
 The command finishes processing other services and exits nonzero for
 ambiguous or unmapped subscriptions, conflicts and delivery failures,
 including scheduled retries.
+
+## Website checkout and manual subscriptions (step 06)
+
+**Test workspaces only.** Deploy the migration and website code with
+`HOSTED_CHECKOUT_ENABLED = False` and `HOSTED_CHECKOUT_ALLOWLIST = set()`.
+These settings are independent of publication. No migration activates a
+service. Customer origin alone never authorizes checkout.
+
+### Required Hosted integration
+
+Deploy these changes in WeblateOrg/hosted before authorizing any pair.
+
+- Reserve an individual billing for the website service ID returned by
+  `/api/hosted/`. For a deferred workspace, synchronously register the complete
+  snapshot first. Lock the billing when reserving and when checking for a
+  local purchase, plan change, repeat or payment settlement. Persist the
+  reservation across restarts. Stop local checkout and repeats, including
+  queued work, and hold late legacy payments for reconciliation. Leave
+  `payment_mode`, trial dates, Libre access and paid coverage unchanged.
+- Include `"website_checkout_service": 123` in every signed snapshot while
+  reserved. Use a positive JSON integer, the website service primary key.
+  Omit the field when unreserved. A different ID or missing reservation
+  cannot authorize a first purchase. Do not release the reservation before
+  the first entitlement is applied and external mode is durable. Verify
+  the reserved service ID against the incoming entitlement under the
+  billing lock. Send a newer full snapshot immediately after applying it.
+  The existing version 1 entitlement request and response remain unchanged.
+- Exclude payments with `extra["hosted_checkout"] is True` from Hosted's
+  origin-based accepted and rejected payment jobs, browser returns, direct
+  settlement, payment evidence and version 3 outstanding inventory. Do not
+  add them to Hosted billing payment lists or recurring pointers. Reject
+  conflicting routing markers for manual review.
+- Link authorized billing administrators to
+  `https://weblate.org/en/subscription/hosted/42/` (replace the locale and
+  billing ID). Use the configured website host in tests. Show a paused
+  state during transition. Never route external billings to local checkout.
+  The website requires sign-in and current customer ownership. GET is
+  read-only. Actions use CSRF-protected website forms.
+- No WeblateOrg/weblate core change is expected. Verify trial expiry,
+  Libre access, paid expiry and grace in the coordinated test.
+
+### Activate a test workspace
+
+1. Deploy all website workers and apply migrations. Run `./manage.py sync_packages`.
+   Enable the test Hosted receiver and configure the shared secret and
+   `HOSTED_ENTITLEMENTS_API`. Leave the target pair out of both website
+   allowlists. Confirm the workspace exists and compare its UUID, service,
+   billing, customer and owners. Disable pre-cutover compatibility.
+
+2. Reserve the billing on Hosted, synchronize it and wait for acknowledgement.
+   Verify the signed reservation on the website. Drain previous obligations,
+   review open quotes and reconcile pending payments and unpaid invoices.
+   Export a fresh, trusted, complete version 1 subscription inventory while
+   local billing is locked. Use the private export procedure in step 05b.
+
+3. For commercial history, run step 05b apply and verify. Require
+   `synchronized` with no blocking findings. Check periods, recurring source,
+   effective tier, previous transfers and discounts. For an unpaid trial,
+   Libre or eligible terminated workspace, require verified empty commercial
+   history. Do not create a placeholder subscription or publish a free plan.
+
+4. Preview the transition and repeat with `--apply` after reviewing the result.
+
+   ```sh
+   ./manage.py activate_hosted_checkout --service 123 --billing 42 \
+     --hosted-inventory hosted-subscriptions.json --reason "Step 06 sandbox"
+   ./manage.py activate_hosted_checkout --service 123 --billing 42 \
+     --hosted-inventory hosted-subscriptions.json --reason "Step 06 sandbox" --apply
+   ```
+
+   Use `--format=json` for private machine-readable output. Expect
+   `would_activate`, then `activated`. Repeating a completed activation returns
+   `already_activated`. `HostedCheckoutActivation` records the service, billing,
+   customer and workspace IDs, activation time and reason. Its evidence includes
+   the inventory generation and snapshot timestamps, subscription IDs, plan,
+   state, first-purchase flag, entitlement and discount results. Keep the
+   original inventory export privately for audit. The website does not store
+   the full export.
+   Verified subscriptions become operational in place. Reconstruction
+   evidence remains frozen, including the original recurring authorization.
+   A failed activation rolls back. Other imports remain isolated.
+
+5. Enable publication for the exact pair and run the existing entitlement
+   workers. For commercial history, reconcile and confirm the acknowledged
+   revision, matching current plan and incoming external snapshot. With no
+   subscription, `missing` is expected until the first purchase settles.
+
+   ```python
+   HOSTED_ENTITLEMENTS_ENABLED = True
+   HOSTED_ENTITLEMENTS_ALLOWLIST = {(123, 42)}
+   HOSTED_CHECKOUT_ENABLED = True
+   HOSTED_CHECKOUT_ALLOWLIST = {(123, 42)}
+   ```
+
+   Enable the checkout settings last. A local unreserved billing keeps
+   Hosted checkout. A reserved, verified unpaid workspace can purchase
+   without a prior entitlement. Only a paid entitlement changes its mode.
+   Incomplete transfers, missing associations, conflicts, deleted workspaces
+   and paused external pairs have no checkout fallback.
+
+6. Test monthly and yearly purchases, renewal, an upgrade, a scheduled
+   downgrade and invoice payment. Compare invoice items, the subscription
+   start and exclusive expiration, future package boundaries, publication
+   revision and Hosted limits. Verify customer access and invoice downloads
+   after a pause. Confirm no repeat, expiry email or CRM follow-up was created.
+
+### Correct a discount before activation
+
+Activation never writes customer discounts. `apply_at_transfer` blocks the
+command. Review every service on the customer and correct the discount
+manually only if it applies to the whole customer. For a saved approval,
+supply a replacement step 05b approval with only `current_percent` changed
+from 0 to 50. Export again, rerun reconstruction with `--discount-approvals`
+and `--apply`, then verify without the approval file. Require `retain`.
+The original is retained as `previous_discount_approval`. A changed payer,
+plan, service or unrelated subscription requires separate review. Never edit
+historical payments or prices to make a review pass.
+
+### Payment ownership, recovery and pause
+
+Website invoices and their payments carry `hosted_checkout: true`,
+`hosted_billing`, `service`, the target package, purchased dates and the
+subscription state used for pricing. They retain the ordinary website
+`subscription` (package name or subscription ID) or `subscription_upgrade`
+and `package` keys. They have no `billing` key and no recurring instruction.
+The presence of `Payment.extra["billing"]` continues to route legacy payments
+to Hosted. Keep using the step 03b reconciliation procedure for those.
+
+Run `./manage.py process_payments` and both entitlement reconciliation jobs.
+A pending payment grants nothing. The owner can cancel an unstarted draft
+or resume the existing payment. A successful settlement commits once,
+then queues publication. A receiver outage cannot undo that settlement.
+Inspect the publication and use the retry procedure above. Do not create
+another payment because delivery failed.
+
+For late or inconsistent receipts, inspect accepted payments with
+`details["hosted_checkout_review"]` and compare the payment, original and
+final invoices, provider reference, service, authority and purchased periods.
+The worker skips held payments. After an operator resolves the discrepancy,
+retain the review evidence and clear only that hold under a payment row lock
+before rerunning the worker. If the purchase is superseded, reconcile or
+refund it manually. Never force coverage by marking a payment processed.
+
+To stop new purchases, remove the checkout pair or disable checkout on all
+website workers. Keep publication enabled for valid in-flight settlements.
+Pauses do not undo a provider request or an accepted entitlement. If authority
+is inconsistent, also pause publication and compare both systems before
+resuming. Preserve the Hosted lock, activation and revision history. Never
+restore local checkout by deleting records. Production rollout still requires
+step 07, reviewed financial obligations, coordinated integration tests and
+explicit operator approval.
 
 ## Hosted plan and package mapping
 

@@ -65,6 +65,7 @@ from django.views.generic.dates import ArchiveIndexView
 from django.views.generic.detail import SingleObjectMixin
 from django.views.generic.edit import FormView, UpdateView
 
+from weblate_web import hosted_checkout
 from weblate_web.activity import record_activity
 from weblate_web.categories import ServiceCategory
 from weblate_web.conference_donations import (
@@ -120,6 +121,7 @@ from weblate_web.models import (
     process_donation,
     process_subscription,
 )
+from weblate_web.models import process_payment as settle_payment
 from weblate_web.packages import (
     DEDICATED_LIMIT,
     DEDICATED_PREFIX,
@@ -455,6 +457,8 @@ class PaymentObjectMixin(SingleObjectMixin):
 
 
 def requires_hosted_owner(payment: Payment) -> bool:
+    if hosted_checkout.marked(payment):
+        return True
     if (
         payment.customer.origin != HOSTED_ORIGIN
         or str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS
@@ -513,6 +517,22 @@ class PaymentView(FormView, PaymentObjectMixin):
         return redirect("home")
 
     def redirect_origin(self) -> HttpResponse:
+        if hosted_checkout.marked(self.object):
+            if self.object.state == Payment.ACCEPTED:
+                settle_payment(self.object)
+                self.object.refresh_from_db()
+            if self.object.details.get("hosted_checkout_review"):
+                messages.warning(
+                    self.request,
+                    gettext("Your payment was received and requires manual review."),
+                )
+            elif self.object.state == Payment.PROCESSED:
+                messages.success(
+                    self.request, gettext("Thank you for your subscription.")
+                )
+            else:
+                messages.info(self.request, gettext("The payment was not completed."))
+            return redirect("user")
         if self.object.state == Payment.CANCELLED:
             return self.redirect_cancelled_payment()
         if (
@@ -533,6 +553,9 @@ class PaymentView(FormView, PaymentObjectMixin):
                     ),
                 )
             return redirect("user")
+        return self.redirect_customer_origin()
+
+    def redirect_customer_origin(self) -> HttpResponse:
         if self.object.customer.origin in {PAYMENTS_ORIGIN, AUTO_ORIGIN}:
             return HttpResponseRedirect(
                 f"{reverse('donate-process')}?payment={self.object.pk}"
@@ -955,6 +978,10 @@ class CompleteView(PaymentView):
         with transaction.atomic():
             self.object = self.get_object()
 
+            if hosted_checkout.marked(self.object) and not owns_payment_customer(
+                self.object, request.user
+            ):
+                raise PermissionDenied
             # User should choose method for new payment
             if self.object.state == Payment.NEW or (
                 self.object.state == Payment.CANCELLED and not self.object.backend
@@ -1060,6 +1087,10 @@ def process_payment(request):
     except (KeyError, Payment.DoesNotExist):
         return redirect(reverse("user"))
 
+    if hosted_checkout.marked(payment):
+        if payment.state == Payment.ACCEPTED:
+            settle_payment(payment)
+        return redirect("user")
     # Create donation
     if payment.state in {Payment.NEW, Payment.PENDING}:
         messages.error(request, gettext("Payment not yet processed, please retry."))
@@ -1417,9 +1448,7 @@ def subscription_disable_repeat(request, pk):
         Subscription, pk=pk, service__customer__owners=request.user
     )
     if subscription.service.is_hosted_workspace:
-        return redirect(
-            f"https://hosted.weblate.org/billing/{subscription.service.hosted_billing}/"
-        )
+        return hosted_destination(subscription.service)
     payment = subscription.payment_obj
     payment.recurring = ""
     payment.save()
@@ -1532,9 +1561,9 @@ def subscription_invoice_request(request: AuthenticatedHttpRequest, pk: int):
         service__customer__owners=request.user,
     )
     if subscription.service.is_hosted_workspace:
-        return redirect(
-            f"https://hosted.weblate.org/billing/{subscription.service.hosted_billing}/"
-        )
+        decision = hosted_checkout.authority(subscription.service)
+        if not decision.available or decision.subscription != subscription:
+            return hosted_destination(subscription.service)
     if not subscription.can_request_invoice():
         raise Http404
     form = InvoiceRequestForm(request.POST if request.method == "POST" else None)
@@ -1591,9 +1620,7 @@ def subscription_pay(request, pk):
         Subscription, pk=pk, service__customer__owners=request.user
     )
     if subscription.service.is_hosted_workspace:
-        return redirect(
-            f"https://hosted.weblate.org/billing/{subscription.service.hosted_billing}/"
-        )
+        return hosted_destination(subscription.service)
     renewal_invoices = list(subscription.get_renewal_invoices())
     if any(not invoice.can_be_paid() for invoice in renewal_invoices):
         messages.info(
@@ -1634,9 +1661,7 @@ def subscription_upgrade(request, pk):
         Subscription, pk=pk, service__customer__owners=request.user
     )
     if subscription.service.is_hosted_workspace:
-        return redirect(
-            f"https://hosted.weblate.org/billing/{subscription.service.hosted_billing}/"
-        )
+        return hosted_destination(subscription.service)
     package = None
     if package_name := request.POST.get("package"):
         package = Package.objects.filter(name=package_name).first()
@@ -1719,7 +1744,7 @@ def subscription_new(request):
         service = None
 
     if service is not None and service.is_hosted_workspace:
-        return redirect(f"https://hosted.weblate.org/billing/{service.hosted_billing}/")
+        return hosted_destination(service)
 
     if request.method == "GET":
         return render(
@@ -2003,3 +2028,119 @@ def conference_donation(
             extra={"category": "donate"},
         )
     return redirect(payment.get_absolute_url())
+
+
+def hosted_destination(service: Service) -> HttpResponse:
+    if service.hosted_checkout_state == "local":
+        return redirect(f"https://hosted.weblate.org/billing/{service.hosted_billing}/")
+    return redirect("subscription-hosted", billing=service.hosted_billing)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@transaction.atomic
+def subscription_hosted(
+    request: AuthenticatedHttpRequest, billing: int
+) -> HttpResponse:
+    if request.method == "POST" and "cancel_draft" in request.POST:
+        return cancel_hosted_draft(request, billing)
+    service = get_object_or_404(
+        Service.objects.select_for_update()
+        if request.method == "POST"
+        else Service.objects.all(),
+        hosted_billing=billing,
+        customer__owners=request.user,
+    )
+    decision = hosted_checkout.authority(service)
+    if decision.state == "local":
+        return hosted_destination(service)
+    context: dict[str, object] = {
+        "service": service,
+        "subscription": decision.subscription,
+    }
+    if decision.subscription and decision.subscription.enabled:
+        context["periods"] = (
+            decision.subscription.hostedplanperiod_set.filter(until__gt=timezone.now())
+            .select_related("package")
+            .order_by("until")
+        )
+    template = "subscription/hosted.html"
+    outstanding = hosted_checkout.checkout_obligations(service, decision)
+    if outstanding is None:
+        return render(request, template, context)
+    invoice, payment = outstanding
+    if payment or invoice:
+        if payment and request.method == "POST" and payment.state == Payment.NEW:
+            return redirect(payment)
+        context.update(invoice=invoice, payment=payment)
+    else:
+        choices = hosted_checkout.offers(decision.subscription)
+        version = hosted_checkout.offer_version(service, decision.subscription, choices)
+        if request.method == "POST":
+            if request.POST.get("version") != version:
+                messages.warning(
+                    request,
+                    gettext(
+                        "Your subscription or pricing has changed. Please review the current options."
+                    ),
+                )
+            else:
+                return purchase_hosted(
+                    service, decision.subscription, choices, request.POST.get("plan")
+                )
+        context.update(offers=choices, version=version)
+    return render(request, template, context)
+
+
+def purchase_hosted(
+    service: Service,
+    subscription: Subscription | None,
+    choices: list[hosted_checkout.Offer],
+    plan: str | None,
+) -> HttpResponse:
+    choice = next((offer for offer in choices if offer.package.name == plan), None)
+    if choice is None:
+        raise Http404
+    if choice.upgrade and not choice.price and subscription:
+        subscription.upgrade_without_payment(choice.package)
+        return redirect("user")
+    with override("en"):
+        invoice = hosted_checkout.checkout_invoice(
+            service, subscription, choice, kind=InvoiceKind.DRAFT
+        )
+        payment = invoice.create_payment()
+    return redirect(payment)
+
+
+def cancel_hosted_draft(
+    request: AuthenticatedHttpRequest, billing: int
+) -> HttpResponse:
+    """Release an abandoned draft before it has contacted a provider."""
+    try:
+        payment = get_object_or_404(
+            Payment.objects.select_for_update(),
+            pk=request.POST["cancel_draft"],
+            state=Payment.NEW,
+            backend="",
+            paid_invoice=None,
+            draft_invoice__kind=InvoiceKind.DRAFT,
+            extra__hosted_checkout=True,
+            extra__hosted_billing=billing,
+            customer__owners=request.user,
+        )
+    except ValidationError as error:
+        raise Http404 from error
+    service = get_object_or_404(
+        Service.objects.select_for_update(),
+        hosted_billing=billing,
+        customer=payment.customer,
+    )
+    if (
+        payment.extra.get("service") != service.pk
+        or not hosted_checkout.authority(service).available
+        or payment.is_under_settlement_review
+    ):
+        raise Http404
+    payment.state = Payment.CANCELLED
+    payment.save(update_fields=["state"])
+    return redirect("subscription-hosted", billing=billing)

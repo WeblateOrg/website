@@ -1,0 +1,507 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from io import StringIO
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.core.management import CommandError, call_command
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import override
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.crm.renewals import reconcile_renewal_follow_ups
+from weblate_web.hosted_checkout import authority, renewal_invoice
+from weblate_web.hosted_entitlements import Outcome, deliver, refresh
+from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
+from weblate_web.management.commands.recurring_payments import Command as Renew
+from weblate_web.models import (
+    ExternalSyncState,
+    HostedCheckoutActivation,
+    HostedEntitlementPublication,
+    HostedReconstruction,
+    Package,
+    Service,
+    Subscription,
+    get_period_delta,
+    process_payment,
+)
+from weblate_web.payments.backends import FioBank
+from weblate_web.payments.models import CustomerFollowUp, Payment
+from weblate_web.test_hosted_reconstruction import ReconstructionTestCase
+from weblate_web.test_hosted_services import post_snapshot
+
+
+class HostedCheckoutTest(ReconstructionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(override("en"))
+        self.user = User.objects.create_user(username="owner")
+        self.customer.owners.add(self.user)
+        self.client.force_login(self.user)
+        self.url = reverse("subscription-hosted", args=[42])
+        self.year = Package.objects.create(
+            name="hosted:40k",
+            price=700,
+            category=ServiceCategory.SHARED,
+            verbose="Annual 40k",
+        )
+        self.snapshot.update(
+            website_checkout_service=self.service.pk, workspace_name="Sandbox"
+        )
+        self.service.save(update_fields=["hosted_snapshot"])
+
+    def activate(self, *, apply=True):
+        self.data["generated_at"] = timezone.now().isoformat()
+        self.path.write_text(json.dumps(self.data))
+        output = StringIO()
+        call_command(
+            "activate_hosted_checkout",
+            hosted_inventory=self.path,
+            billing=42,
+            service=self.service.pk,
+            reason="Test",
+            apply=apply,
+            format="json",
+            stdout=output,
+        )
+        return json.loads(output.getvalue())["results"][0]["status"]
+
+    def enable(self):
+        pairs = {(self.service.pk, 42)}
+        self.enterContext(
+            self.settings(
+                HOSTED_CHECKOUT_ENABLED=True,
+                HOSTED_CHECKOUT_ALLOWLIST=pairs,
+                HOSTED_ENTITLEMENTS_ENABLED=True,
+                HOSTED_ENTITLEMENTS_ALLOWLIST=pairs,
+            )
+        )
+
+    def reserve(self, *, libre=False):
+        if libre:
+            self.data["plans"]["4"] = "libre"
+            self.row.update(plan_id=4, plan="libre", is_libre=True)
+            self.snapshot["plan"] = "libre"
+        else:
+            self.row["state"] = self.snapshot["state"] = "trial"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.activate(apply=False), "would_activate")
+        self.assertFalse(HostedCheckoutActivation.objects.exists())
+        self.assertEqual(self.activate(), "activated")
+        self.enable()
+
+    def buy(self, package):
+        version = self.client.get(self.url).context.get("version", "")
+        response = self.client.post(
+            self.url, {"plan": package.name, "version": version}
+        )
+        self.assertEqual(response.status_code, 302)
+        payment = Payment.objects.get(state=Payment.NEW)
+        self.assertRedirects(
+            response, payment.get_absolute_url(), fetch_redirect_response=False
+        )
+        self.assertNotIn("billing", payment.extra)
+        self.assertFalse(payment.recurring)
+        self.assertFalse(payment.hosted_payment_blocked)
+        return payment
+
+    def settle(self, payment):
+        payment.paid_invoice = payment.draft_invoice.duplicate(
+            kind=InvoiceKind.INVOICE, prepaid=True
+        )
+        payment.state = Payment.ACCEPTED
+        payment.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            process_payment(payment)
+            process_payment(payment)
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.PROCESSED)
+        return Subscription.operational.get()
+
+    def acknowledge(self):
+        refresh(self.service.pk)
+        publication = HostedEntitlementPublication.objects.get()
+        publication.acknowledged_revision = publication.revision
+        publication.status = "acknowledged"
+        publication.save()
+        self.snapshot.update(
+            payment_mode="external", state="active", plan=publication.desired["plan"]
+        )
+        self.service.save(update_fields=["hosted_snapshot"])
+        return publication
+
+    def test_cleanup_preserves_reservation(self):
+        self.reserve()
+        Service.objects.filter(pk=self.service.pk).update(
+            created=timezone.now() - timedelta(days=31)
+        )
+        call_command("cleanup_services", "--delete", stdout=StringIO())
+        self.service.refresh_from_db()
+        self.assertTrue(authority(self.service).available)
+
+    def test_trial(self):
+        self.reserve()
+        response = self.client.get(self.url)
+        self.assertContains(response, "Sandbox")
+        self.assertContains(
+            response,
+            f'aria-describedby="offer-{self.package.pk} price-{self.package.pk}"',
+        )
+        self.assertContains(response, f'id="price-{self.package.pk}"')
+        payment = self.buy(self.package)
+        self.assertEqual(self.buy(self.package), payment)
+        self.assertEqual(Invoice.objects.count(), 1)
+        self.assertFalse(Subscription.objects.exists())
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
+        sub = self.settle(payment)
+        self.assertFalse(sub.uses_payment_lifecycle())
+        self.assertEqual(sub.expires, sub.hosted_starts_at + get_period_delta("m"))
+        self.assertEqual(HostedEntitlementPublication.objects.get().status, "pending")
+        self.assertFalse(authority(self.service).available)
+        self.acknowledge()
+        renewal = self.buy(self.year)
+        renewed = self.settle(renewal)
+        self.assertEqual(renewed.pk, sub.pk)
+        self.assertEqual(renewed.expires, sub.expires + get_period_delta("y"))
+        self.assertEqual(renewed.package, self.year)
+        self.assertIn(payment, renewed.past_payments.all())
+
+    def test_libre_and_pause(self):
+        self.reserve(libre=True)
+        with self.settings(HOSTED_CHECKOUT_ALLOWLIST={(self.service.pk, 43)}):
+            self.assertContains(self.client.get(self.url), "temporarily unavailable")
+        payment = self.buy(self.year)
+        with self.settings(HOSTED_CHECKOUT_ENABLED=False):
+            self.assertTrue(payment.hosted_payment_blocked)
+            sub = self.settle(payment)
+        self.assertEqual(sub.package, self.year)
+
+    def test_reconstruct(self):
+        original = self.purchase()
+        with self.assertRaises(CommandError):
+            self.activate()
+        self.execute("--apply")
+        sub = Subscription.objects.get()
+        evidence = HostedReconstruction.objects.get().evidence
+        self.assertEqual(self.activate(), "activated")
+        self.assertEqual(self.activate(), "already_activated")
+        self.assertEqual(HostedReconstruction.objects.get().evidence, evidence)
+        self.assertEqual(Subscription.operational.get(), sub)
+        self.execute("--apply", blocked=True)
+        self.enable()
+        self.acknowledge()
+        self.package.hidden = True
+        self.package.save()
+        payment = self.buy(self.package)
+        renewed = self.settle(payment)
+        self.assertGreater(renewed.hosted_starts_at, sub.expires)
+        self.assertIn(original, renewed.past_payments.all())
+
+    def test_conflicts(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        self.customer.owners.remove(self.user)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.get(payment.get_absolute_url()).status_code, 403)
+        ExternalSyncState.objects.create(key="hosted-deleted-42")
+        self.assertTrue(payment.hosted_payment_blocked)
+        payment.state = Payment.ACCEPTED
+        payment.save()
+        call_command("process_payments")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.ACCEPTED)
+        self.assertIn("hosted_checkout_review", payment.details)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_stale_upgrade_draft(self):
+        self.reserve()
+        self.settle(self.buy(self.package))
+        self.acknowledge()
+        larger = Package.objects.create(
+            name="hosted:160k-m", price=150, category=ServiceCategory.SHARED
+        )
+        upgrade = self.buy(larger)
+        Package.objects.filter(pk=self.package.pk).update(price=80)
+        self.assertTrue(upgrade.hosted_payment_blocked)
+        # A transfer already accepted at the original price can still settle.
+        self.assertEqual(self.settle(upgrade).package, larger)
+
+    def test_upgrade_and_downgrade(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.package))
+        self.acknowledge()
+        larger = Package.objects.create(
+            name="hosted:160k-m", price=150, category=ServiceCategory.SHARED
+        )
+        upgrade = self.buy(larger)
+        self.assertEqual(upgrade.extra["subscription_upgrade"], sub.pk)
+        upgraded = self.settle(upgrade)
+        self.assertEqual(upgraded.expires, sub.expires)
+        self.acknowledge()
+        changed = self.settle(self.buy(self.package))
+        self.assertEqual(changed.hostedplanperiod_set.get().until, sub.expires)
+        self.assertFalse(changed.can_upgrade_to(larger))
+        self.acknowledge()
+        self.assertContains(self.client.get(self.url), "applies until")
+        prepaid = self.settle(self.buy(self.year))
+        self.assertEqual(prepaid.hostedplanperiod_set.get().until, sub.expires)
+        self.assertEqual(prepaid.expires, changed.expires + get_period_delta("y"))
+
+    def test_outstanding(self):
+        self.purchase()
+        self.execute("--apply")
+        Invoice.objects.create(
+            kind=InvoiceKind.DRAFT,
+            category=ServiceCategory.SHARED,
+            customer=self.customer,
+            extra={"service": self.service.pk},
+        )
+        with self.assertRaises(CommandError):
+            self.activate()
+        self.assertFalse(HostedCheckoutActivation.objects.exists())
+        self.assertFalse(Subscription.operational.exists())
+
+    def test_delivery_retry(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.package))
+        with patch(
+            "weblate_web.hosted_entitlements.send_snapshot",
+            return_value=Outcome("retry", "offline"),
+        ):
+            deliver(self.service.pk, 42)
+        publication = HostedEntitlementPublication.objects.get()
+        self.assertEqual(publication.desired["subscription"], sub.pk)
+        self.assertEqual(publication.attempts, 1)
+        self.assertEqual(Subscription.objects.get().expires, sub.expires)
+
+        publication.next_attempt = timezone.now() - timedelta(seconds=1)
+        publication.save()
+        with patch(
+            "weblate_web.hosted_entitlements.send_snapshot",
+            return_value=Outcome("acknowledged", "applied"),
+        ):
+            deliver(self.service.pk, 42)
+        publication.refresh_from_db()
+        self.assertEqual(publication.acknowledged_revision, 1)
+
+    def test_signed_lock(self):
+        for invalid in [True, 0, "42", None]:
+            self.assertEqual(
+                post_snapshot(
+                    self.client, website_checkout_service=invalid
+                ).status_code,
+                400,
+            )
+        self.assertEqual(
+            post_snapshot(
+                self.client,
+                website_checkout_service=self.service.pk,
+                snapshot_at=timezone.now().isoformat(),
+            ).status_code,
+            200,
+        )
+        self.service.refresh_from_db()
+        self.assertEqual(
+            self.service.hosted_snapshot["website_checkout_service"], self.service.pk
+        )
+        self.assertTrue(self.service.hosted_renewal_blocked)
+        self.assertFalse(authority(self.service).available)
+
+    def test_disabled_and_inconsistent(self):
+        self.row["state"] = self.snapshot["state"] = "trial"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.activate()
+        self.assertContains(self.client.get(self.url), "temporarily unavailable")
+        self.enable()
+        self.snapshot["website_checkout_service"] = 9999
+        self.service.save(update_fields=["hosted_snapshot"])
+        response = self.client.post(self.url, {"plan": self.package.name})
+        self.assertContains(response, "temporarily unavailable")
+        self.assertFalse(Payment.objects.exists())
+
+    def test_cancelled_and_superseded(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        self.assertRedirects(
+            self.client.post(self.url, {"cancel_draft": payment.pk}), self.url
+        )
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.CANCELLED)
+        replacement = self.buy(self.year)
+        self.assertFalse(Subscription.objects.exists())
+        self.settle(replacement)
+        payment.state = Payment.ACCEPTED
+        payment.save()
+        process_payment(payment)
+        payment.refresh_from_db()
+        self.assertIn("hosted_checkout_review", payment.details)
+        self.assertEqual(Subscription.objects.get().payment, replacement)
+
+    def test_late_bank_transfer(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.year))
+        self.acknowledge()
+        with patch.object(Invoice, "generate_files"):
+            invoice = renewal_invoice(self.service, sub, InvoiceKind.INVOICE, "PO", "")
+        url = reverse("invoice-pay", args=[invoice.pk])
+        self.assertContains(self.client.get(self.url), "Pay invoice")
+        for method in (self.client.get, self.client.head):
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(method(url).status_code, 200)
+            self.assertFalse(any("FOR UPDATE" in query["sql"] for query in queries))
+        with self.settings(HOSTED_CHECKOUT_ENABLED=False):
+            self.assertEqual(self.client.post(url).status_code, 404)
+            payment = FioBank.get_invoice_payment(invoice)
+            self.assertFalse(payment.recurring)
+            payment.paid_invoice = invoice
+            payment.state = Payment.ACCEPTED
+            payment.save()
+            call_command("process_payments")
+        sub.refresh_from_db()
+        self.assertEqual(sub.payment, payment)
+
+    def test_nonprofit_correction(self):
+        self.purchase()
+        path = self.path.with_name("discount.json")
+        approval = {
+            "service": self.service.pk,
+            "billing": 42,
+            "customer": self.customer.pk,
+            "plan": "40k",
+            "current_percent": 0,
+            "percent": 50,
+        }
+        path.write_text(json.dumps([approval]))
+        option = f"--discount-approvals={path}"
+        self.execute("--apply", option)
+        with self.assertRaises(CommandError):
+            self.activate()
+        self.customer.refresh_from_db()
+        self.assertIsNone(self.customer.discount_id)
+        self.customer.discount = Discount.objects.create(
+            percents=50, description="Reviewed"
+        )
+        self.customer.save(update_fields=["discount"])
+        with self.assertRaises(CommandError):
+            self.activate()
+        path.write_text(json.dumps([{**approval, "current_percent": 50}]))
+        self.execute("--apply", option)
+        self.assertEqual(self.execute("--verify")["discount"]["action"], "retain")
+        self.assertEqual(self.activate(), "activated")
+        self.assertEqual(
+            HostedReconstruction.objects.get().evidence["previous_discount_approval"],
+            approval,
+        )
+        self.enable()
+        self.acknowledge()
+        payment = self.buy(self.package)
+        self.assertEqual(payment.draft_invoice.discount, self.customer.discount)
+
+    def test_tampering_and_legacy_routing(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        legacy = Payment.objects.create(
+            customer=self.customer,
+            state=Payment.ACCEPTED,
+            amount=70,
+            extra={"billing": 42},
+        )
+        payment.extra["hosted_billing"] = 43
+        payment.state = Payment.ACCEPTED
+        payment.save()
+        self.assertTrue(payment.hosted_payment_blocked)
+        call_command("process_payments")
+        payment.refresh_from_db()
+        legacy.refresh_from_db()
+        self.assertIn("hosted_checkout_review", payment.details)
+        self.assertEqual(legacy.state, Payment.ACCEPTED)
+        self.assertFalse(legacy.details)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_no_automation(self):
+        self.purchase()
+        self.execute("--apply")
+        self.activate()
+        with (
+            patch.object(Subscription, "send_notification") as notify,
+            patch.object(Payment, "trigger_recurring") as charge,
+        ):
+            Renew.notify_expiry()
+            Renew.handle_subscriptions()
+            reconcile_renewal_follow_ups()
+        notify.assert_not_called()
+        charge.assert_not_called()
+        self.assertFalse(Subscription.operational.get().uses_payment_lifecycle())
+
+        self.assertFalse(CustomerFollowUp.objects.exists())
+
+    def test_mixed_customer_and_ambiguous_attempt(self):
+        independent = Service.objects.create(customer=self.customer)
+        package = Package.objects.create(
+            name="basic", category=ServiceCategory.SUPPORT, price=600
+        )
+        sub = Subscription.objects.create(
+            service=independent, package=package, expires=timezone.now()
+        )
+        attempt = Payment.objects.create(
+            customer=self.customer, amount=600, state=Payment.PENDING
+        )
+        self.purchase()
+        self.execute("--apply")
+        with self.assertRaises(CommandError):
+            self.activate()
+        attempt.extra = {"subscription": sub.pk}
+        attempt.save()
+        self.assertEqual(self.activate(), "activated")
+        self.enable()
+        self.acknowledge()
+        self.buy(self.package)
+        sub.refresh_from_db()
+        self.assertEqual(sub.package, package)
+        self.assertFalse(attempt.hosted_payment_blocked)
+
+    def test_stale_first_purchase_and_workspace_change(self):
+        self.reserve()
+        version = self.client.get(self.url).context["version"]
+        self.settle(self.buy(self.package))
+        self.acknowledge()
+        response = self.client.post(
+            self.url, {"plan": self.package.name, "version": version}
+        )
+        self.assertContains(response, "Please review the current options")
+        self.assertEqual(Payment.objects.count(), 1)
+        self.snapshot["workspace_id"] = "00000000-0000-0000-0000-000000000001"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(authority(self.service).state, "inconsistent")
+        self.assertEqual(refresh(self.service.pk).status, "conflict")
+        self.assertContains(self.client.get(self.url), "temporarily unavailable")
+
+    def test_pending_and_hidden(self):
+        self.reserve()
+        self.package.hidden = True
+        self.package.save()
+        version = self.client.get(self.url).context["version"]
+        self.assertEqual(
+            self.client.post(
+                self.url, {"plan": self.package.name, "version": version}
+            ).status_code,
+            404,
+        )
+        payment = self.buy(self.year)
+        payment.state = Payment.PENDING
+        payment.save()
+        self.assertContains(
+            self.client.post(self.url, {"plan": self.year.name, "version": version}),
+            "awaiting processing",
+        )
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertFalse(Subscription.objects.exists())

@@ -253,7 +253,7 @@ def check_snapshot(row: Row, service: Service, inventory: Inventory) -> None:
         raise Review("customer_conflict", exported_customer=row["customer_id"])
     if (
         row["payment_mode"] != "local"
-        or legacy_renewal_blocked(service.pk, billing)
+        or legacy_renewal_blocked(service.pk, billing, reconstruction=True)
         or ExternalSyncState.objects.filter(key=f"hosted-deleted-{billing}").exists()
     ):
         raise Review("ineligible_billing")
@@ -816,8 +816,19 @@ def record_discount_approval(
 ) -> Row | None:
     saved = record.evidence.get("discount_approval") if record else None
     approval = inventory.discount_approvals.get(billing, saved)
+    if record and "previous_discount_approval" in record.evidence:
+        evidence["previous_discount_approval"] = record.evidence[
+            "previous_discount_approval"
+        ]
     if saved and saved != approval:
-        raise Review("discount_approval_conflict")
+        # Only acknowledge an independently corrected customer discount.
+        # customer_review rechecks the live percent and related services.
+        if saved["current_percent"] != 0 or approval != {
+            **saved,
+            "current_percent": 50,
+        }:
+            raise Review("discount_approval_conflict")
+        evidence["previous_discount_approval"] = saved
     if approval:
         evidence["discount_approval"] = approval
     return approval

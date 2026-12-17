@@ -1,0 +1,586 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Authority, offers and invoice validation for manual Hosted purchases."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from django.utils.crypto import salted_hmac
+from django.utils.translation import gettext_lazy as _
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_entitlements import Entitlement, calculate_entitlement, enabled
+from weblate_web.hosted_obligations import renewal_obligations
+from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.invoices.models import (
+    CURRENCY_MAP,
+    Currency,
+    HostedRenewalValidationError,
+    Invoice,
+    InvoiceKind,
+)
+from weblate_web.models import (
+    ExternalSyncState,
+    HostedCheckoutActivation,
+    HostedEntitlementPublication,
+    Package,
+    Service,
+    ServiceKind,
+    Subscription,
+    get_period_delta,
+)
+from weblate_web.packages import PACKAGE_HOSTED_PLANS
+from weblate_web.payments.models import Payment
+from weblate_web.utils import hosted_id
+
+if TYPE_CHECKING:
+    from django.utils.functional import Promise
+
+
+@dataclass(frozen=True)
+class Authority:
+    state: str
+    subscription: Subscription | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.state in {"external", "reserved"}
+
+
+def authority(service: Service, *, settling: bool = False) -> Authority:
+    billing = service.hosted_billing
+    snapshot = service.hosted_snapshot
+    mode = snapshot.get("payment_mode")
+    reservation = snapshot.get("website_checkout_service")
+    invalid = Authority("inconsistent")
+    waiting = Authority("transitioning")
+    if (
+        not billing
+        or service.kind != ServiceKind.SERVICE
+        or ExternalSyncState.objects.filter(key=f"hosted-deleted-{billing}").exists()
+    ):
+        return invalid
+    publication = HostedEntitlementPublication.objects.filter(pk=billing).first()
+    activation = HostedCheckoutActivation.objects.filter(
+        Q(service=service) | Q(billing=billing)
+    ).first()
+    if reservation is not None and reservation != service.pk:
+        return invalid
+    if not activation:
+        if publication or reservation or enabled(service.pk, billing):
+            return waiting
+        return Authority("local") if mode == "local" or not snapshot else invalid
+    return activated_authority(service, activation, publication, settling=settling)
+
+
+def activated_authority(
+    service: Service,
+    activation: HostedCheckoutActivation,
+    publication: HostedEntitlementPublication | None,
+    *,
+    settling: bool,
+) -> Authority:
+    billing = service.hosted_billing
+    snapshot = service.hosted_snapshot
+    invalid = Authority("inconsistent")
+    waiting = Authority("transitioning")
+    if (
+        not billing
+        or not service.hosted_snapshot_at
+        or snapshot.get("historical_migration")
+    ):
+        return invalid
+    if not activation.matches(service):
+        return invalid
+    if not settling and not (
+        settings.HOSTED_CHECKOUT_ENABLED
+        and (service.pk, billing) in settings.HOSTED_CHECKOUT_ALLOWLIST
+        and enabled(service.pk, billing)
+    ):
+        return Authority("paused")
+    if publication:
+        return external_authority(service, publication)
+    reserved = (
+        snapshot.get("payment_mode") == "local"
+        and snapshot.get("website_checkout_service") == service.pk
+        and activation.evidence.get("first_purchase") is True
+    )
+    if (
+        reserved
+        and snapshot.get("state") == activation.evidence.get("state")
+        and snapshot.get("plan") == activation.evidence.get("plan")
+        and not Subscription.objects.filter(service=service).exists()
+    ):
+        return Authority("reserved")
+    return waiting
+
+
+def external_authority(
+    service: Service, publication: HostedEntitlementPublication
+) -> Authority:
+    snapshot = service.hosted_snapshot
+    mode = snapshot.get("payment_mode")
+    invalid = Authority("inconsistent")
+    waiting = Authority("transitioning")
+    if publication.service_id != service.pk or publication.status == "conflict":
+        return invalid
+    if (
+        mode != "external"
+        or publication.status != "acknowledged"
+        or publication.acknowledged_revision != publication.revision
+    ):
+        return waiting
+    if not hosted_id(publication.desired.get("subscription")):
+        return invalid
+    current = calculate_entitlement(service, timezone.now(), publication)
+    if (
+        not isinstance(current, Entitlement)
+        or current.snapshot() != publication.desired
+        or current.plan != snapshot.get("plan")
+        or snapshot.get("state")
+        not in {
+            "active": {"active"},
+            "expired": {"active", "terminated"},
+            "terminated": {"terminated"},
+        }[current.state]
+    ):
+        return invalid
+    sub = service.shared_subscriptions.filter(pk=current.subscription).first()
+    if (
+        not sub
+        or service.shared_subscriptions.exclude(pk=sub.pk)
+        .filter(enabled=True, expires__gt=timezone.now())
+        .exists()
+    ):
+        return invalid
+    return Authority("external", sub)
+
+
+@dataclass(frozen=True)
+class Offer:
+    action: Promise
+    package: Package
+    price: Decimal
+    start: datetime
+    upgrade: bool = False
+
+
+def offers(sub: Subscription | None) -> list[Offer]:
+    now = timezone.now()
+    result = []
+    packages = Package.objects.filter(
+        category=ServiceCategory.SHARED, name__in=PACKAGE_HOSTED_PLANS, price__gt=0
+    ).order_by("price")
+    for package in packages:
+        if package.hidden and (not sub or package.pk != sub.package_id):
+            continue
+        price = Decimal(package.price)
+        if not sub:
+            result.append(Offer(_("Purchase"), package, price, now))
+        elif package.pk == sub.package_id or package == sub.yearly_package:
+            start = sub.expires if sub.enabled and sub.expires > now else now
+            result.append(
+                Offer(
+                    _("Renew")
+                    if package.pk == sub.package_id
+                    else _("Switch to yearly billing"),
+                    package,
+                    price,
+                    start,
+                )
+            )
+        elif sub.can_upgrade_to(package):
+            price = (
+                sub.get_upgrade_price(package)
+                if sub.upgrade_requires_payment(package)
+                else Decimal(0)
+            )
+            result.append(Offer(_("Upgrade"), package, price, now, True))
+        elif sub.allows_new_package(package):
+            start = sub.expires if sub.enabled and sub.expires > now else now
+            result.append(Offer(_("Change plan"), package, price, start))
+    if sub:
+        result.sort(key=lambda offer: offer.package.pk != sub.package_id)
+    return result
+
+
+def obligations(service: Service) -> tuple[Invoice | None, Payment | None]:
+    """Resume one compatible obligation. Refuse ambiguous or legacy obligations."""
+    ids, match = renewal_obligations(service)
+    tagged = Q(
+        extra__billing__in=[service.hosted_billing, str(service.hosted_billing)]
+    ) | Q(extra__hosted_billing=service.hosted_billing)
+    ids.update(unpaid_invoices(tagged).values_list("pk", flat=True))
+    attempts = list(
+        Payment.objects.filter(
+            match | tagged, state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED]
+        )[:2]
+    )
+    if ids:
+        closed = Invoice.objects.filter(
+            pk__in=ids,
+            kind=InvoiceKind.DRAFT,
+            extra__hosted_checkout=True,
+            draft_payment_set__state__in=[Payment.CANCELLED, Payment.REJECTED],
+        ).exclude(
+            draft_payment_set__state__in=[
+                Payment.NEW,
+                Payment.PENDING,
+                Payment.ACCEPTED,
+            ]
+        )
+        ids.difference_update(closed.values_list("pk", flat=True))
+    if len(attempts) > 1 or len(ids) > 1:
+        raise ValueError
+    payment = attempts[0] if attempts else None
+    invoice = Invoice.objects.get(pk=ids.pop()) if ids else None
+    if invoice and payment and payment.draft_invoice_id != invoice.pk:
+        raise ValueError
+    if payment and (
+        payment.extra.get("hosted_checkout") is not True
+        or payment.customer_id != service.customer_id
+        or payment.extra.get("service") != service.pk
+    ):
+        raise ValueError
+    if invoice and (
+        invoice.extra.get("hosted_checkout") is not True
+        or invoice.customer_id != service.customer_id
+        or invoice.extra.get("service") != service.pk
+    ):
+        raise ValueError
+    return invoice, payment
+
+
+def checkout_obligations(
+    service: Service, decision: Authority
+) -> tuple[Invoice | None, Payment | None] | None:
+    if not decision.available:
+        return None
+    try:
+        return obligations(service)
+    except ValueError:
+        return None
+
+
+def baseline(sub: Subscription | None) -> list:
+    if sub is None:
+        return []
+    return [
+        sub.pk,
+        sub.package_id,
+        sub.enabled,
+        sub.expires.isoformat(),
+        sub.hosted_starts_at.isoformat() if sub.hosted_starts_at else None,
+        str(sub.payment_id),
+        [
+            [period.package_id, period.until.isoformat()]
+            for period in sub.hostedplanperiod_set.order_by("until")
+        ],
+    ]
+
+
+def offer_version(
+    service: Service, sub: Subscription | None, choices: list[Offer]
+) -> str:
+    """Reject stale forms, including first purchases replayed after settlement."""
+    discount = service.customer.discount
+    state = (
+        service.pk,
+        service.hosted_billing,
+        service.customer_id,
+        discount.percents if discount else 0,
+        baseline(sub),
+        [
+            (
+                offer.package.name,
+                offer.price,
+                offer.upgrade,
+                timezone.localdate(offer.start),
+            )
+            for offer in choices
+        ],
+    )
+    return salted_hmac(
+        "weblate.hosted.checkout", repr(state), algorithm="sha256"
+    ).hexdigest()
+
+
+def renewal_invoice(
+    service: Service,
+    subscription: Subscription,
+    kind: InvoiceKind,
+    reference: str,
+    note: str,
+) -> Invoice:
+    if obligations(service) != (None, None):
+        raise ValueError
+    current = authority(service).subscription
+    if current != subscription or current is None:
+        raise ValueError
+    for offer in offers(current):
+        if offer.package == current.package:
+            return checkout_invoice(
+                service,
+                current,
+                offer,
+                kind=kind,
+                customer_reference=reference,
+                customer_note=note,
+            )
+    raise ValueError
+
+
+def checkout_invoice(  # ruff:ignore[too-many-parameters]
+    service: Service,
+    sub: Subscription | None,
+    offer: Offer,
+    *,
+    kind: InvoiceKind,
+    customer_reference: str = "",
+    customer_note: str = "",
+) -> Invoice:
+    package = offer.package
+    if offer.upgrade and sub:
+        invoice = sub.create_upgrade_invoice(
+            kind=kind,
+            package=package,
+            customer_reference=customer_reference,
+            customer_note=customer_note,
+        )
+    else:
+        end = offer.start + get_period_delta(package.get_repeat())
+        invoice = Subscription._create_invoice(  # pylint: disable=protected-access
+            kind=kind,
+            customer=service.customer,
+            package=package,
+            currency=Currency.EUR,
+            customer_reference=customer_reference,
+            customer_note=customer_note,
+            start_date=timezone.localdate(offer.start),
+            end_date=timezone.localdate(end - timedelta(days=1)),
+            description=package.verbose,
+            extra={
+                "subscription": sub.pk if sub else package.name,
+                "start_date": offer.start.isoformat(),
+            },
+        )
+    item = invoice.invoiceitem_set.get()
+    invoice.extra.update(
+        hosted_checkout=True,
+        hosted_billing=service.hosted_billing,
+        service=service.pk,
+        hosted_baseline=baseline(sub),
+        hosted_package=package.name,
+        hosted_price=package.price,
+        hosted_discount=invoice.discount.percents if invoice.discount else 0,
+        hosted_unit_price=str(item.unit_price),
+        hosted_dates=[str(item.start_date), str(item.end_date)],
+    )
+    invoice.save(update_fields=["extra"])
+    return invoice
+
+
+def marked(payment: Payment) -> bool:
+    return any(
+        "hosted_checkout" in extra or "hosted_billing" in extra
+        for extra in (
+            payment.extra,
+            payment.draft_invoice.extra if payment.draft_invoice else {},
+            payment.paid_invoice.extra if payment.paid_invoice else {},
+        )
+    )
+
+
+def validate_quote(quote: Invoice) -> None:
+    try:
+        service = validate_invoice(quote)
+        outstanding = obligations(service)
+    except (ValueError, KeyError, TypeError, ArithmeticError) as error:
+        raise HostedRenewalValidationError("Invalid Hosted quote") from error
+    if outstanding != (None, None):
+        raise HostedRenewalValidationError("Outstanding Hosted payment")
+
+
+def invoice_service(invoice: Invoice, *, lock: bool) -> Service:
+    extra = invoice.extra
+    service_id = hosted_id(extra.get("service"))
+    if not service_id or not hosted_id(extra.get("hosted_billing")):
+        raise ValueError
+    services = Service.objects.filter(
+        pk=service_id,
+        customer_id=invoice.customer_id,
+        hosted_billing=hosted_id(extra.get("hosted_billing")),
+    )
+    if lock:
+        services = services.select_for_update()
+    service = services.first()
+    if (
+        not service
+        or extra.get("hosted_checkout") is not True
+        or "billing" in extra
+        or "hosted_renewal" in extra
+    ):
+        raise ValueError
+    if lock:
+        list(
+            Subscription.objects.select_for_update()
+            .filter(service=service)
+            .order_by("pk")
+        )
+    return service
+
+
+def validate_invoice(
+    invoice: Invoice, *, settling: bool = False, lock: bool = True
+) -> Service:
+    service = invoice_service(invoice, lock=lock)
+    extra = invoice.extra
+    decision = authority(service, settling=settling)
+    sub = decision.subscription
+    if not decision.available or baseline(sub) != extra.get("hosted_baseline"):
+        raise ValueError
+    items = list(invoice.invoiceitem_set.select_related("package")[:2])
+    if len(items) != 1:
+        raise ValueError
+    item = items[0]
+    package = item.package
+    if (
+        not package
+        or item.quantity != 1
+        or item.unit_price != Decimal(extra["hosted_unit_price"])
+    ):
+        raise ValueError
+    if (
+        invoice.category != ServiceCategory.SHARED
+        or invoice.is_credited
+        or invoice.hosted_checkout_expired
+    ):
+        raise ValueError
+    if (
+        package.category != ServiceCategory.SHARED
+        or package.name not in PACKAGE_HOSTED_PLANS
+        or package.name != extra.get("hosted_package")
+    ):
+        raise ValueError
+    if [str(item.start_date), str(item.end_date)] != extra.get("hosted_dates") or (
+        invoice.discount.percents if invoice.discount else 0
+    ) != extra.get("hosted_discount"):
+        raise ValueError
+    if not settling and (
+        service.customer.discount_id != invoice.discount_id
+        or package.price != extra.get("hosted_price")
+    ):
+        raise ValueError
+    if "subscription_upgrade" in extra:
+        if "subscription" in extra:
+            raise ValueError
+        if (
+            not sub
+            or hosted_id(extra["subscription_upgrade"]) != sub.pk
+            or extra.get("package") != package.name
+            or not sub.can_upgrade_to(package)
+            or item.end_date != timezone.localdate(sub.expires)
+        ):
+            raise ValueError
+        # Proration can change while a draft is open. Honor issued and paid terms.
+        if (
+            not settling
+            and invoice.kind in {InvoiceKind.DRAFT, InvoiceKind.QUOTE}
+            and item.unit_price
+            != sub.get_upgrade_unit_price(package, Currency(invoice.currency))
+        ):
+            raise ValueError
+    else:
+        if not settling and not any(
+            o.package == package and not o.upgrade for o in offers(sub)
+        ):
+            raise ValueError
+        start = datetime.fromisoformat(extra["start_date"])
+        if (
+            timezone.is_naive(start)
+            or not item.start_date
+            or item.start_date != timezone.localdate(start)
+        ):
+            raise ValueError
+        if (
+            extra.get("subscription") != (sub.pk if sub else package.name)
+            or (sub and hosted_id(extra.get("subscription")) != sub.pk)
+            or start + get_period_delta(package.get_repeat()) <= timezone.now()
+        ):
+            raise ValueError
+    return service
+
+
+@transaction.atomic
+def valid_payment(payment: Payment, *, settling: bool = False) -> bool:
+    invoice = payment.draft_invoice
+    if payment.is_under_settlement_review or payment.details.get(
+        "hosted_checkout_review"
+    ):
+        return False
+    if (
+        not invoice
+        or payment.repeat_id
+        or payment.recurring
+        or payment.extra.get("hosted_checkout") is not True
+        or {"billing", "hosted_renewal"}.intersection(payment.extra)
+    ):
+        return False
+    try:
+        service = validate_invoice(invoice, settling=settling)
+        _, current = obligations(service)
+        if current != payment:
+            return False
+        if not all(
+            matches_document(document, payment, invoice)
+            for document in (invoice, payment.paid_invoice)
+            if document
+        ):
+            return False
+    except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError):
+        return False
+    return all(
+        type(payment.extra.get(key)) is type(value) and payment.extra.get(key) == value
+        for key, value in invoice.extra.items()
+    ) and all(
+        payment.extra.get(key) == invoice.extra.get(key)
+        for key in ("subscription", "subscription_upgrade", "package", "start_date")
+    )
+
+
+def targets_activation(payment: Payment) -> bool:
+    """Never use the generic subscription path for an activated workspace."""
+    service = hosted_id(payment.extra.get("service"))
+    sub = hosted_id(payment.extra.get("subscription")) or hosted_id(
+        payment.extra.get("subscription_upgrade")
+    )
+    match = Q(pk__in=[])
+    if service:
+        match |= Q(service_id=service)
+    if sub:
+        match |= Q(service__subscription__pk=sub)
+    if payment.repeat_id:
+        match |= Q(service__subscription__payment_id=payment.repeat_id)
+    return HostedCheckoutActivation.objects.filter(match).exists()
+
+
+def matches_document(document: Invoice, payment: Payment, invoice: Invoice) -> bool:
+    if document != invoice and document.parent_id != invoice.pk:
+        return False
+    return not (
+        document.customer_id != payment.customer_id
+        or payment.amount != document.total_amount
+        or payment.currency != CURRENCY_MAP[Currency(document.currency)]
+        or document.extra != invoice.extra
+        or document.get_package() != invoice.get_package()
+    )
