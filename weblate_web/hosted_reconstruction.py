@@ -31,6 +31,7 @@ from weblate_web.hosted_entitlements import (
 )
 from weblate_web.hosted_invoice_approvals import reviewed_invoices
 from weblate_web.hosted_obligations import renewal_obligations
+from weblate_web.hosted_payment_approvals import invoice_payments, payment_exclusions
 from weblate_web.hosted_purchases import (
     NONCOMMERCIAL,
     Episode,
@@ -39,7 +40,6 @@ from weblate_web.hosted_purchases import (
     episodes,
     purchases,
     recurring,
-    termination_history,
 )
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.invoices.models import Invoice, InvoiceKind
@@ -83,6 +83,7 @@ class Inventory:
     plans: dict[str, str]
     snapshots_enabled: bool
     zone: ZoneInfo
+    payment_approvals: dict[int, Row] = field(default_factory=dict)
     invoice_approvals: dict[int, list[Row]] = field(default_factory=dict)
     plan_approvals: dict[int, Row] = field(default_factory=dict)
     discount_approvals: dict[int, Row] = field(default_factory=dict)
@@ -265,7 +266,10 @@ def check_snapshot(row: Row, service: Service, inventory: Inventory) -> None:
 def check_payment(payment: Payment, service: Service | None) -> None:
     if not service:
         return
-    if payment.extra.get("service", service.pk) != service.pk:
+    linked = payment.extra.get("service")
+    if linked is not None and (
+        isinstance(linked, bool) or not isinstance(linked, int) or linked != service.pk
+    ):
         raise Review(
             "ambiguous_payment",
             payment=str(payment.pk),
@@ -304,6 +308,9 @@ def resolve_history(
             invoice__in=numbers, state=Payment.PROCESSED
         ).values_list("pk", flat=True)
     )
+    approval = inventory.payment_approvals.get(row["id"])
+    if approval and "reversal_invoice" in approval:
+        refs.update(invoice_payments(approval["reversal_invoice"]))
     return collect_history(inventory.billing_ids(row["id"]), sorted(refs))
 
 
@@ -708,6 +715,8 @@ def purchase_decisions(
         decisions["invoice_approvals"] = corrections
     if approval:
         decisions["plan_approval"] = approval
+    if previous.get("payment_exclusions"):
+        decisions["payment_exclusions"] = previous["payment_exclusions"]
     if previous.get("inferred_plans"):
         decisions["inferred_plans"] = dict(previous["inferred_plans"])
     if row["plan"] in NONCOMMERCIAL:
@@ -906,6 +915,26 @@ def payment_detail(payment: Payment) -> Row:
     }
 
 
+def purchased_payments(
+    row: Row,
+    service: Service,
+    inventory: Inventory,
+    payments: dict[UUID, Payment],
+    decisions: Row,
+) -> dict[UUID, Payment]:
+    saved = decisions.get("payment_exclusions")
+    approval = inventory.payment_approvals.get(row["id"])
+    if not approval:
+        if saved:
+            raise Review("payment_approval_conflict")
+        return payments
+    excluded = payment_exclusions(row, service, approval, payments)
+    if saved and saved != excluded:
+        raise Review("payment_approval_conflict")
+    decisions["payment_exclusions"] = excluded
+    return {pk: p for pk, p in payments.items() if str(pk) not in excluded["payments"]}
+
+
 def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     service, row = billing_service(row, inventory, result)
     payments = payment_history(row, service, inventory, result)
@@ -952,6 +981,9 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     decisions = purchase_decisions(
         row, service, inventory, record.evidence if record else {}, result
     )
+    # Validate receipts against the full history, including reversed renewals.
+    receipts = payments
+    payments = purchased_payments(row, service, inventory, payments, decisions)
     try:
         history = purchases(row, payments, inventory, decisions)
     except Review as exc:
@@ -962,14 +994,13 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
                 if UUID(key) in payments
             ]
         raise
-    result.update(decisions)
     result["purchases"] = [p.evidence() for p in history]
     check_current_plan(row, history, inventory.generated)
-    renewal = recurring(row, payments, history)
-    terminations, cutoff = termination_history(
-        row, inventory.generated, record.evidence if record else None
+    renewal = recurring(row, receipts, history)
+    groups = episodes(
+        row, history, record.evidence if record else None, inventory, decisions
     )
-    groups = episodes(row, history, terminations, cutoff, inventory)
+    result.update(decisions)
     result["immediate_upgrades"] = [
         {
             "invoice": change.following.invoice,
@@ -996,8 +1027,6 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         "terminated": row["state"] == "terminated",
     }
     evidence.update(decisions)
-    if cutoff is not None:
-        evidence["termination_cutoff"] = cutoff.isoformat()
     if sources := inventory.sources.get(row["id"]):
         evidence["merged_billings"] = sorted(sources)
         if "crm_merges" in result:
@@ -1179,16 +1208,16 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
 @transaction.atomic
 def apply_plan(plan: Plan, row: Row, inventory: Inventory, now: datetime) -> Row:
     service = plan.service
-    payment_ids = {pk for group in plan.groups for pk in group.payments}
+    payment_ids = set(inventory.claims[row["id"]])
     payment_ids.update(UUID(key) for key in row["references"])
     for source in inventory.sources.get(row["id"], ()):
         payment_ids.update(inventory.rejected_attempts.get(source, ()))
     list(Payment.objects.select_for_update().filter(pk__in=payment_ids).order_by("pk"))
-    if manual := plan.evidence.get("manual_invoices"):
+    documents = [item["document"] for item in plan.evidence.get("manual_invoices", [])]
+    documents.extend(plan.evidence.get("payment_exclusions", {}).get("documents", []))
+    if documents:
         list(
-            Invoice.objects.select_for_update()
-            .filter(pk__in=[item["document"] for item in manual])
-            .order_by("pk")
+            Invoice.objects.select_for_update().filter(pk__in=documents).order_by("pk")
         )
     Customer.objects.select_for_update().get(pk=service.customer_id)
     if proofs := plan.evidence.get("crm_merges"):

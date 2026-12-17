@@ -361,7 +361,7 @@ class ReconstructionTest(ReconstructionTestCase):
                 return_value=datetime(2090, 1, 15, tzinfo=UTC),
             ),
             patch(
-                "weblate_web.hosted_reconstruction.termination_history",
+                "weblate_web.hosted_purchases.termination_history",
                 return_value=([], None),
             ),
         ):
@@ -2353,3 +2353,233 @@ class InvoiceApprovalTest(ReconstructionTestCase):
             with self.subTest(fields=fields):
                 self.execute("--apply", self.approval(**fields), blocked=True)
         self.assertFalse(Subscription.objects.exists())
+
+    def test_inherited_metadata(self):
+        p = self.purchase(
+            plan=2,
+            description="Weblate hosting (40k strings) [1 Feb 2024 - 29 Feb 2024]",
+        )
+        self.execute(blocked=True)
+        option = self.approval(inherited_plan_id=2)
+        self.row["received"] = [str(p.pk)]
+        self.row["events"] = [
+            {
+                "event": "payment",
+                "id": 1,
+                "payment_id": str(p.pk),
+                "timestamp": "2024-02-01T10:00:00Z",
+                "plan_id": 2,
+            }
+        ]
+        self.execute(option, blocked=True)
+        self.row["events"] = []
+        self.assertEqual(self.execute("--apply", option)["purchases"][0]["plan"], "40k")
+        self.execute("--verify")
+        Payment.objects.filter(pk=p.pk).update(description="")
+        self.execute("--verify", blocked=True)
+
+
+class PaymentApprovalTest(ReconstructionTestCase):
+    def approval(self, original, **fields):
+        path = self.path.with_name("payments.json")
+        entry = {
+            "billing": 42,
+            "customer": self.customer.pk,
+            "service": self.service.pk,
+            "invoice": original.invoice,
+            "payment": str(original.pk),
+            "amount": str(original.amount),
+            "currency": "EUR",
+            **fields,
+        }
+        path.write_text(json.dumps([entry]))
+        return f"--payment-approvals={path}"
+
+    def test_duplicate(self):
+        original = self.purchase(invoice="1234")
+        Payment.objects.filter(pk=original.pk).update(backend="import")
+        self.row["invoices"][0]["ref"] = "1234"
+        other = Payment.objects.create(
+            customer=self.customer,
+            invoice="1234",
+            backend="import",
+            amount=22,
+            state=Payment.PROCESSED,
+            extra={"billing": 42},
+        )
+        option = self.approval(
+            original,
+            reason="duplicate",
+            duplicate_payment=str(other.pk),
+            duplicate_amount="22",
+            hosted_invoice=1,
+        )
+        self.execute(blocked=True)
+        result = self.execute("--apply", option)
+        self.assertEqual(result["latest_payment"], str(original.pk))
+        self.assertEqual(result["payment_exclusions"]["payments"], [str(other.pk)])
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+        Payment.objects.filter(pk=other.pk).update(amount=21)
+        self.execute("--verify", blocked=True)
+
+    def reversal(self):
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        root = self.purchase()
+        original = Payment.objects.create(
+            customer=self.customer,
+            amount=80,
+            state=Payment.PROCESSED,
+            invoice="1234",
+            repeat=root,
+            backend="card",
+        )
+        self.row["received"] = [str(original.pk)]
+        self.row["references"][str(original.pk)] = ["billing.all"]
+        self.row["events"] = [
+            {
+                "event": "payment",
+                "id": 1,
+                "payment_id": str(original.pk),
+                "timestamp": "2024-03-01T10:00:00Z",
+            }
+        ]
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+        )
+        invoice.refresh_from_db()
+        other = Payment.objects.create(
+            customer=self.customer,
+            amount=-80,
+            state=Payment.PROCESSED,
+            paid_invoice=invoice,
+        )
+        return root, original, other
+
+    def test_reversal(self):
+        root, original, other = self.reversal()
+        before = list(Payment.objects.values())
+        for reason in ("chargeback", "refund"):
+            option = self.approval(
+                original, reason=reason, reversal_invoice=other.paid_invoice.number
+            )
+            self.assertEqual(self.execute(option)["status"], "would_create")
+        self.assertFalse(Subscription.objects.exists())
+        result = self.execute("--apply", option)
+        self.assertEqual(
+            result["payment_exclusions"]["payments"], [str(original.pk), str(other.pk)]
+        )
+        self.assertEqual(result["latest_payment"], str(root.pk))
+        sub = Subscription.objects.get()
+        self.assertFalse(sub.enabled)
+        self.assertEqual(sub.payment_id, root.pk)
+        self.assertFalse(sub.past_payments.exists())
+        self.execute("--verify")
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.assertEqual(before, list(Payment.objects.values()))
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
+
+    def test_reversal_revalidation(self):
+        _, original, other = self.reversal()
+        option = self.approval(
+            original, reason="refund", reversal_invoice=other.paid_invoice.number
+        )
+
+        def change(*args):
+            Payment.objects.filter(pk=other.pk).update(amount=-79)
+            return apply_plan(*args)
+
+        with patch(
+            "weblate_web.management.commands.reconstruct_hosted_subscriptions.apply_plan",
+            change,
+        ):
+            result = self.execute("--apply", option, blocked=True)
+        self.assertEqual(result["findings"][0]["code"], "payment_approval_conflict")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_reversal_conflicts(self):
+        _, original, other = self.reversal()
+        option = self.approval(
+            original, reason="chargeback", reversal_invoice=other.paid_invoice.number
+        )
+        customer = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        for fields in (
+            {"amount": -79},
+            {"currency": Payment.CURRENCY_USD},
+            {"customer": customer},
+            {"state": Payment.PENDING},
+        ):
+            with self.subTest(fields=fields):
+                Payment.objects.filter(pk=other.pk).update(**fields)
+                self.execute("--apply", option, blocked=True)
+                Payment.objects.filter(pk=other.pk).update(
+                    amount=-80,
+                    currency=Payment.CURRENCY_EUR,
+                    customer=self.customer,
+                    state=Payment.PROCESSED,
+                )
+        Payment.objects.create(
+            customer=self.customer,
+            amount=-80,
+            state=Payment.PROCESSED,
+            invoice=other.paid_invoice.number,
+        )
+        self.data.pop("generated_at")
+        self.execute("--apply", option, blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_null_service(self):
+        p = self.purchase(invoice="1234")
+        self.row["invoices"][0].update(payment=None, ref="1234")
+        self.row["references"] = {}
+        for value in (False, 0, self.service.pk + 1, None):
+            Payment.objects.filter(pk=p.pk).update(extra={**p.extra, "service": value})
+            self.execute(blocked=value is not None)
+
+    def test_late_reactivation(self):
+        self.purchase()
+        late = self.purchase("2024-03-01", "2024-03-31")
+        self.row["events"] = [
+            {
+                "id": 1,
+                "event": "automatic_termination",
+                "timestamp": "2024-03-07T10:00:00Z",
+            }
+        ]
+        self.execute(blocked=True)
+        receipt = {
+            "id": 2,
+            "event": "payment",
+            "timestamp": "2024-03-25T10:00:00Z",
+            "payment_id": str(late.pk),
+        }
+        self.row["received"] = [str(late.pk)]
+        self.row["events"].extend([receipt, {**receipt, "id": 3}])
+        self.execute(blocked=True)
+        self.row["events"].pop()
+        result = self.execute("--apply")
+        self.assertEqual(
+            result["reactivations"][0]["received_at"], "2024-03-25T10:00:00+00:00"
+        )
+        self.assertFalse(Subscription.objects.earliest("expires").enabled)
+        latest = Subscription.objects.latest("expires")
+        self.assertTrue(latest.enabled)
+        self.assertEqual(
+            latest.hosted_starts_at, midnight(date(2024, 3, 1), HOSTED_ZONE)
+        )
+        self.assertEqual(latest.expires, midnight(date(2024, 4, 1), HOSTED_ZONE))
+        self.execute("--verify")
+        self.purchase("2024-04-01", "2024-04-30")
+        self.data.pop("generated_at")
+        self.execute("--apply")
+        self.assertEqual(Subscription.objects.count(), 2)
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.row["events"].append(
+            {"id": 4, "event": "terminated", "timestamp": "2024-04-15T10:00:00Z"}
+        )
+        self.execute("--apply")
+        self.assertFalse(Subscription.objects.filter(enabled=True).exists())
+        self.execute("--verify")

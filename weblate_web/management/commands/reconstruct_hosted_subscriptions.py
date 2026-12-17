@@ -27,6 +27,7 @@ from weblate_web.hosted_association import (
     registration_evidence,
 )
 from weblate_web.hosted_invoice_approvals import invoice_approvals
+from weblate_web.hosted_payment_approvals import payment_approvals
 from weblate_web.hosted_purchases import Review
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.hosted_reconstruction import (
@@ -43,7 +44,7 @@ from weblate_web.hosted_users import iter_chunks
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
-from weblate_web.models import Service
+from weblate_web.models import HostedReconstruction, Service
 from weblate_web.packages import hosted_plan_to_package
 
 if TYPE_CHECKING:
@@ -145,6 +146,10 @@ def validate_plan_approvals(entries: list[Row]) -> dict[int, Row]:
 
 
 def load_approvals(inventory: Inventory, options: Row) -> None:
+    if options["payment_approvals"]:
+        inventory.payment_approvals.update(
+            payment_approvals(options["payment_approvals"])
+        )
     if options["invoice_approvals"]:
         inventory.invoice_approvals.update(
             invoice_approvals(options["invoice_approvals"])
@@ -455,6 +460,15 @@ def preflight(stream: BinaryIO, inventory: Inventory, batch_size: int) -> None:
     owners: dict[UUID, int] = {}
     for batch in iter_chunks(rows(stream), batch_size):
         inventory.deferred.update(deferred_candidates(batch, inventory))
+        # Include saved reversals in cross-billing claims, even on verification.
+        candidates = {row["id"] for row in batch} - inventory.deferred
+        saved = HostedReconstruction.objects.filter(
+            billing__in=candidates, evidence__has_key="payment_exclusions"
+        )
+        for billing, approval in saved.values_list(
+            "billing", "evidence__payment_exclusions__approval"
+        ):
+            inventory.payment_approvals.setdefault(billing, approval)
         for row in batch:
             billing = row["id"]
             if billing in inventory.deferred:
@@ -494,6 +508,11 @@ class Command(BaseCommand):
             "--invoice-approvals",
             type=Path,
             help="Reviewed corrections for individual historical invoices.",
+        )
+        parser.add_argument(
+            "--payment-approvals",
+            type=Path,
+            help="Reviewed duplicate imports and reversed historical payments.",
         )
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")

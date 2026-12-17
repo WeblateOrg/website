@@ -511,7 +511,16 @@ def resolve_purchase(
         if record.get(k)
     }
     if extra.get("plan") not in {None, ""}:
-        ids.add(str(extra["plan"]))
+        correction = hints.corrections.get(invoice["id"], {})
+        # Ignore only the reviewed payment metadata. Independent plan events
+        # and the financial invoice still have to agree with the description.
+        if "inherited_plan_id" in correction and str(extra["plan"]) == str(
+            correction["inherited_plan_id"]
+        ):
+            if described_plan(payment) != correction["plan"]:
+                raise Review("invoice_approval_conflict", invoice=invoice["id"])
+        else:
+            ids.add(str(extra["plan"]))
     starts_at = midnight(start, zone)
     carried = (
         unchanged_plan(previous, key, starts_at, row["events"]) if not ids else None
@@ -757,18 +766,59 @@ def termination_history(
     return terminations, cutoff
 
 
+def late_reactivation(
+    row: Row, purchase: Purchase, terminations: list[datetime], generated: datetime
+) -> Row | None:
+    if not purchase.payment:
+        return None
+    stamps = [stamp for stamp in terminations if purchase.start <= stamp < purchase.end]
+    if not stamps:
+        return None
+    receipts = [
+        e
+        for e in row["events"]
+        if e["event"] == "payment" and e.get("payment_id") == str(purchase.payment)
+    ]
+    if len(receipts) != 1:
+        return None
+    received = datetime.fromisoformat(receipts[0]["timestamp"])
+    if stamps[-1] < received < purchase.end and received <= generated:
+        return {
+            "invoice": purchase.invoice,
+            "payment": str(purchase.payment),
+            "terminated_at": stamps[-1].isoformat(),
+            "received_at": received.isoformat(),
+        }
+    return None
+
+
 def episodes(
     row: Row,
     history: list[Purchase],
-    terminations: list[datetime],
-    cutoff: datetime | None,
+    previous: Row | None,
     inventory: Inventory,
+    decisions: Row,
 ) -> tuple[Episode, ...]:
     groups: list[list[Purchase]] = []
     disabled = set()
+    pending, cutoff = termination_history(row, inventory.generated, previous)
     for purchase in history:
-        replaced = groups and any(
-            groups[-1][-1].start <= stamp < purchase.start for stamp in terminations
+        # A renewal may have settled after automatic termination even though
+        # the invoice starts immediately after the previous paid period.
+        restored = late_reactivation(row, purchase, pending, inventory.generated)
+        # Keep an established episode boundary if Hosted later terminates it.
+        if (
+            restored
+            and row["state"] != "active"
+            and (not previous or restored not in previous.get("reactivations", []))
+        ):
+            restored = None
+        if restored:
+            decisions.setdefault("reactivations", []).append(restored)
+            pending = [stamp for stamp in pending if stamp >= purchase.end]
+        replaced = groups and (
+            restored
+            or any(groups[-1][-1].start <= stamp < purchase.start for stamp in pending)
         )
         if replaced:
             disabled.add(groups[-1][0].invoice)
@@ -776,9 +826,10 @@ def episodes(
             groups.append([])
         groups[-1].append(purchase)
     if cutoff is not None:
+        decisions["termination_cutoff"] = cutoff.isoformat()
         disabled.update(group[0].invoice for group in groups if group[-1].end > cutoff)
         disabled.add(groups[-1][0].invoice)
-    elif terminations and terminations[-1] >= history[-1].start:
+    elif pending and pending[-1] >= history[-1].start:
         raise Review("reactivation_review")
     source = (
         UUID(row["recurring_payment"])

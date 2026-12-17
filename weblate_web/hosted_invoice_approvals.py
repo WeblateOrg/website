@@ -37,12 +37,13 @@ def validate_entry(entry: Row) -> None:
         "period",
         "plan",
     }
-    overrides = {"replaces_description", "replaces_plan_id"}
+    overrides = {"replaces_description", "replaces_plan_id", "inherited_plan_id"}
     if not isinstance(entry, dict) or set(entry) - overrides != fields:
         raise ValueError
     if len(set(entry) & overrides) > 1 or any(
         not isinstance(entry[k], int) or isinstance(entry[k], bool) or entry[k] <= 0
-        for k in identifiers | ({"replaces_plan_id"} & entry.keys())
+        for k in identifiers
+        | ({"replaces_plan_id", "inherited_plan_id"} & entry.keys())
     ):
         raise ValueError
     if not all(

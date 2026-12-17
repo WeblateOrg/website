@@ -430,6 +430,13 @@ keeps consecutive purchases together and disables all outstanding
 coverage, including prepaid periods that have yet to start. A future
 start can still appear as `scheduled` without granting access.
 
+For an active billing, a renewal can settle after termination even when its
+invoice starts before termination. Reconstruction requires a unique successful
+Hosted receipt for that purchase after termination, within the invoice period
+and no later than the export. Review `reactivations` for the termination and
+receipt timestamps. The previous subscription is disabled. The new one keeps
+the original invoice dates. An initiation alone cannot establish reactivation.
+
 If Hosted has no termination event, reconstruction uses the timestamp of
 the first applied export showing the termination. Later exports reuse
 that cutoff while the billing remains terminated. A recorded termination
@@ -440,8 +447,9 @@ Payment creation times determine whether the authorization predates a
 renewal and which payment is reported as `latest_payment`. A prepaid
 authorization can cover a later invoice period than its renewals.
 Every processed payment, including the authorization, must still have
-a purchased period. Review `missing_period` before applying. A cancelled
-authorization grants no renewal rights and leaves the purchased end unchanged.
+a purchased period unless explicitly excluded below. Review `missing_period`
+before applying. A cancelled authorization grants no renewal rights and
+leaves the purchased end unchanged.
 
 Hosted invoice dates include both endpoints in the exported time zone. The
 website stores the start at local midnight and the exclusive end at local
@@ -515,14 +523,53 @@ payment UUID from the export. Use `null` for an absent payment reference.
 Use `m` or `y` for the reviewed package cadence. Dates still determine the
 full purchased interval. No currency conversion or price inference occurs.
 
-Two mutually exclusive corrections can address known discrepancies.
+Three mutually exclusive corrections can address known discrepancies.
 `replaces_description` names the original plan slug from the payment
 description when there is no recorded plan ID. `replaces_plan_id` identifies
 stale payment metadata and requires the paid financial invoice package
-to confirm the approved tier and cadence. Ordinary approvals cannot
-override recorded plans. Review `invoice_approvals` in the report. Once
-saved they are reused without the file. Changed evidence or a conflicting
-replacement requires another review.
+to confirm the approved tier and cadence. Use `inherited_plan_id` for a
+renewal that may have inherited the original payment's plan ID. When that ID
+is present, the payment description must confirm the approved plan. Conflicts
+with independent plan events or invoiced packages still block reconstruction.
+Ordinary approvals cannot override recorded plans. Review `invoice_approvals`
+in the report. Once saved they are reused without the file. Changed evidence
+or a conflicting replacement requires another review.
+
+### Review duplicate imports and historical reversals
+
+Use `--payment-approvals approved-payments.json` on the dry run and application.
+The private JSON array accepts one reviewed exception per billing. The
+`invoice` field here is the financial invoice number. The positive payment
+UUID and amount must match the shared database.
+
+```json
+[
+  {
+    "billing": 42, "service": 17, "customer": 9,
+    "payment": "00000000-0000-4000-8000-000000000001",
+    "invoice": "1025000001", "amount": "70.00", "currency": "EUR",
+    "reason": "refund", "reversal_invoice": "1025000002"
+  }
+]
+```
+
+For `refund` or `chargeback`, supply the reviewed follow-up invoice number.
+Each number must identify a unique processed payment. The later payment
+must reverse the full EUR amount for the same customer. This supports
+standalone invoices issued before credit notes. Neither payment can be
+linked to a purchased Hosted period or used as a recurring source.
+
+For `duplicate`, omit `reversal_invoice` and supply the numeric `hosted_invoice`
+ID, `duplicate_payment` UUID and `duplicate_amount` decimal string. Both
+payments must be imports with the same invoice number. The Hosted invoice
+must explicitly identify the retained payment. Only the reviewed extra
+import is excluded.
+
+Review `payment_exclusions` before applying. Excluded payments remain subject
+to ownership and duplicate-claim checks. A null service tag is treated as
+absent. The command saves the approval and resolved identifiers for reruns
+and verification. Investigate `payment_approval_conflict` against the original
+documents. Never edit financial records to make an approval match.
 
 ### Approve historical plans for specific invoices
 
