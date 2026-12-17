@@ -8,12 +8,13 @@
       <div class="box box-tabs">
         <h3>{% translate "Premium Cloud" %}</h3>
         <p>{% translate "managed hosting for your team" %}</p>
-        <ul class="pricing-tabs">
+        <div class="pricing-tabs">
           {% for package in hosting_packages %}
-            <li {% if forloop.first %}class="current"{% endif %}
-                data-tab="plan-{{ package.name }}">{{ package.short_name }}</li>
+            <button type="button"
+                    aria-pressed="{{ forloop.first|yesno:'true,false' }}"
+                    data-tab="plan-{{ package.name }}">{{ package.short_name }}</button>
           {% endfor %}
-        </ul>
+        </div>
         {% for package in hosting_packages %}
           <div id="plan-{{ package.name }}"
                class="tab-content {% if forloop.first %}current{% endif %}">

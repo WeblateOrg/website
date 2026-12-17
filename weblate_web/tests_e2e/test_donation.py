@@ -24,11 +24,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from playwright.sync_api import expect
+
+from weblate_web.tests_e2e.accessibility import assert_accessibility
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
 pytestmark = [
+    pytest.mark.accessibility,
     pytest.mark.django_db,
     pytest.mark.usefixtures("e2e_setup"),
 ]
@@ -83,6 +87,7 @@ def wait_for_reward_animation(page: Page) -> None:
 def capture_step(page: Page, name: str) -> None:
     """Capture a full-page screenshot for important donation flow steps."""
     wait_for_reward_animation(page)
+    assert_accessibility(page, name)
     page.screenshot(path=f"test-results/donation-{name}.png", full_page=True)
 
 
@@ -123,6 +128,19 @@ def complete_debug_payment(page: Page) -> None:
 class TestDonationFlow:  # pylint: disable=redefined-outer-name
     """Test suite for donations."""
 
+    def test_invalid_donation_amount(self, page: Page, live_server, authenticated_user):
+        """Associate server-side donation errors with the amount field."""
+        log_in(page, live_server)
+        page.goto(f"{live_server.url}/en/donate/new/")
+        amount = page.get_by_label("Choose your amount in EUR")
+        amount.fill("1")
+        page.locator(".payment-form form").evaluate("form => form.noValidate = true")
+        page.get_by_role("button", name="Continue", exact=True).click()
+        assert amount.get_attribute("aria-invalid") == "true"
+        described_by = amount.get_attribute("aria-describedby")
+        assert described_by and "id_amount_error" in described_by.split()
+        assert_accessibility(page, "Donation amount error")
+
     def test_one_time_donation_without_reward(
         self, page: Page, live_server, authenticated_user
     ):
@@ -135,8 +153,22 @@ class TestDonationFlow:  # pylint: disable=redefined-outer-name
         assert_no_server_error(page)
         capture_step(page, "one-time-01-form")
 
-        page.fill('input[name="amount"]', "10")
-        page.click('label[for="single-payment"]')
+        status = page.locator("#reward-status")
+        amount = page.locator("#donate-amount")
+        expect(status).to_have_text("Your reward options")
+        amount.fill("800")
+        amount.press("Tab")
+        expect(status).to_have_text("Whoa! You can get any reward.")
+        amount.fill("10")
+        amount.press("Tab")
+        expect(status).to_have_text("Your reward options")
+        assert page.locator("#single-payment").evaluate(
+            "input => input.matches(':focus-visible')"
+        )
+        page.keyboard.press("ArrowRight")
+        assert page.locator("#monthly").is_checked()
+        page.keyboard.press("ArrowLeft")
+        assert page.locator("#single-payment").is_checked()
         page.click('button[data-reward-input="reward-0"]')
         capture_step(page, "one-time-02-selected")
         page.click('input[type="submit"]')

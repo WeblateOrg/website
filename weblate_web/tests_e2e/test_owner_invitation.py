@@ -29,13 +29,18 @@ from django.core import mail
 
 from weblate_web.models import Service
 from weblate_web.payments.models import Customer, CustomerOwnerInvitation
+from weblate_web.tests_e2e.accessibility import assert_accessibility
 from weblate_web.utils import PAYMENTS_ORIGIN
 
 if TYPE_CHECKING:
     from django.core.mail import EmailAlternative, EmailMultiAlternatives
     from playwright.sync_api import Page
 
-pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("e2e_setup")]
+pytestmark = [
+    pytest.mark.accessibility,
+    pytest.mark.django_db,
+    pytest.mark.usefixtures("e2e_setup"),
+]
 
 SCREENSHOT_DIR = Path("test-results")
 PASSWORD = "owner-invitation-password"  # ruff: ignore[hardcoded-password-string]
@@ -86,6 +91,7 @@ def test_customer_owner_invitation_flow(page: Page, live_server) -> None:
 
     log_in(page, live_server, owner)
     page.goto(f"{live_server.url}/en/user/")
+    assert_accessibility(page, "Invite owner")
     page.fill('input[name="email"]', invitee.email)
     page.get_by_role("button", name="Invite owner").click()
     page.wait_for_load_state("networkidle")
@@ -94,6 +100,7 @@ def test_customer_owner_invitation_flow(page: Page, live_server) -> None:
     assert invitee not in customer.owners.all()
     assert invitee.email not in customer.get_notify_emails()
     assert page.get_by_text("Pending invitation", exact=True).is_visible()
+    assert_accessibility(page, "Pending invitation")
     capture(page, "invitation-pending")
 
     message = cast("EmailMultiAlternatives", mail.outbox[0])
@@ -112,6 +119,7 @@ def test_customer_owner_invitation_flow(page: Page, live_server) -> None:
     page.goto(invitation_url)
     assert page.get_by_role("heading", name="Customer owner invitation").is_visible()
     assert page.get_by_text("Invitation Customer", exact=True).is_visible()
+    assert_accessibility(page, "Accept invitation")
     capture(page, "invitation-confirmation")
     page.get_by_role("button", name="Accept invitation").click()
     page.wait_for_load_state("networkidle")

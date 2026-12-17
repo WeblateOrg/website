@@ -16,15 +16,7 @@
             {% csrf_token %}
             <input type="hidden" name="payment" value="{{ payment.pk }}">
             {% for field in form %}
-              <div class="form-line">
-                <div class="line-left">{{ field.label }}</div>
-                <div class="line-right">
-                  {{ field.errors }}
-                  {{ field }}
-                  {% if field.help_text %}<p class="help">{{ field.help_text|safe }}</p>{% endif %}
-                </div>
-                <div class="clear"></div>
-              </div>
+              {% include "payment/customer-field.html" with field=field only %}
             {% endfor %}
             <div class="payment-pick"></div>
             <input type="submit" class="button center make-payment" value="{% translate "Save" %}" />

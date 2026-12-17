@@ -218,6 +218,7 @@ disable = [
 ]
 
 [tool.pytest.ini_options]
+markers = ["accessibility: check rendered pages with axe-core"]
 DJANGO_SETTINGS_MODULE = "weblate_web.settings_test"
 addopts = "--reuse-db --cov=weblate_web --cov-report= --ignore=weblate_web/tests_e2e"
 python_files = ["test_*.py", "tests.py"]

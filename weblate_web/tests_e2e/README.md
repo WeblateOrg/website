@@ -20,6 +20,12 @@ Before running the E2E tests, you need to:
    uv sync --dev
    ```
 
+1. Install the pinned axe-core test dependency using Node.js and npm:
+
+   ```bash
+   npm ci --ignore-scripts
+   ```
+
 1. Install Playwright browsers:
 
    ```bash
@@ -53,6 +59,22 @@ Before running the E2E tests, you need to:
 ```bash
 uv run pytest weblate_web/tests_e2e/
 ```
+
+### Accessibility checks
+
+```bash
+uv run pytest weblate_web/tests_e2e/ -m accessibility
+```
+
+These tests inject a local copy of axe-core into rendered public, account, and
+checkout pages. They check WCAG 2.2 A and AA rules, a single main landmark, and
+landmark coverage. The checkout tests use the debug payment backend.
+
+Call `assert_accessibility(page, state)` after the expected content is visible
+and mark the test with `@pytest.mark.accessibility`. Failures identify the
+state, rule, affected element, and suggested fix. Use `--log-cli-level=INFO`
+to see checks requiring manual review. Also check keyboard navigation, focus
+visibility, and text over background images manually.
 
 ### Run specific test file
 

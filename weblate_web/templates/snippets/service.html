@@ -30,15 +30,20 @@
 
   {% if service.needs_token %}
     <div class="form-line service-text-formatting bdr-btm">
-      <div class="line-left p-top">{% translate "Activation token" %}</div>
+      <label class="line-left p-top" for="secret-{{ service.pk }}">{% translate "Activation token" %}</label>
       <div class="line-right">
-        <input value="{{ service.secret }}" readonly class="fullwidth">
+        <input id="secret-{{ service.pk }}"
+               value="{{ service.secret }}"
+               readonly
+               class="fullwidth">
         <br />
         {% if service.site_url %}
           <a class="button button-med-100 inline"
              href="{{ service.site_url|safe_site_url }}/manage/?activation={{ service.secret }}">{% translate "Activate" %}</a>
         {% endif %}
-        <a class="button button-med-100 inline" data-clipboard-text="{{ service.secret }}">{% translate "Copy" %}</a>
+        <button type="button"
+                class="button button-med-100 inline"
+                data-clipboard-text="{{ service.secret }}">{% translate "Copy" %}</button>
         <form class="form-inline"
               method="post"
               action="{% url "service-token" pk=service.pk %}">
@@ -70,12 +75,17 @@
   {% endif %}
   {% if service.backup_repository %}
     <div class="form-line service-text-formatting bdr-btm">
-      <div class="line-left p-top">{% translate "Backup repository" %}</div>
+      <label class="line-left p-top"
+             for="backup_repository-{{ service.pk }}">{% translate "Backup repository" %}</label>
       <div class="line-right">
-        <input value="{{ service.backup_repository }}" readonly class="fullwidth">
+        <input id="backup_repository-{{ service.pk }}"
+               value="{{ service.backup_repository }}"
+               readonly
+               class="fullwidth">
         <br />
-        <a class="button button-med-100 inline"
-           data-clipboard-text="{{ service.backup_repository }}">{% translate "Copy" %}</a>
+        <button type="button"
+                class="button button-med-100 inline"
+                data-clipboard-text="{{ service.backup_repository }}">{% translate "Copy" %}</button>
         <a class="button button-med-170 inline border rev"
            href="https://docs.weblate.org/en/latest/admin/backup.html#cloudbackup">{% translate "Documentation" %}</a>
       </div>

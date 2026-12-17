@@ -88,40 +88,54 @@
         {% if user.is_authenticated %}
           <form action="{% url 'logout' %}" method="post">
             {% csrf_token %}
-            <button type="suvbmit" class="user-logout">{% translate "Sign out" %}</button>
+            <button type="submit" class="user-logout">{% translate "Sign out" %}</button>
           </form>
-          <a href="{% url 'user' %}" class="user-tab">
-            <img src="https://hosted.weblate.org/avatar/32/{{ user.username }}.png" />
+          <a href="{% url 'user' %}"
+             class="user-tab"
+             aria-label="{% translate 'My account' %}">
+            <img src="https://hosted.weblate.org/avatar/32/{{ user.username }}.png" alt="" />
           </a>
         {% else %}
-          <a href="{% url 'user' %}" class="user-tab user-anonymous"></a>
+          <a href="{% url 'user' %}"
+             class="user-tab user-anonymous"
+             aria-label="{% translate 'Sign in' %}"></a>
         {% endif %}
         <a href="https://hosted.weblate.org/"
            class="button border small app"
            target="_blank">{% translate "Go Weblate!" %}</a>
         {% include "snippets/main-menu.html" %}
         {# djlint:off #}
-          <a href="#" class="menu-show"><span></span><span></span><span></span><span></span>Menu</a>
+          <button type="button" class="menu-show" aria-expanded="false" aria-controls="mobile-menu"><span></span><span></span><span></span><span></span>{% translate "Menu" %}</button>
         {# djlint:on #}
       </div>
     </header>
 
-    {% block box %}
-    {% endblock box %}
+    <section class="mobile-menu" id="mobile-menu" aria-label="{% translate 'Mobile menu' %}">
+      <div class="logo">
+        <a href="{% url 'home' %}">Weblate</a>
+      </div>
+      {% include "snippets/main-menu.html" with full_menu=1 mobile_menu=1 %}
+      {% include "snippets/languages.html" %}
+    </section>
 
-    {% if messages %}
-      <section class="content messages">
-        <div class="row">
-          <div class="wrap">
-            {% for message in messages %}
-              <div class="alert {{ message.tags }}" role="alert">{{ message }}</div>
-            {% endfor %}
+    <main>
+      {% block box %}
+      {% endblock box %}
+
+      {% if messages %}
+        <section class="content messages">
+          <div class="row">
+            <div class="wrap">
+              {% for message in messages %}
+                <div class="alert {{ message.tags }}" role="alert">{{ message }}</div>
+              {% endfor %}
+            </div>
           </div>
-        </div>
-      </section>
-    {% endif %}
+        </section>
+      {% endif %}
 
-    {% block content %}{% endblock %}
+      {% block content %}{% endblock %}
+    </main>
 
     <footer>
       <div class="row">
@@ -159,14 +173,6 @@
         </div>
       </div>
     </footer>
-    <section class="mobile-menu">
-      <div class="logo">
-        <a href="{% url 'home' %}">Weblate</a>
-      </div>
-      {% include "snippets/main-menu.html" with full_menu=1 mobile_menu=1 %}
-      {% include "snippets/languages.html" %}
-    </section>
-
     {% compress js %}
       <script src="{% static "vendor/clipboard.js" %}"></script>
       <script src="{% static "custom.js" %}"></script>

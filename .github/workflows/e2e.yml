@@ -24,6 +24,9 @@ jobs:
         python-version: '3.12'
         cache-suffix: e2e
 
+    - name: Install axe-core
+      run: npm ci --ignore-scripts
+
     - name: Install Playwright browsers
       run: uv run --no-sync playwright install --with-deps chromium
 

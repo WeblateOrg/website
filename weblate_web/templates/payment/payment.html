@@ -102,8 +102,8 @@
               </div>
             {% endif %}
             {% if can_pay %}
-              <div class="title pick">{% translate "Please choose payment method" %}</div>
-              <div class="payment-pick">
+              <div class="title pick" id="method-label">{% translate "Please choose payment method" %}</div>
+              <div class="payment-pick" role="radiogroup" aria-labelledby="method-label">
                 {% for backend in backends %}
                   <input id="pay-{{ backend.name }}"
                          name="method"
