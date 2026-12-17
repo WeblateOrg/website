@@ -405,6 +405,12 @@ urlpatterns = [
         ".well-known/keybase.txt",
         TemplateView.as_view(template_name="keybase.txt", content_type="text/plain"),
     ),
+    path(
+        ".well-known/accesslint-verify",
+        TemplateView.as_view(
+            template_name="accesslint-verify.txt", content_type="text/plain"
+        ),
+    ),
     # Authentication
     path("oidc/", include("weblate_web.oidc_urls", namespace="social")),
     # Admin
