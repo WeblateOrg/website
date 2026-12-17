@@ -1791,12 +1791,23 @@ class PlanApprovalTest(ReconstructionTestCase):
                     *self.approvals(invoices),
                 )
 
+    def test_approval_only_fills_gaps(self):
+        self.purchase("2023-02-01", "2024-01-31", 2, "y")
+        self.purchase(plan=None)
+        result = self.execute("--apply", *self.approvals([1, 2]))
+        self.assertEqual([p["plan"] for p in result["purchases"]], ["basic", "40k"])
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+
+    def test_approval_cannot_replace_unknown_plan(self):
+        self.purchase(plan=99)
+        result = self.execute("--apply", *self.approvals([1]), blocked=True)
+        self.assertEqual(result["findings"][0]["plan_ids"], ["99"])
+
     def test_conflicting_approvals(self):
         self.purchase()
         for fields in (
             {"service": self.service.pk + 1},
             {"customer": self.customer.pk + 1},
-            {"plan": "basic"},
             {"invoices": [2]},
         ):
             with self.subTest(fields=fields):
@@ -1883,3 +1894,151 @@ class PlanInferenceTest(ReconstructionTestCase):
         self.assertEqual(
             self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
         )
+
+
+class HistoricalEvidenceTest(ReconstructionTestCase):
+    def test_description_overrides_carried_plan(self):
+        original = self.purchase("2022-02-01", "2023-01-31", 2, "y")
+        Package.objects.create(
+            name="hosted:40k", price=700, category=ServiceCategory.SHARED
+        )
+        self.purchase(
+            "2023-02-01",
+            "2024-01-31",
+            None,
+            "y",
+            repeat=original,
+            description="Weblate hosting (40k strings) [1 Feb 2023 - 1 Feb 2024]",
+        )
+        result = self.execute("--apply")
+        self.assertEqual([p["plan"] for p in result["purchases"]], ["basic", "40k"])
+        self.assertEqual(result["purchases"][1]["end"], "2024-01-31T23:00:00+00:00")
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+
+    def test_legacy_description_before_upgrade(self):
+        self.purchase(
+            "2023-02-01",
+            "2024-01-31",
+            None,
+            "y",
+            description="Weblate hosting (Basic) [1 Feb 2023 - 31 Jan 2024]",
+        )
+        self.purchase()
+        result = self.execute("--apply")
+        self.assertEqual(result["purchases"][0]["plan"], "basic")
+        self.assertNotIn("inferred_plans", result)
+        self.execute("--verify")
+
+    def test_nonprofit_description(self):
+        Package.objects.create(
+            name="hosted:10k-m", price=47, category=ServiceCategory.SHARED
+        )
+        self.purchase(
+            plan=None,
+            description="Weblate hosting (10k strings for non-profit) [1 Feb 2024 - 29 Feb 2024]",
+        )
+        self.purchase("2024-03-01", "2024-03-31")
+        result = self.execute(blocked=True)
+        self.assertEqual(result["purchases"][0]["plan"], "10k-3c1a385f")
+        self.assertEqual(result["findings"][0]["code"], "discount_review")
+
+    def test_conflicting_description(self):
+        self.purchase(description="Weblate hosting (Basic) [1 Feb 2024 - 29 Feb 2024]")
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "plan_conflict"
+        )
+
+    def test_invoice_package_overrides_carried_plan(self):
+        self.purchase("2023-02-01", "2024-01-31", 2, "y")
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+        )
+        invoice.invoiceitem_set.create(package=self.package, unit_price=70)
+        self.purchase(plan=None, paid_invoice=invoice)
+        result = self.execute("--apply")
+        self.assertEqual([p["plan"] for p in result["purchases"]], ["basic", "40k"])
+        self.execute("--verify")
+
+    def test_invoice_preserves_nonprofit_tier(self):
+        self.row["plan"] = self.snapshot["plan"] = "basic-for-non-profit"
+        self.row["plan_id"] = 3
+        self.service.save(update_fields=["hosted_snapshot"])
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+        )
+        invoice.invoiceitem_set.create(
+            package=Package.objects.get(name="hosted:basic"), unit_price=130
+        )
+        self.purchase("2023-02-01", "2024-01-31", None, "y", paid_invoice=invoice)
+        result = self.execute(blocked=True)
+        self.assertEqual(result["purchases"][0]["plan"], "basic-for-non-profit")
+        self.assertEqual(result["findings"][0]["required_percent"], 50)
+
+    def test_conflicting_invoice_package(self):
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=ServiceCategory.SHARED,
+        )
+        invoice.invoiceitem_set.create(
+            package=Package.objects.get(name="hosted:basic"), unit_price=260
+        )
+        self.purchase(paid_invoice=invoice)
+        result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["findings"][0]["code"], "invoice_package_conflict")
+        invoice.invoiceitem_set.create(package=self.package, unit_price=70)
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"],
+            "invoice_package_conflict",
+        )
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_later_coverage_for_original_payment(self):
+        source = self.purchase("2024-03-01", "2024-03-31", recurring="m")
+        repeat = self.purchase(repeat=source)
+        key = str(source.pk)
+        self.row["recurring_payment"] = key
+        self.row["references"][key].append("billing.recurring")
+        result = self.execute("--apply")
+        self.assertEqual(result["recurring"]["source"], key)
+        self.assertEqual(result["latest_payment"], str(repeat.pk))
+        self.assertEqual(result["purchases"][0]["payment"], str(repeat.pk))
+        sub = Subscription.objects.get()
+        self.assertEqual(sub.payment, source)
+        self.assertEqual(sub.past_payments.get(), repeat)
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+
+    def test_later_source_still_requires_matching_backend_and_period(self):
+        source = self.purchase("2024-03-01", "2024-03-31")
+        self.purchase(repeat=source)
+        for backend, period in (("other", "m"), ("card", "y")):
+            with self.subTest(backend=backend, period=period):
+                Payment.objects.filter(pk=source.pk).update(
+                    backend=backend, recurring=period
+                )
+                finding = self.execute("--apply", blocked=True)["findings"][0]
+                self.assertEqual(finding["code"], "recurring_conflict")
+                self.assertFalse(Subscription.objects.exists())
+
+    def test_reversed_payment_creation(self):
+        source = self.purchase()
+        repeat = self.purchase("2024-03-01", "2024-03-31", repeat=source)
+        Payment.objects.filter(pk=repeat.pk).update(
+            created=source.created - timedelta(days=1)
+        )
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(finding["reason"], "source_chronology")
+
+    def test_source_without_invoice(self):
+        source = self.purchase()
+        self.row["invoices"].clear()
+        self.purchase(repeat=source)
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(
+            finding, {"code": "missing_period", "payments": [str(source.pk)]}
+        )
+        self.assertFalse(Subscription.objects.exists())

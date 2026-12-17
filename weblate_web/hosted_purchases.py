@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -17,9 +18,12 @@ from dateutil.relativedelta import relativedelta
 from weblate_web.categories import ServiceCategory
 from weblate_web.models import Package
 from weblate_web.packages import (
+    HOSTED_NONPROFIT_PLANS,
     HOSTED_PACKAGE_LIMITS,
+    LEGACY_HOSTED_PACKAGES,
     hosted_plan_requires_nonprofit_discount,
     hosted_plan_to_package,
+    package_to_hosted_plan,
 )
 from weblate_web.payments.models import Payment
 
@@ -269,7 +273,10 @@ def invoice_period(
 
 
 def consistent_history(
-    row: Row, ordered: list[tuple[Row, Payment | None]], zone: ZoneInfo
+    row: Row,
+    ordered: list[tuple[Row, Payment | None]],
+    zone: ZoneInfo,
+    packages: dict[int, str],
 ) -> bool:
     """Only backfill a single uninterrupted, consistently documented plan."""
     if not ordered or any(
@@ -277,6 +284,9 @@ def consistent_history(
         != date.fromisoformat(right["start"])
         for (left, _), (right, _) in pairwise(ordered)
     ):
+        return False
+    canonical = HOSTED_NONPROFIT_PLANS.get(row["plan"], row["plan"])
+    if any(package_to_hosted_plan(name) != canonical for name in packages.values()):
         return False
     current = str(row["plan_id"])
     positions = {}
@@ -287,6 +297,8 @@ def consistent_history(
             current,
             row["plan_id"],
         }:
+            return False
+        if (described := described_plan(payment)) and described != row["plan"]:
             return False
         positions[str(payment.pk)] = index
     return consistent_events(
@@ -328,47 +340,111 @@ def consistent_events(
     return True
 
 
+# Hosted formats these from plan.name and strftime("%-d %b %Y"). The
+# description dates are estimates, never evidence of purchased coverage.
+HOSTED_DESCRIPTION = re.compile(
+    r"Weblate hosting \(([^()\n]+)\) "
+    r"\[\d{1,2} [A-Za-z]{3} \d{4} - \d{1,2} [A-Za-z]{3} \d{4}\]"
+)
+DESCRIPTION_PLANS = {
+    **{values[0]: slug for slug, values in LEGACY_HOSTED_PACKAGES.items()},
+    "10k strings": "10k",
+    "40k strings": "40k",
+    "160k strings": "160k",
+    "640k strings": "640k",
+    "10k strings for non-profit": "10k-3c1a385f",
+    "Advanced for non-profit": "advanced-for-non-profit",
+}
+
+
+def described_plan(payment: Payment | None) -> str | None:
+    if not payment or not (match := HOSTED_DESCRIPTION.fullmatch(payment.description)):
+        return None
+    return DESCRIPTION_PLANS.get(match[1])
+
+
+def invoiced_package(payment: Payment | None) -> str | None:
+    if not payment or not payment.paid_invoice:
+        return None
+    names = set(
+        payment.paid_invoice.all_items.exclude(package=None).values_list(
+            "package__name", flat=True
+        )
+    )
+    if len(names) > 1:
+        raise Review(
+            "invoice_package_conflict", payment=str(payment.pk), packages=sorted(names)
+        )
+    name = next(iter(names), None)
+    if name:
+        try:
+            package_to_hosted_plan(name)
+        except ValueError as exc:
+            raise Review(
+                "invoice_package_conflict", payment=str(payment.pk), package=name
+            ) from exc
+    return name
+
+
 @dataclass(frozen=True)
 class PlanHints:
     inventory: Inventory
     approval: Row | None
     inferred: dict[str, str]
-    consistent: bool
+    fallback: str | None
+    packages: dict[int, str]
+
+    def recorded_plan(self, invoice: int, ids: set[str]) -> str | None:
+        if len(ids) != 1:
+            return None
+        plan_id = next(iter(ids))
+        slug = self.inventory.plans.get(plan_id)
+        if (
+            not slug
+            and self.approval
+            and invoice in self.approval["invoices"]
+            and str(self.approval.get("historical_plan_id", "")) == plan_id
+        ):
+            return self.approval["plan"]
+        return slug
 
     def resolve(
-        self, invoice: int, ids: set[str], current: str, carried: str | None
+        self,
+        invoice: int,
+        ids: set[str],
+        payment: Payment | None,
+        carried: str | None,
     ) -> str | None:
-        key = str(invoice)
-        saved = self.inferred.get(key)
+        saved = self.inferred.get(str(invoice))
+        slug = self.recorded_plan(invoice, ids)
+        if ids and not slug:
+            return None
+        described = described_plan(payment)
+        if slug and described and slug != described:
+            raise Review(
+                "plan_conflict", invoice=invoice, plan=slug, description_plan=described
+            )
+        slug = slug or described
+        if saved and slug and saved != slug:
+            raise Review("changed_history", invoice=invoice)
+        if slug or saved:
+            return slug or saved
         approved = (
-            self.approval
+            self.approval["plan"]
             if self.approval and invoice in self.approval["invoices"]
             else None
         )
-        slug = self.inventory.plans.get(next(iter(ids))) if len(ids) == 1 else None
-        if approved:
-            if (
-                ids
-                and slug != approved["plan"]
-                and not (
-                    "historical_plan_id" in approved
-                    and ids == {str(approved["historical_plan_id"])}
-                )
-            ):
-                raise Review(
-                    "plan_approval_conflict", invoice=invoice, plan_ids=sorted(ids)
-                )
-            slug = approved["plan"]
-        if saved:
-            if (ids or approved) and slug != saved:
-                raise Review("changed_history", invoice=invoice)
-            return saved
-        if carried and not approved:
-            return carried
-        if not ids and not approved and self.consistent:
-            self.inferred[key] = current
-            return current
-        return slug
+        if invoice in self.packages:
+            canonical = package_to_hosted_plan(self.packages[invoice])
+            # An invoice identifies the tier but cannot distinguish a nonprofit
+            # from a regular purchase of the same website package.
+            hint = approved or carried or self.fallback
+            if hint and HOSTED_NONPROFIT_PLANS.get(hint) == canonical:
+                return hint
+            return canonical
+        if not approved and not carried and self.fallback:
+            self.inferred[str(invoice)] = self.fallback
+        return approved or carried or self.fallback
 
 
 def resolve_purchase(
@@ -396,7 +472,7 @@ def resolve_purchase(
     carried = (
         unchanged_plan(previous, key, starts_at, row["events"]) if not ids else None
     )
-    slug = hints.resolve(invoice["id"], ids, row["plan"], carried)
+    slug = hints.resolve(invoice["id"], ids, payment, carried)
     if not slug:
         raise Review(
             "plan_conflict" if len(ids) > 1 else "missing_plan",
@@ -423,10 +499,10 @@ def resolve_purchase(
         name = hosted_plan_to_package(slug, period)
     except ValueError as exc:
         raise Review("unsupported_package", plan=slug, invoice=invoice["id"]) from exc
-    if payment and payment.paid_invoice:
-        invoiced = payment.paid_invoice.get_package()
-        if invoiced and invoiced.name != name:
-            raise Review("invoice_package_conflict", payment=key, package=invoiced.name)
+    if (invoiced := hints.packages.get(invoice["id"])) and invoiced != name:
+        raise Review(
+            "invoice_package_conflict", payment=key, package=invoiced, expected=name
+        )
     package = Package.objects.filter(name=name, category=ServiceCategory.SHARED).first()
     if not package:
         raise Review("missing_package", package=name)
@@ -454,15 +530,24 @@ def purchases(
         (invoice, invoice_payment(invoice, payments))
         for invoice in sorted(row["invoices"], key=itemgetter("start", "end", "id"))
     ]
+    packages = {
+        invoice["id"]: name
+        for invoice, payment in ordered
+        if (name := invoiced_package(payment))
+    }
     hints = PlanHints(
-        inventory, approval, inferred, consistent_history(row, ordered, inventory.zone)
+        inventory,
+        approval,
+        inferred,
+        row["plan"]
+        if consistent_history(row, ordered, inventory.zone, packages)
+        else None,
+        packages,
     )
     for invoice, payment in ordered:
         if payment:
             if payment.pk in used:
                 raise Review("ambiguous_payment", payment=str(payment.pk))
-            if payment.repeat_id and payment.repeat_id not in used:
-                raise Review("recurring_conflict", payment=str(payment.pk))
             used.add(payment.pk)
         purchase = resolve_purchase(
             invoice, payment, row, result[-1] if result else None, hints
@@ -470,6 +555,14 @@ def purchases(
         if payment and payment.repeat_id:
             root = payments[payment.repeat_id]
             period = root.recurring_period_for_settlement or root.extra.get("period")
+            # A prepaid source can cover a later period than its renewals.
+            # Uninvoiced sources still fail the complete payment check below.
+            if root.created >= payment.created:
+                raise Review(
+                    "recurring_conflict",
+                    payment=str(payment.pk),
+                    reason="source_chronology",
+                )
             if (period and period != purchase.period) or (
                 root.backend and payment.backend and root.backend != payment.backend
             ):
@@ -529,6 +622,7 @@ def recurring(row: Row, payments: dict[UUID, Payment], history: list[Purchase]) 
         for p in history
         if p.payment and not payments[p.payment].repeat_id
     ]
+    roots.sort(key=lambda payment: payment.created)
     source = payments.get(UUID(pointer)) if pointer else None
     if pointer and (not source or not roots or roots[-1] != source):
         raise Review("recurring_conflict", payment=pointer)

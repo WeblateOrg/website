@@ -386,9 +386,21 @@ billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
 Review the proposed packages, purchases, latest payment, recurring source,
 effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
-When a renewal omits the plan, reconstruction first tries to carry forward
-the preceding payment's plan across consecutive invoices. It checks receipt
-order and intervening changes, deriving the period from the new invoice dates.
+Hosted omitted the plan ID on some automatic renewals. Reconstruction
+recognizes known plan names in Hosted payment descriptions such as
+`Weblate hosting (40k strings) [1 Jan 2025 - 31 Jan 2025]`. The dates in
+the description are estimates. Only Hosted invoice dates establish coverage.
+The renewal can purchase a different tier from its recurring authorization.
+
+A single distinct package on the paid financial invoice can also identify
+the tier. Its cadence must agree with the purchased period. Conflicting
+recorded plans or multiple distinct invoiced packages require review.
+A regular package can also represent a non-profit plan, so reconstruction
+preserves matching non-profit evidence.
+
+Where direct evidence is missing, reconstruction uses invoice-specific
+approvals or carries forward a preceding payment's plan across consecutive
+invoices after checking receipt order and intervening changes.
 
 If an initial purchase or renewal still lacks a plan, reconstruction can
 use the synchronized current plan. This assumes the plan stayed unchanged
@@ -423,9 +435,13 @@ the first applied export showing the termination. Later exports reuse
 that cutoff while the billing remains terminated. A recorded termination
 event takes precedence when it becomes available.
 
-The original recurring authorization can differ
-from the latest purchase. A cancelled authorization grants no renewal rights
-and leaves the purchased end unchanged.
+The original recurring authorization can differ from the latest purchase.
+Payment creation times determine whether the authorization predates a
+renewal and which payment is reported as `latest_payment`. A prepaid
+authorization can cover a later invoice period than its renewals.
+Every processed payment, including the authorization, must still have
+a purchased period. Review `missing_period` before applying. A cancelled
+authorization grants no renewal rights and leaves the purchased end unchanged.
 
 Hosted invoice dates include both endpoints in the exported time zone. The
 website stores the start at local midnight and the exclusive end at local
@@ -459,9 +475,10 @@ exact Hosted invoice IDs from the inventory. For example:
 ```
 
 Only include `historical_plan_id` when you have identified a retired ID
-missing from the inventory's plan mapping. The approval is limited to the
-listed purchases. It cannot replace a conflicting known plan or bypass
-ownership, package, invoice period or recurring payment checks.
+missing from the inventory's plan mapping. The approval fills gaps only
+on the listed purchases. For example, an approval for Medium preserves a
+documented earlier Basic purchase on the same billing. Approvals cannot
+bypass ownership, package, invoice period or recurring payment checks.
 
 Add `--plan-approvals approved-plans.json` to the dry run and `--apply`.
 It can be combined with `--discount-approvals`. Check each `plan_approval`

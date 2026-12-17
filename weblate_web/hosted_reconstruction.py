@@ -738,8 +738,10 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         "customer": service.customer_id,
         "workspace_id": row["workspace_id"],
         "recurring": renewal,
-        "latest_payment": next(
-            (str(p.payment) for p in reversed(history) if p.payment), None
+        "latest_payment": (
+            str(max(payments.values(), key=lambda p: (p.created, p.pk)).pk)
+            if payments
+            else None
         ),
         "purchases": result["purchases"],
         "terminated": row["state"] == "terminated",
