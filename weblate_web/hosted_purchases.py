@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from weblate_web.hosted_reconstruction import Inventory
 
 Row = dict[str, Any]
+NONCOMMERCIAL = {"libre", "libre-2-5m", "weblate-unlimited"}
 
 
 class Review(Exception):
@@ -125,10 +126,9 @@ def upgrade_time(
     ):
         return None
     # Preserve scheduled changes when Hosted still enforces the earlier plan.
-    if hosted_plan_to_package(
-        row["plan"], purchase.period
-    ) != purchase.package.name and (
-        purchase.start > inventory.generated or "new_plan_id" not in receipt
+    if row["plan"] in NONCOMMERCIAL or (
+        hosted_plan_to_package(row["plan"], purchase.period) != purchase.package.name
+        and (purchase.start > inventory.generated or "new_plan_id" not in receipt)
     ):
         return None
     return received
@@ -240,15 +240,26 @@ def unchanged_plan(
 
 
 def invoice_period(
-    invoice: Row, start: date, end: date, periods: set[str], *, consecutive: bool
+    invoice: Row,
+    start: date,
+    periods: set[str],
+    *,
+    consecutive: bool,
+    approved: str | None = None,
 ) -> str:
     """Recognize both inclusive end dates used by Hosted for a full period."""
+    end = date.fromisoformat(invoice["end"])
     expected = {}
     for code, months in (("m", 1), ("y", 12)):
         anniversary = start + relativedelta(months=months)
         # Hosted cf9bcf43 started subtracting a day in February 2019.
         expected[code] = (anniversary - timedelta(days=1), anniversary)
     period = next((code for code, dates in expected.items() if end in dates), None)
+    if approved:
+        periods.add(approved)
+        # Corrections preserve the exact purchased range, including extended years.
+        if period is None:
+            period = approved
     # Adjustments change coverage while retaining the purchased package cadence.
     if period is None and consecutive and periods in ({"m"}, {"y"}):
         stop = end + timedelta(days=1)
@@ -393,6 +404,37 @@ class PlanHints:
     inferred: dict[str, str]
     fallback: str | None
     packages: dict[int, str]
+    corrections: dict[int, Row]
+
+    def corrected_plan(
+        self, invoice: int, ids: set[str], payment: Payment | None
+    ) -> str:
+        entry = self.corrections[invoice]
+        slug = entry["plan"]
+        described = described_plan(payment)
+        recorded = self.recorded_plan(invoice, ids)
+        if "replaces_plan_id" in entry:
+            # Bank invoice edited after the original payment was created.
+            valid = (
+                ids == {str(entry["replaces_plan_id"])}
+                and payment is not None
+                and str(payment.extra.get("plan")) in ids
+                and described is None
+                and self.packages.get(invoice)
+                == hosted_plan_to_package(slug, entry["period"])
+            )
+        elif "replaces_description" in entry:
+            valid = not ids and described == entry["replaces_description"]
+        else:
+            valid = (not ids or recorded == slug) and described in {None, slug}
+        if not valid:
+            raise Review(
+                "invoice_approval_conflict",
+                invoice=invoice,
+                plan_ids=sorted(ids),
+                description_plan=described,
+            )
+        return slug
 
     def recorded_plan(self, invoice: int, ids: set[str]) -> str | None:
         if len(ids) != 1:
@@ -415,6 +457,8 @@ class PlanHints:
         payment: Payment | None,
         carried: str | None,
     ) -> str | None:
+        if invoice in self.corrections:
+            return self.corrected_plan(invoice, ids, payment)
         saved = self.inferred.get(str(invoice))
         slug = self.recorded_plan(invoice, ids)
         if ids and not slug:
@@ -484,8 +528,8 @@ def resolve_purchase(
     period = invoice_period(
         invoice,
         start,
-        end,
         periods,
+        approved=hints.corrections.get(invoice["id"], {}).get("period"),
         consecutive=payment is not None
         and (
             (previous is not None and previous.end == starts_at)
@@ -521,8 +565,7 @@ def purchases(
     row: Row,
     payments: dict[UUID, Payment],
     inventory: Inventory,
-    approval: Row | None,
-    inferred: dict[str, str],
+    decisions: Row,
 ) -> list[Purchase]:
     result: list[Purchase] = []
     used: set[UUID] = set()
@@ -535,14 +578,29 @@ def purchases(
         for invoice, payment in ordered
         if (name := invoiced_package(payment))
     }
+    for item in decisions.get("manual_invoices", []):
+        if item["package"]:
+            invoice = item["invoice"]
+            if invoice in packages or any(i["id"] == invoice and p for i, p in ordered):
+                raise Review("ambiguous_payment", invoice=invoice)
+            try:
+                package_to_hosted_plan(item["package"])
+            except ValueError as exc:
+                raise Review(
+                    "invoice_package_conflict", invoice=invoice, package=item["package"]
+                ) from exc
+            packages[invoice] = item["package"]
+    inferred = decisions.get("inferred_plans", {})
     hints = PlanHints(
         inventory,
-        approval,
+        decisions.get("plan_approval"),
         inferred,
         row["plan"]
-        if consistent_history(row, ordered, inventory.zone, packages)
+        if row["plan"] not in NONCOMMERCIAL
+        and consistent_history(row, ordered, inventory.zone, packages)
         else None,
         packages,
+        {a["invoice"]: a for a in decisions.get("invoice_approvals", [])},
     )
     for invoice, payment in ordered:
         if payment:
@@ -574,6 +632,8 @@ def purchases(
         raise Review(
             "missing_period", payments=sorted(map(str, payments.keys() - used))
         )
+    if inferred:
+        decisions["inferred_plans"] = inferred
     return result
 
 
@@ -626,15 +686,17 @@ def recurring(row: Row, payments: dict[UUID, Payment], history: list[Purchase]) 
     source = payments.get(UUID(pointer)) if pointer else None
     if pointer and (not source or not roots or roots[-1] != source):
         raise Review("recurring_conflict", payment=pointer)
-    if source and source.extra.get("period", source.recurring) != source.recurring:
-        raise Review("recurring_conflict", payment=pointer)
-    if source and (
-        not source.backend
-        or source.recurring != history[-1].period
-        or source.has_unavailable_recurring_authorization
-        or row["state"] == "terminated"
-    ):
-        raise Review("recurring_conflict", payment=pointer)
+    historical = row["plan"] in NONCOMMERCIAL
+    if source and not historical:
+        if source.extra.get("period", source.recurring) != source.recurring:
+            raise Review("recurring_conflict", payment=pointer)
+        if (
+            not source.backend
+            or source.recurring != history[-1].period
+            or source.has_unavailable_recurring_authorization
+            or row["state"] == "terminated"
+        ):
+            raise Review("recurring_conflict", payment=pointer)
     if not source and roots and roots[-1].recurring_period_for_settlement:
         source = roots[-1]
     status = "active" if pointer else "cancelled" if source else "none"
@@ -654,9 +716,12 @@ def recurring(row: Row, payments: dict[UUID, Payment], history: list[Purchase]) 
             and event.get("payment_id") == str(source.pk)
             and event["event"] == "disabled_recurring"
             and pointer
+            and not historical
         ):
             raise Review("recurring_conflict", payment=pointer)
     schedule = cancellation_schedule(row)
+    if historical and pointer:
+        status = "historical"
     if schedule:
         status = "pending_cancellation"
     return {
@@ -715,7 +780,11 @@ def episodes(
         disabled.add(groups[-1][0].invoice)
     elif terminations and terminations[-1] >= history[-1].start:
         raise Review("reactivation_review")
-    source = UUID(row["recurring_payment"]) if row["recurring_payment"] else None
+    source = (
+        UUID(row["recurring_payment"])
+        if row["recurring_payment"] and row["plan"] not in NONCOMMERCIAL
+        else None
+    )
     if source and source not in {p.payment for p in groups[-1]}:
         raise Review("recurring_conflict", payment=str(source))
     return tuple(

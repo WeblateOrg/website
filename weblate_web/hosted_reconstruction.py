@@ -11,6 +11,7 @@ from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.crm.models import Interaction
@@ -28,8 +29,10 @@ from weblate_web.hosted_entitlements import (
     legacy_renewal_blocked,
     period_entitlement,
 )
+from weblate_web.hosted_invoice_approvals import reviewed_invoices
 from weblate_web.hosted_obligations import renewal_obligations
 from weblate_web.hosted_purchases import (
+    NONCOMMERCIAL,
     Episode,
     Review,
     discount_review,
@@ -39,6 +42,7 @@ from weblate_web.hosted_purchases import (
     termination_history,
 )
 from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
@@ -57,6 +61,12 @@ from weblate_web.packages import (
     hosted_plan_to_package,
     package_to_hosted_plan,
 )
+from weblate_web.payments.cleanup import (
+    NEW_RETENTION,
+    protected_payment,
+    settlement_hold,
+    with_cleanup_evidence,
+)
 from weblate_web.payments.cleanup_invoices import metadata_id
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
@@ -73,6 +83,7 @@ class Inventory:
     plans: dict[str, str]
     snapshots_enabled: bool
     zone: ZoneInfo
+    invoice_approvals: dict[int, list[Row]] = field(default_factory=dict)
     plan_approvals: dict[int, Row] = field(default_factory=dict)
     discount_approvals: dict[int, Row] = field(default_factory=dict)
     merged_into: dict[int, int] = field(default_factory=dict)
@@ -255,7 +266,12 @@ def check_payment(payment: Payment, service: Service | None) -> None:
     if not service:
         return
     if payment.extra.get("service", service.pk) != service.pk:
-        raise Review("ambiguous_payment", payment=str(payment.pk))
+        raise Review(
+            "ambiguous_payment",
+            payment=str(payment.pk),
+            reason="service_mismatch",
+            linked_service=payment.extra.get("service"),
+        )
     for key in ("subscription", "subscription_upgrade"):
         target = payment.extra.get(key)
         if (
@@ -263,7 +279,10 @@ def check_payment(payment: Payment, service: Service | None) -> None:
             and not Subscription.objects.filter(service=service, pk=target).exists()
         ):
             raise Review(
-                "ambiguous_payment", payment=str(payment.pk), subscription=target
+                "ambiguous_payment",
+                payment=str(payment.pk),
+                subscription=target,
+                reason="subscription_mismatch",
             )
     for invoice in (payment.draft_invoice, payment.paid_invoice):
         if invoice and invoice.customer_id != service.customer_id:
@@ -288,14 +307,10 @@ def resolve_history(
     return collect_history(inventory.billing_ids(row["id"]), sorted(refs))
 
 
-def payment_history(
-    row: Row, service: Service | None, inventory: Inventory
-) -> dict[UUID, Payment]:
+def open_obligations(
+    row: Row, service: Service | None, inventory: Inventory, refs: set[UUID]
+) -> tuple[set[UUID], set[UUID]]:
     billings = inventory.billing_ids(row["id"])
-    payments, missing_refs = resolve_history(row, inventory)
-    if inventory.claims[row["id"]] != payments.keys():
-        raise Review("stale_inventory")
-    refs = set(payments) | {UUID(key) for key in row["references"]}
     match = Q(extra__billing__in=[*billings, *map(str, billings)])
     invoices = set(unpaid_invoices(match).values_list("pk", flat=True))
     related = match | Q(pk__in=refs) | Q(draft_invoice_id__in=invoices)
@@ -329,12 +344,156 @@ def payment_history(
         Q(state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED])
         | Q(pk__in=unresolved_thepay_renewals().values("pk"))
     )
-    if invoices or outstanding.exists():
+    return invoices, set(outstanding.values_list("pk", flat=True))
+
+
+def initiation_only(row: Row, pk: UUID, inventory: Inventory) -> bool:
+    key = str(pk)
+    if (
+        key == row["recurring_payment"]
+        or key in row["received"]
+        or any(i["payment"] == key for i in row["invoices"])
+    ):
+        return False
+    events = [e for e in row["events"] if e.get("payment_id") == key]
+    if not events or set(row["references"].get(key, [])) != {
+        f"event:{e['id']}" for e in events
+    }:
+        return False
+    return all(
+        e["event"] == "payment_initiated"
+        and e.get("automatic") is False
+        and e.get("outcome") == "initiated"
+        and not e.get("review_required")
+        and datetime.fromisoformat(e["timestamp"]) <= inventory.generated
+        for e in events
+    )
+
+
+def unpaid_attempt(payment: Payment, row: Row, inventory: Inventory) -> bool:
+    if (
+        payment.state not in {Payment.NEW, Payment.PENDING}
+        or payment.repeat_id
+        or payment.created > inventory.generated
+        or payment.extra.get("hosted_reconciliation_required")
+    ):
+        return False
+    if row["customer_id"] is None:
+        # A checkout without purchases does not establish a trial's payer.
+        if (
+            row["state"] not in {"trial", "terminated"}
+            or row["invoices"]
+            or row["received"]
+            or str(payment.extra.get("billing")) != str(row["id"])
+        ):
+            return False
+    elif payment.customer_id != row["customer_id"]:
+        return False
+    return not (settlement_hold(payment) or protected_payment(payment))
+
+
+def check_attempts(
+    row: Row,
+    inventory: Inventory,
+    missing: set[UUID],
+    outstanding: set[UUID],
+    result: Row,
+) -> None:
+    candidates = {
+        pk for pk in missing | outstanding if initiation_only(row, pk, inventory)
+    }
+    if not candidates:
+        return
+    attempts = with_cleanup_evidence().filter(pk__in=candidates).in_bulk()
+    validate_payment_tags(attempts, inventory.billing_ids(row["id"]))
+    ignored = []
+    for pk in sorted(candidates):
+        if pk in attempts:
+            if pk not in outstanding or not unpaid_attempt(
+                attempts[pk], row, inventory
+            ):
+                continue
+            outstanding.remove(pk)
+            reason = "unpaid"
+        else:
+            if pk in outstanding or any(
+                datetime.fromisoformat(e["timestamp"])
+                > inventory.generated - NEW_RETENTION
+                for e in row["events"]
+                if e.get("payment_id") == str(pk)
+            ):
+                continue
+            reason = "removed"
+        missing.discard(pk)
+        ignored.append({"payment": str(pk), "reason": reason})
+    if ignored:
+        result["ignored_checkouts"] = ignored
+
+
+def check_open_invoices(
+    row: Row, invoices: set[UUID], outstanding: set[UUID], result: Row
+) -> None:
+    documents = []
+    for document in Invoice.objects.filter(pk__in=invoices).order_by("pk"):
+        matches = [
+            i for i in row["invoices"] if i["ref"] and i["ref"] == document.number
+        ]
+        if (
+            document.kind == InvoiceKind.INVOICE
+            and document.customer_id == row["customer_id"]
+            and len(matches) == 1
+            and not matches[0]["payment"]
+            and not document.draft_payment_set.exists()
+        ):
+            packages = set(
+                document.all_items.exclude(package=None).values_list(
+                    "package__name", flat=True
+                )
+            )
+            if len(packages) > 1:
+                raise Review(
+                    "invoice_package_conflict",
+                    invoice=matches[0]["id"],
+                    packages=sorted(packages),
+                )
+            result.setdefault("manual_invoices", []).append(
+                {
+                    "invoice": matches[0]["id"],
+                    "document": str(document.pk),
+                    "package": next(iter(packages), None),
+                }
+            )
+            continue
+        documents.append(
+            {
+                "id": str(document.pk),
+                "number": document.number,
+                "kind": document.kind,
+                "issued": document.issue_date.isoformat(),
+                "hosted_invoices": [i["id"] for i in matches],
+            }
+        )
+    if documents or outstanding:
         raise Review(
             "outstanding_payment",
-            payments=sorted(str(p.pk) for p in outstanding),
-            invoices=sorted(map(str, invoices)),
+            payments=sorted(map(str, outstanding)),
+            invoices=[d["id"] for d in documents],
+            documents=documents,
         )
+
+
+def payment_history(
+    row: Row, service: Service | None, inventory: Inventory, result: Row
+) -> dict[UUID, Payment]:
+    billings = inventory.billing_ids(row["id"])
+    payments, missing_refs = resolve_history(row, inventory)
+    if inventory.claims[row["id"]] != payments.keys():
+        raise Review("stale_inventory")
+    refs = set(payments) | {UUID(key) for key in row["references"]}
+    invoices, outstanding = open_obligations(row, service, inventory, refs)
+    check_attempts(row, inventory, missing_refs, outstanding, result)
+    if invoices or outstanding:
+        check_open_invoices(row, invoices, outstanding, result)
     if any(e["event"] == "payment" and not e.get("payment_id") for e in row["events"]):
         raise Review("ambiguous_payment", sources=row["unresolved_sources"])
     if row["invalid_sources"]:
@@ -345,7 +504,15 @@ def payment_history(
         )
     validate_payment_tags(payments, billings)
     for pk, payment in payments.items():
-        check_payment(payment, service)
+        try:
+            check_payment(payment, service)
+        except Review as exc:
+            exc.finding["hosted_invoices"] = [
+                i["id"]
+                for i in row["invoices"]
+                if i["payment"] == str(pk) or (i["ref"] and i["ref"] == payment.invoice)
+            ]
+            raise
 
         if service and payment.customer_id != service.customer_id:
             raise Review(
@@ -525,23 +692,42 @@ def reviewed_plan(
     return approval
 
 
-def purchase_history(
+def purchase_decisions(
     row: Row,
     service: Service,
     inventory: Inventory,
-    payments: dict[UUID, Payment],
-    record: HostedReconstruction | None,
-) -> tuple[list[Purchase], Row]:
+    previous: Row,
+    result: Row,
+) -> Row:
     decisions: Row = {}
-    previous = record.evidence if record else {}
+    if result.get("manual_invoices"):
+        decisions["manual_invoices"] = result["manual_invoices"]
     approval = reviewed_plan(row, service, inventory, previous)
-    inferred = dict(previous.get("inferred_plans", {}))
-    history = purchases(row, payments, inventory, approval, inferred)
+    corrections = reviewed_invoices(row, service, inventory, previous)
+    if corrections:
+        decisions["invoice_approvals"] = corrections
     if approval:
         decisions["plan_approval"] = approval
-    if inferred:
-        decisions["inferred_plans"] = inferred
-    return history, decisions
+    if previous.get("inferred_plans"):
+        decisions["inferred_plans"] = dict(previous["inferred_plans"])
+    if row["plan"] in NONCOMMERCIAL:
+        transition = next(
+            (
+                e["timestamp"]
+                for e in reversed(row["events"])
+                if (
+                    e["event"] == "plan_changed"
+                    and e.get("new_plan_id") == row["plan_id"]
+                )
+                or (e["event"] == "libre_approved" and row["plan"] == "libre")
+            ),
+            None,
+        )
+        decisions["noncommercial"] = {
+            "plan": row["plan"],
+            "changed_at": transition,
+        }
+    return decisions
 
 
 def record_discount_approval(
@@ -559,6 +745,30 @@ def record_discount_approval(
     return approval
 
 
+def inactive_hosted_service(service: Service) -> bool:
+    if (
+        not service.hosted_billing
+        or service.hosted_snapshot.get("state") != "terminated"
+    ):
+        return False
+    if Subscription.objects.filter(
+        service=service, enabled=True, expires__gt=timezone.now()
+    ).exists():
+        return False
+    invoices, related = renewal_obligations(service)
+    tagged = Q(extra__billing__in=[service.hosted_billing, str(service.hosted_billing)])
+    if invoices or unpaid_invoices(tagged).exists():
+        return False
+    return (
+        not Payment.objects.filter(related | tagged)
+        .filter(
+            Q(state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED])
+            | Q(pk__in=unresolved_thepay_renewals().values("pk"))
+        )
+        .exists()
+    )
+
+
 def customer_review(
     service: Service,
     history: list[Purchase],
@@ -574,6 +784,9 @@ def customer_review(
         return None
     other_services = {}
     for other in service.customer.service_set.exclude(pk=service.pk).order_by("pk"):
+        if approval and percent == 50 and inactive_hosted_service(other):
+            result.setdefault("inactive_services", []).append(other.pk)
+            continue
         plan = other.hosted_snapshot.get("plan")
         try:
             discounted = hosted_plan_requires_nonprofit_discount(plan) if plan else None
@@ -651,6 +864,14 @@ def billing_service(
 
 
 def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -> None:
+    if row["plan"] in NONCOMMERCIAL:
+        if history[-1].end > generated:
+            raise Review(
+                "commercial_coverage_remaining",
+                plan=row["plan"],
+                end=history[-1].end.isoformat(),
+            )
+        return
     if row["state"] == "trial":
         raise Review("commercial_trial")
     try:
@@ -669,9 +890,25 @@ def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -
         raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
 
 
+def payment_detail(payment: Payment) -> Row:
+    return {
+        "payment": str(payment.pk),
+        "created": payment.created.isoformat(),
+        "amount": str(payment.amount),
+        "currency": payment.currency,
+        "backend": payment.backend,
+        "invoice": payment.invoice,
+        "paid_invoice": str(payment.paid_invoice_id)
+        if payment.paid_invoice_id
+        else None,
+        "repeat": str(payment.repeat_id) if payment.repeat_id else None,
+        "recurring_period": payment.recurring_period_for_settlement,
+    }
+
+
 def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     service, row = billing_service(row, inventory, result)
-    payments = payment_history(row, service, inventory)
+    payments = payment_history(row, service, inventory, result)
     result["payments"] = sorted(map(str, payments))
     unpaid = (
         not payments
@@ -712,7 +949,19 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
             subscriptions=sorted(set(claimed.values_list("pk", flat=True))),
         )
     record = HostedReconstruction.objects.filter(service=service).first()
-    history, decisions = purchase_history(row, service, inventory, payments, record)
+    decisions = purchase_decisions(
+        row, service, inventory, record.evidence if record else {}, result
+    )
+    try:
+        history = purchases(row, payments, inventory, decisions)
+    except Review as exc:
+        if exc.finding["code"] in {"missing_period", "ambiguous_payment"}:
+            result["payment_details"] = [
+                payment_detail(payments[UUID(key)])
+                for key in exc.finding.get("payments", [])
+                if UUID(key) in payments
+            ]
+        raise
     result.update(decisions)
     result["purchases"] = [p.evidence() for p in history]
     check_current_plan(row, history, inventory.generated)
@@ -821,6 +1070,10 @@ def readiness_findings(plan: Plan, entitlement: Row, now: datetime) -> list[Row]
                 "overdue": datetime.fromisoformat(deadline) <= now,
             }
         )
+    if "noncommercial" in plan.evidence:
+        if entitlement["state"] not in {"terminated", "expired"}:
+            raise Review("entitlement_mismatch", actual=entitlement["state"])
+        return findings
     hosted = package_to_hosted_plan(
         hosted_plan_to_package(plan.service.hosted_snapshot["plan"], "m")
     )
@@ -851,9 +1104,14 @@ def verify(plan: Plan, now: datetime) -> Row:
     actual = (
         {"state": result.status} if isinstance(result, Outcome) else result.snapshot()
     )
-    if plan.evidence["terminated"] and actual["state"] == "active":
+    inactive = plan.evidence["terminated"] or "noncommercial" in plan.evidence
+    if inactive and actual["state"] == "active":
         raise Review(
-            "entitlement_mismatch", expected={"state": "terminated"}, actual=actual
+            "entitlement_mismatch",
+            expected={
+                "state": "terminated" if plan.evidence["terminated"] else "expired"
+            },
+            actual=actual,
         )
     if any(
         actual.get(key) != value
@@ -922,9 +1180,16 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
 def apply_plan(plan: Plan, row: Row, inventory: Inventory, now: datetime) -> Row:
     service = plan.service
     payment_ids = {pk for group in plan.groups for pk in group.payments}
+    payment_ids.update(UUID(key) for key in row["references"])
     for source in inventory.sources.get(row["id"], ()):
         payment_ids.update(inventory.rejected_attempts.get(source, ()))
     list(Payment.objects.select_for_update().filter(pk__in=payment_ids).order_by("pk"))
+    if manual := plan.evidence.get("manual_invoices"):
+        list(
+            Invoice.objects.select_for_update()
+            .filter(pk__in=[item["document"] for item in manual])
+            .order_by("pk")
+        )
     Customer.objects.select_for_update().get(pk=service.customer_id)
     if proofs := plan.evidence.get("crm_merges"):
         list(

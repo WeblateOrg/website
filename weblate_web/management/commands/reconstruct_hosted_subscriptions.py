@@ -26,6 +26,7 @@ from weblate_web.hosted_association import (
     HostedAssociationConflict,
     registration_evidence,
 )
+from weblate_web.hosted_invoice_approvals import invoice_approvals
 from weblate_web.hosted_purchases import Review
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.hosted_reconstruction import (
@@ -144,6 +145,10 @@ def validate_plan_approvals(entries: list[Row]) -> dict[int, Row]:
 
 
 def load_approvals(inventory: Inventory, options: Row) -> None:
+    if options["invoice_approvals"]:
+        inventory.invoice_approvals.update(
+            invoice_approvals(options["invoice_approvals"])
+        )
     if options["discount_approvals"]:
         inventory.discount_approvals.update(
             discount_approvals(options["discount_approvals"])
@@ -484,6 +489,11 @@ class Command(BaseCommand):
             "--plan-approvals",
             type=Path,
             help="Use reviewed historical plans for specific Hosted invoices.",
+        )
+        parser.add_argument(
+            "--invoice-approvals",
+            type=Path,
+            help="Reviewed corrections for individual historical invoices.",
         )
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")

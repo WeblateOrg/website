@@ -461,6 +461,69 @@ CRM renewal documents, charges and notifications. Independently managed
 matches retain their existing behavior. Invoice and CRM income categorization
 can read historical links without making them available for renewal.
 
+### Unpaid checkouts and manual invoices
+
+Review `ignored_checkouts` in the private report. A manual checkout logged
+only as `payment_initiated` can be unpaid or removed. A missing payment must
+be at least as old as the website's abandoned checkout retention period
+(currently 90 days). A live attempt must still be new or pending, without
+invoice, recurring, notification or settlement evidence. These entries are
+informational during verification. They grant no coverage. If a payment
+settles, export again. Receipt references, pending recurring charges and
+unresolved settlements still need reconciliation.
+
+A historical bank invoice can establish coverage without a Payment. For
+an open financial document, require a unique Hosted invoice reference,
+the same customer and a final invoice without a linked checkout. Review
+`manual_invoices` for the matched documents. The purchased plan must be
+independently identifiable. The importer leaves the financial document
+unchanged and creates no payment. Review `documents` on outstanding findings
+and `payment_details` on missing periods and competing invoice matches.
+
+### Expired commercial history on non-commercial services
+
+For Libre and internal Unlimited services, the synchronized snapshot records
+the current plan. The importer preserves commercial purchases through their
+original expiry dates. The report and stored evidence include
+`noncommercial` with the current plan and the recorded change time, when
+known. A remaining Hosted recurring pointer is historical evidence only.
+Verification requires an expired or terminated commercial entitlement.
+`commercial_coverage_remaining` means a paid period extends beyond the export.
+Check the transition and export again after coverage ends.
+
+### Review invoice corrections
+
+Use a private JSON array for `--invoice-approvals approved-invoices.json`.
+Include the same file on the dry run and application. It can accompany
+both plan and discount approvals. For example, this correction records
+two monthly periods billed together.
+
+```json
+[
+  {
+    "billing": 42, "service": 17, "customer": 9, "invoice": 123,
+    "start": "2017-01-01", "end": "2017-02-28",
+    "amount": "198.00", "currency": "EUR",
+    "payment": "00000000-0000-4000-8000-000000000001",
+    "plan": "advanced", "period": "m"
+  }
+]
+```
+
+Copy the exact invoice dates, amount as a decimal string, currency and
+payment UUID from the export. Use `null` for an absent payment reference.
+Use `m` or `y` for the reviewed package cadence. Dates still determine the
+full purchased interval. No currency conversion or price inference occurs.
+
+Two mutually exclusive corrections can address known discrepancies.
+`replaces_description` names the original plan slug from the payment
+description when there is no recorded plan ID. `replaces_plan_id` identifies
+stale payment metadata and requires the paid financial invoice package
+to confirm the approved tier and cadence. Ordinary approvals cannot
+override recorded plans. Review `invoice_approvals` in the report. Once
+saved they are reused without the file. Changed evidence or a conflicting
+replacement requires another review.
+
 ### Approve historical plans for specific invoices
 
 For exceptions, prepare a private JSON file with one entry per reviewed
@@ -513,12 +576,15 @@ Subsequent verification and reruns reuse it without the file.
 50% discount due when billing authority moves to the website. Neither
 action changes live pricing, payments or invoices. Check the recorded
 approvals before transferring authority. Mixed history and price differences
-remain visible in the report. A changed association, plan, discount, additional
-service or unrelated subscription requires review of `discount_approval_conflict`.
+remain visible in the report. When retaining an existing 50% discount,
+`inactive_services` lists other terminated Hosted services without active
+coverage or outstanding obligations. Other additional services, unrelated
+subscriptions and changed approval details require review of
+`discount_approval_conflict`.
 
 ### Findings and recovery
 
-- `deferred` covers noncommercial history. `historical_migration` preserves
+- `deferred` covers billings without commercial history. `historical_migration` preserves
   completed Dedicated and Support migrations. Investigate any reactivation.
 - `effective_plan_mismatch` means Hosted already enforces a different plan
   from the reconstructed entitlement. Check prepaid upgrades without a
@@ -551,7 +617,8 @@ service or unrelated subscription requires review of `discount_approval_conflict
   Each pair lists the current and historical inclusive end dates. Hosted
   originally ended a purchase exactly one calendar month or year after its
   start. In February 2019 it began subtracting one day. Reconstruction
-  preserves the recorded final day in both cases. Adjusted invoices covering
+  preserves the recorded final day in both cases. Without an explicit
+  invoice approval, adjusted invoices covering
   2–11 whole calendar months must adjoin another purchased invoice and
   have a processed payment. The payment or its receipt must establish a
   single monthly or yearly package period. Only the package uses that
