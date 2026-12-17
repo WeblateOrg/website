@@ -24,6 +24,8 @@ from weblate_web.payments.models import Payment
 if TYPE_CHECKING:
     from zoneinfo import ZoneInfo
 
+    from weblate_web.hosted_reconstruction import Inventory
+
 Row = dict[str, Any]
 
 
@@ -143,13 +145,41 @@ def plan_events(
     return result + pending
 
 
+def unchanged_plan(
+    previous: Purchase | None, key: str | None, start: datetime, events: list[Row]
+) -> str | None:
+    """Carry forward the preceding payment's plan for an unchanged renewal."""
+    if not key or not previous or not previous.payment or previous.end != start:
+        return None
+    # Receipts can precede their invoice dates. Bound changes by receipt order
+    # when available, leaving unanchored changes for review.
+    previous_key = str(previous.payment)
+    changed = False
+    for event in events:
+        if event["event"] == "payment":
+            if event.get("payment_id") == key:
+                break
+            if event.get("payment_id") == previous_key:
+                changed = False
+        elif event["event"] in {
+            "plan_changed",
+            "merged",
+            "terminated",
+            "automatic_termination",
+            "libre_approved",
+        }:
+            changed = True
+    return None if changed else previous.slug
+
+
 def resolve_purchase(
     invoice: Row,
     payment: Payment | None,
     events: list[Row],
-    plans: dict[str, str],
-    zone: ZoneInfo,
+    inventory: Inventory,
+    previous: Purchase | None,
 ) -> Purchase:
+    zone = inventory.zone
     start = date.fromisoformat(invoice["start"])
     stop = date.fromisoformat(invoice["end"]) + timedelta(days=1)
     key = str(payment.pk) if payment else None
@@ -163,14 +193,17 @@ def resolve_purchase(
     }
     if extra.get("plan"):
         ids.add(str(extra["plan"]))
-    if len(ids) != 1 or not ids.issubset(plans):
+    starts_at = midnight(start, zone)
+    slug = inventory.plans.get(next(iter(ids))) if len(ids) == 1 else None
+    if not ids:
+        slug = unchanged_plan(previous, key, starts_at, events)
+    if not slug:
         raise Review(
             "plan_conflict" if len(ids) > 1 else "missing_plan",
             invoice=invoice["id"],
             plan_ids=sorted(ids),
             payment=key,
         )
-    slug = plans[ids.pop()]
     periods = {record["period"] for record in [*records, extra] if record.get("period")}
     period = next(
         (
@@ -200,7 +233,7 @@ def resolve_purchase(
         raise Review("missing_package", package=name)
     return Purchase(
         invoice["id"],
-        midnight(start, zone),
+        starts_at,
         midnight(stop, zone),
         slug,
         period,
@@ -210,7 +243,7 @@ def resolve_purchase(
 
 
 def purchases(
-    row: Row, payments: dict[UUID, Payment], plans: dict[str, str], zone: ZoneInfo
+    row: Row, payments: dict[UUID, Payment], inventory: Inventory
 ) -> list[Purchase]:
     result: list[Purchase] = []
     used: set[UUID] = set()
@@ -222,7 +255,9 @@ def purchases(
             if payment.repeat_id and payment.repeat_id not in used:
                 raise Review("recurring_conflict", payment=str(payment.pk))
             used.add(payment.pk)
-        purchase = resolve_purchase(invoice, payment, row["events"], plans, zone)
+        purchase = resolve_purchase(
+            invoice, payment, row["events"], inventory, result[-1] if result else None
+        )
         if invoice["amount"] < 0:
             raise Review("conflicting_period", invoice=purchase.invoice)
         if payment and payment.repeat_id:

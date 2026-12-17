@@ -197,6 +197,7 @@ class ReconstructionTest(ReconstructionTestCase):
         self.row["references"][key].append("billing.recurring")
         self.execute("--apply")
         repeat = self.purchase("2024-03-01", "2024-03-31", repeat=original)
+        Payment.objects.filter(pk=repeat.pk).update(extra={"period": "m"})
         self.execute("--apply", blocked=True)
         self.data.pop("generated_at")
         self.assertEqual(self.execute("--apply")["status"], "updated")
@@ -496,6 +497,63 @@ class ReconstructionTest(ReconstructionTestCase):
         self.assertEqual(Subscription.objects.get().payment, payment)
         self.row["events"][0]["plan_id"] = 2
         self.execute("--verify", blocked=True)
+
+    def test_unchanged_legacy_renewals(self):
+        self.data["plans"]["4"] = "medium"
+        for name in ("hosted:medium", "hosted:medium-m"):
+            Package.objects.create(name=name, price=68, category=ServiceCategory.SHARED)
+        self.purchase("2021-01-01", "2021-12-31", 4, "y")
+        second = self.purchase("2022-01-01", "2022-12-31", 4, "y")
+        third = self.purchase("2023-01-01", "2023-01-31", 4)
+        Payment.objects.filter(pk__in=[second.pk, third.pk]).update(extra={})
+        self.row["events"] = [
+            {
+                "id": 1,
+                "event": "payment",
+                "payment_id": str(second.pk),
+                "timestamp": "2022-01-01T10:00:00Z",
+            }
+        ]
+        self.row["received"] = [str(second.pk)]
+        self.purchase("2023-02-01", "2023-02-28")
+        renewal = self.purchase("2023-03-01", "2023-03-31")
+        Payment.objects.filter(pk=renewal.pk).update(extra={"period": "m"})
+        result = self.execute("--apply")
+        self.assertEqual(
+            [p["package"] for p in result["purchases"]],
+            [
+                "hosted:medium",
+                "hosted:medium",
+                "hosted:medium-m",
+                "hosted:40k-m",
+                "hosted:40k-m",
+            ],
+        )
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+
+    def test_missing_renewal_evidence(self):
+        first = self.purchase()
+        Payment.objects.filter(pk=first.pk).update(extra={})
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )
+        Payment.objects.filter(pk=first.pk).update(extra=first.extra)
+        second = self.purchase("2024-03-01", "2024-03-31")
+        self.data.pop("generated_at")
+        Payment.objects.filter(pk=second.pk).update(extra={"plan": 999})
+        self.assertEqual(self.execute(blocked=True)["findings"][0]["plan_ids"], ["999"])
+        Payment.objects.filter(pk=second.pk).update(extra={})
+        self.row["events"] = [
+            {"id": 1, "event": "plan_changed", "timestamp": "2024-02-25T10:00:00Z"}
+        ]
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )
+        self.row["events"].clear()
+        self.row["invoices"][1].update(start="2024-05-01", end="2024-05-31")
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )
 
     def test_expiry_boundary(self):
         self.purchase()
