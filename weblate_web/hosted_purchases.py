@@ -268,19 +268,121 @@ def invoice_period(
     return period
 
 
+def consistent_history(
+    row: Row, ordered: list[tuple[Row, Payment | None]], zone: ZoneInfo
+) -> bool:
+    """Only backfill a single uninterrupted, consistently documented plan."""
+    if not ordered or any(
+        date.fromisoformat(left["end"]) + timedelta(days=1)
+        != date.fromisoformat(right["start"])
+        for (left, _), (right, _) in pairwise(ordered)
+    ):
+        return False
+    current = str(row["plan_id"])
+    positions = {}
+    for index, (_, payment) in enumerate(ordered):
+        if not payment or payment.extra.get("plan") not in {
+            None,
+            "",
+            current,
+            row["plan_id"],
+        }:
+            return False
+        positions[str(payment.pk)] = index
+    return consistent_events(
+        row, positions, zone, date.fromisoformat(ordered[-1][0]["start"])
+    )
+
+
+def consistent_events(
+    row: Row, positions: dict[str, int], zone: ZoneInfo, final_start: date
+) -> bool:
+    current = str(row["plan_id"])
+    last = -1
+    for event in row["events"]:
+        kind = event["event"]
+        if kind in {"merged", "libre_approved"}:
+            return False
+        if kind in {"terminated", "automatic_termination"}:
+            # A late receipt can settle an invoice that already ended.
+            stamp = datetime.fromisoformat(event["timestamp"]).astimezone(zone)
+            if row["state"] != "terminated" or stamp.date() < final_start:
+                return False
+        if kind not in {"created", "payment", "plan_changed"}:
+            continue
+        if kind == "plan_changed" and not (
+            "old_plan_id" in event and "new_plan_id" in event
+        ):
+            return False
+        if any(
+            str(event[key]) != current
+            for key in ("old_plan_id", "new_plan_id", "plan_id")
+            if key in event
+        ):
+            return False
+        if kind == "payment":
+            position = positions.get(event.get("payment_id"), -1)
+            if position <= last:
+                return False
+            last = position
+    return True
+
+
+@dataclass(frozen=True)
+class PlanHints:
+    inventory: Inventory
+    approval: Row | None
+    inferred: dict[str, str]
+    consistent: bool
+
+    def resolve(
+        self, invoice: int, ids: set[str], current: str, carried: str | None
+    ) -> str | None:
+        key = str(invoice)
+        saved = self.inferred.get(key)
+        approved = (
+            self.approval
+            if self.approval and invoice in self.approval["invoices"]
+            else None
+        )
+        slug = self.inventory.plans.get(next(iter(ids))) if len(ids) == 1 else None
+        if approved:
+            if (
+                ids
+                and slug != approved["plan"]
+                and not (
+                    "historical_plan_id" in approved
+                    and ids == {str(approved["historical_plan_id"])}
+                )
+            ):
+                raise Review(
+                    "plan_approval_conflict", invoice=invoice, plan_ids=sorted(ids)
+                )
+            slug = approved["plan"]
+        if saved:
+            if (ids or approved) and slug != saved:
+                raise Review("changed_history", invoice=invoice)
+            return saved
+        if carried and not approved:
+            return carried
+        if not ids and not approved and self.consistent:
+            self.inferred[key] = current
+            return current
+        return slug
+
+
 def resolve_purchase(
     invoice: Row,
     payment: Payment | None,
     row: Row,
-    inventory: Inventory,
     previous: Purchase | None,
+    hints: PlanHints,
 ) -> Purchase:
-    zone = inventory.zone
+    zone = hints.inventory.zone
     start = date.fromisoformat(invoice["start"])
     end = date.fromisoformat(invoice["end"])
     key = str(payment.pk) if payment else None
-    events = row["events"]
-    records = plan_events(events, key, start, zone)
+    records = plan_events(row["events"], key, start, zone)
     extra = payment.extra if payment else {}
     ids = {
         str(record[k])
@@ -288,12 +390,13 @@ def resolve_purchase(
         for k in ("plan_id", "new_plan_id")
         if record.get(k)
     }
-    if extra.get("plan"):
+    if extra.get("plan") not in {None, ""}:
         ids.add(str(extra["plan"]))
     starts_at = midnight(start, zone)
-    slug = inventory.plans.get(next(iter(ids))) if len(ids) == 1 else None
-    if not ids:
-        slug = unchanged_plan(previous, key, starts_at, events)
+    carried = (
+        unchanged_plan(previous, key, starts_at, row["events"]) if not ids else None
+    )
+    slug = hints.resolve(invoice["id"], ids, row["plan"], carried)
     if not slug:
         raise Review(
             "plan_conflict" if len(ids) > 1 else "missing_plan",
@@ -339,12 +442,22 @@ def resolve_purchase(
 
 
 def purchases(
-    row: Row, payments: dict[UUID, Payment], inventory: Inventory
+    row: Row,
+    payments: dict[UUID, Payment],
+    inventory: Inventory,
+    approval: Row | None,
+    inferred: dict[str, str],
 ) -> list[Purchase]:
     result: list[Purchase] = []
     used: set[UUID] = set()
-    for invoice in sorted(row["invoices"], key=itemgetter("start", "end", "id")):
-        payment = invoice_payment(invoice, payments)
+    ordered = [
+        (invoice, invoice_payment(invoice, payments))
+        for invoice in sorted(row["invoices"], key=itemgetter("start", "end", "id"))
+    ]
+    hints = PlanHints(
+        inventory, approval, inferred, consistent_history(row, ordered, inventory.zone)
+    )
+    for invoice, payment in ordered:
         if payment:
             if payment.pk in used:
                 raise Review("ambiguous_payment", payment=str(payment.pk))
@@ -352,7 +465,7 @@ def purchases(
                 raise Review("recurring_conflict", payment=str(payment.pk))
             used.add(payment.pk)
         purchase = resolve_purchase(
-            invoice, payment, row, inventory, result[-1] if result else None
+            invoice, payment, row, result[-1] if result else None, hints
         )
         if payment and payment.repeat_id:
             root = payments[payment.repeat_id]

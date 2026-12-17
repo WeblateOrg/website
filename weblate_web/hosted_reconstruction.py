@@ -73,6 +73,7 @@ class Inventory:
     plans: dict[str, str]
     snapshots_enabled: bool
     zone: ZoneInfo
+    plan_approvals: dict[int, Row] = field(default_factory=dict)
     discount_approvals: dict[int, Row] = field(default_factory=dict)
     merged_into: dict[int, int] = field(default_factory=dict)
     sources: dict[int, set[int]] = field(default_factory=dict)
@@ -501,6 +502,48 @@ def match_groups(
     return Plan(service, groups, tuple(ids), evidence, previous, review, action)
 
 
+def reviewed_plan(
+    row: Row, service: Service, inventory: Inventory, previous: Row
+) -> Row | None:
+    saved = previous.get("plan_approval")
+    approval = inventory.plan_approvals.get(row["id"], saved)
+    if not approval:
+        return None
+    if saved and saved != approval:
+        raise Review("plan_approval_conflict")
+    if (
+        approval["billing"] != row["id"]
+        or approval["service"] != service.pk
+        or approval["customer"] != service.customer_id
+        or not set(approval["invoices"]).issubset(i["id"] for i in row["invoices"])
+    ):
+        raise Review("plan_approval_conflict")
+    if "historical_plan_id" in approval:
+        mapped = inventory.plans.get(str(approval["historical_plan_id"]))
+        if mapped is not None and mapped != approval["plan"]:
+            raise Review("plan_approval_conflict")
+    return approval
+
+
+def purchase_history(
+    row: Row,
+    service: Service,
+    inventory: Inventory,
+    payments: dict[UUID, Payment],
+    record: HostedReconstruction | None,
+) -> tuple[list[Purchase], Row]:
+    decisions: Row = {}
+    previous = record.evidence if record else {}
+    approval = reviewed_plan(row, service, inventory, previous)
+    inferred = dict(previous.get("inferred_plans", {}))
+    history = purchases(row, payments, inventory, approval, inferred)
+    if approval:
+        decisions["plan_approval"] = approval
+    if inferred:
+        decisions["inferred_plans"] = inferred
+    return history, decisions
+
+
 def record_discount_approval(
     billing: int,
     inventory: Inventory,
@@ -668,11 +711,12 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
             "ambiguous_payment",
             subscriptions=sorted(set(claimed.values_list("pk", flat=True))),
         )
-    history = purchases(row, payments, inventory)
+    record = HostedReconstruction.objects.filter(service=service).first()
+    history, decisions = purchase_history(row, service, inventory, payments, record)
+    result.update(decisions)
     result["purchases"] = [p.evidence() for p in history]
     check_current_plan(row, history, inventory.generated)
     renewal = recurring(row, payments, history)
-    record = HostedReconstruction.objects.filter(service=service).first()
     terminations, cutoff = termination_history(
         row, inventory.generated, record.evidence if record else None
     )
@@ -700,6 +744,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         "purchases": result["purchases"],
         "terminated": row["state"] == "terminated",
     }
+    evidence.update(decisions)
     if cutoff is not None:
         evidence["termination_cutoff"] = cutoff.isoformat()
     if sources := inventory.sources.get(row["id"]):

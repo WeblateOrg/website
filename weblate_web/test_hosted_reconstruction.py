@@ -566,7 +566,6 @@ class ReconstructionTest(ReconstructionTestCase):
         for sequence in (
             (second, None, first),
             (second, first),
-            (second,),
             (first, None, second),
             (first, first, second),
             (first, second, second),
@@ -588,9 +587,7 @@ class ReconstructionTest(ReconstructionTestCase):
     def test_missing_renewal_evidence(self):
         first = self.purchase()
         Payment.objects.filter(pk=first.pk).update(extra={})
-        self.assertEqual(
-            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
-        )
+        self.assertEqual(self.execute()["inferred_plans"], {"1": "40k"})
         Payment.objects.filter(pk=first.pk).update(extra=first.extra)
         second = self.purchase("2024-03-01", "2024-03-31")
         self.data.pop("generated_at")
@@ -1688,3 +1685,201 @@ class ReconstructionAdjustmentTest(ReconstructionTestCase):
         ):
             self.execute("--apply", blocked=True)
         self.assertFalse(Subscription.objects.exists())
+
+
+class PlanApprovalTest(ReconstructionTestCase):
+    def approvals(self, invoices, **kwargs):
+        path = self.path.with_name("plans.json")
+        entry = {
+            "billing": 42,
+            "customer": self.customer.pk,
+            "service": self.service.pk,
+            "plan": "40k",
+            "invoices": invoices,
+            **kwargs,
+        }
+        path.write_text(json.dumps([entry]))
+        return "--plan-approvals", str(path)
+
+    def test_historical_plan_and_last_invoice_change(self):
+        Package.objects.create(
+            name="hosted:enterprise", price=100, category=ServiceCategory.SHARED
+        )
+        self.purchase("2023-02-01", "2024-01-31", 9, "y")
+        self.purchase()
+        args = self.approvals([1], plan="enterprise", historical_plan_id=9)
+        self.assertEqual(self.execute(*args)["status"], "would_create")
+        self.assertFalse(HostedReconstruction.objects.exists())
+        result = self.execute("--apply", *args)
+        self.assertEqual(
+            [p["plan"] for p in result["purchases"]], ["enterprise", "40k"]
+        )
+        self.assertEqual(
+            self.execute("--verify")["plan_approval"], result["plan_approval"]
+        )
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.data["plans"]["9"] = "basic"
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "plan_approval_conflict"
+        )
+
+    def test_manual_legacy_invoice(self):
+        Package.objects.create(
+            name="hosted:medium", price=68, category=ServiceCategory.SHARED
+        )
+        self.row["invoices"].append(
+            {
+                "id": 1,
+                "start": "2023-02-01",
+                "end": "2024-01-31",
+                "amount": 499,
+                "ref": "A",
+                "currency": "EUR",
+                "payment": None,
+            }
+        )
+        self.purchase()
+        result = self.execute("--apply", *self.approvals([1], plan="medium"))
+        self.assertEqual(result["purchases"][0]["package"], "hosted:medium")
+        self.assertIsNone(result["purchases"][0]["payment"])
+        self.execute("--verify")
+
+    def test_gap_and_reactivation(self):
+        self.purchase()
+        self.purchase("2024-04-01", "2024-04-30")
+        Payment.objects.update(extra={})
+        self.row["events"] = [
+            {"id": 1, "event": "terminated", "timestamp": "2024-02-20T10:00:00Z"}
+        ]
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )
+        self.execute("--apply", *self.approvals([1, 2]))
+        self.assertEqual(
+            list(
+                Subscription.objects.order_by("expires").values_list(
+                    "enabled", flat=True
+                )
+            ),
+            [False, True],
+        )
+        self.execute("--verify")
+
+    def test_merged_billing(self):
+        self.merge()
+        Payment.objects.update(extra={"billing": 40})
+        result = self.execute("--apply", *self.approvals([1]))
+        self.assertEqual(result["plan_approval"]["plan"], "40k")
+        self.execute("--verify")
+
+    def test_invalid_approvals(self):
+        self.purchase()
+        for invoices in ([], [1, 1], [True], ["1"]):
+            with (
+                self.subTest(invoices=invoices),
+                self.assertRaisesMessage(CommandError, "Invalid Hosted plan approvals"),
+            ):
+                self.path.write_text(
+                    json.dumps(
+                        {**self.data, "generated_at": timezone.now().isoformat()}
+                    )
+                )
+                call_command(
+                    COMMAND,
+                    "--hosted-inventory",
+                    str(self.path),
+                    *self.approvals(invoices),
+                )
+
+    def test_conflicting_approvals(self):
+        self.purchase()
+        for fields in (
+            {"service": self.service.pk + 1},
+            {"customer": self.customer.pk + 1},
+            {"plan": "basic"},
+            {"invoices": [2]},
+        ):
+            with self.subTest(fields=fields):
+                args = self.approvals(**{"invoices": [1], **fields})
+                self.assertEqual(
+                    self.execute("--apply", *args, blocked=True)["findings"][0]["code"],
+                    "plan_approval_conflict",
+                )
+                self.assertFalse(Subscription.objects.exists())
+
+
+class PlanInferenceTest(ReconstructionTestCase):
+    def test_late_renewal_receipt(self):
+        self.purchase()
+        second = self.purchase("2024-03-01", "2024-03-31")
+        Payment.objects.filter(pk=second.pk).update(extra={})
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.row["received"] = [str(second.pk)]
+        self.row["events"] = [
+            {
+                "id": 1,
+                "event": "payment_rejected",
+                "plan_id": 2,
+                "timestamp": "2024-03-01T10:00:00Z",
+            },
+            {
+                "id": 3,
+                "event": "automatic_termination",
+                "timestamp": "2024-04-02T10:00:00Z",
+            },
+            {
+                "id": 4,
+                "event": "payment",
+                "payment_id": str(second.pk),
+                "timestamp": "2024-04-10T10:00:00Z",
+            },
+        ]
+        self.assertEqual(self.execute("--apply")["inferred_plans"], {"2": "40k"})
+        self.assertFalse(Subscription.objects.get().enabled)
+        self.execute("--verify")
+
+    def test_noop_plan_change(self):
+        first = self.purchase()
+        Payment.objects.filter(pk=first.pk).update(extra={})
+        self.row["events"] = [
+            {
+                "id": 1,
+                "event": "plan_changed",
+                "old_plan_id": 1,
+                "new_plan_id": 1,
+                "timestamp": "2024-04-11T10:00:00Z",
+            }
+        ]
+        self.assertEqual(self.execute()["inferred_plans"], {"1": "40k"})
+        self.row["events"][0]["old_plan_id"] = 2
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )
+
+    def test_inference_survives_plan_change(self):
+        first = self.purchase()
+        Payment.objects.filter(pk=first.pk).update(extra={})
+        self.assertEqual(self.execute("--apply")["inferred_plans"], {"1": "40k"})
+        self.row["plan"] = self.snapshot["plan"] = "basic"
+        self.row["plan_id"] = 2
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2024-03-01", "2025-02-28", 2, "y")
+        self.data.pop("generated_at")
+        result = self.execute("--apply")
+        self.assertEqual([p["plan"] for p in result["purchases"]], ["40k", "basic"])
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+        Payment.objects.filter(pk=first.pk).update(extra={"plan": 2})
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "changed_history",
+        )
+
+    def test_conflicting_later_evidence(self):
+        first = self.purchase("2023-02-01", "2024-01-31", 2, "y")
+        Payment.objects.filter(pk=first.pk).update(extra={})
+        second = self.purchase()
+        Payment.objects.filter(pk=second.pk).update(extra={"plan": 2})
+        self.assertEqual(
+            self.execute(blocked=True)["findings"][0]["code"], "missing_plan"
+        )

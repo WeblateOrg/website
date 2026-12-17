@@ -386,13 +386,23 @@ billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
 Review the proposed packages, purchases, latest payment, recurring source,
 effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
-When a renewal omits the plan, reconstruction can carry forward the
-preceding payment's plan across consecutive invoices. It still derives
-the period from the new invoice dates. When the renewal has a receipt,
-inference requires a unique earlier receipt for the preceding payment.
-For legacy renewals without a receipt, the importer checks for changes
-through the end of the log. Missing initial plans, unknown plan IDs and
-unresolved intervening changes require review.
+When a renewal omits the plan, reconstruction first tries to carry forward
+the preceding payment's plan across consecutive invoices. It checks receipt
+order and intervening changes, deriving the period from the new invoice dates.
+
+If an initial purchase or renewal still lacks a plan, reconstruction can
+use the synchronized current plan. This assumes the plan stayed unchanged
+throughout continuous, payment-backed coverage. Successful payment metadata
+and recorded plans must agree. Receipts may be missing but must be unique
+and ordered when present. Rejected attempts, same-plan changes and final
+termination do not establish a different purchased plan. A late receipt
+can settle an already expired invoice. Merges, gaps, reactivation and
+unknown plan IDs prevent this fallback.
+
+Review `inferred_plans` in the report. It maps Hosted invoice IDs to plan
+slugs. Application saves these choices so a later plan change cannot
+silently reprice or remap earlier purchases. Conflicting purchase evidence
+requires review.
 
 For a prepaid upgrade from a current or legacy tier, Hosted can raise the limits
 before the next invoice starts. Within continuous coverage, reconstruction
@@ -434,6 +444,32 @@ including ordinary entitlement reconciliation, customer listings, checkout,
 CRM renewal documents, charges and notifications. Independently managed
 matches retain their existing behavior. Invoice and CRM income categorization
 can read historical links without making them available for renewal.
+
+### Approve historical plans for specific invoices
+
+For exceptions, prepare a private JSON file with one entry per reviewed
+billing. Use website service and customer IDs from the dry run and the
+exact Hosted invoice IDs from the inventory. For example:
+
+```json
+[
+  {"billing": 42, "service": 17, "customer": 9, "plan": "medium", "invoices": [123, 124]},
+  {"billing": 43, "service": 18, "customer": 10, "plan": "enterprise", "invoices": [125], "historical_plan_id": 99}
+]
+```
+
+Only include `historical_plan_id` when you have identified a retired ID
+missing from the inventory's plan mapping. The approval is limited to the
+listed purchases. It cannot replace a conflicting known plan or bypass
+ownership, package, invoice period or recurring payment checks.
+
+Add `--plan-approvals approved-plans.json` to the dry run and `--apply`.
+It can be combined with `--discount-approvals`. Check each `plan_approval`
+and its resulting purchases before applying. Keep both files private.
+Verification and reruns reuse stored decisions without either file.
+If `plan_approval_conflict` occurs, compare the approval with the latest
+inventory, service ownership and payment metadata. Correct the input or
+investigate the saved history before retrying.
 
 ### Record reviewed discounts for transfer
 

@@ -43,6 +43,7 @@ from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
 from weblate_web.models import Service
+from weblate_web.packages import hosted_plan_to_package
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser
@@ -101,6 +102,54 @@ def validate_approvals(entries: list[Row]) -> dict[int, Row]:
             raise ValueError
         approvals[item["billing"]] = item
     return approvals
+
+
+def plan_approvals(path: Path) -> dict[int, Row]:
+    """Accept one bounded set of reviewed invoices per billing."""
+    try:
+        return validate_plan_approvals(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise CommandError("Invalid Hosted plan approvals.") from exc
+
+
+def validate_plan_approvals(entries: list[Row]) -> dict[int, Row]:
+    if not isinstance(entries, list) or not entries:
+        raise ValueError
+    approvals = {}
+    keys = {"billing", "customer", "service", "plan", "invoices"}
+    for item in entries:
+        if not isinstance(item, dict) or set(item) - {"historical_plan_id"} != keys:
+            raise ValueError
+        invoices = item["invoices"]
+        if (
+            not all(identifier(item[k]) for k in ("billing", "customer", "service"))
+            or item["billing"] in approvals
+            or not isinstance(item["plan"], str)
+            or (
+                "historical_plan_id" in item
+                and not identifier(item["historical_plan_id"])
+            )
+        ):
+            raise ValueError
+        if (
+            not isinstance(invoices, list)
+            or not invoices
+            or not all(identifier(pk) for pk in invoices)
+            or len(set(invoices)) != len(invoices)
+        ):
+            raise ValueError
+        hosted_plan_to_package(item["plan"], "y")
+        approvals[item["billing"]] = {**item, "invoices": sorted(invoices)}
+    return approvals
+
+
+def load_approvals(inventory: Inventory, options: Row) -> None:
+    if options["discount_approvals"]:
+        inventory.discount_approvals.update(
+            discount_approvals(options["discount_approvals"])
+        )
+    if options["plan_approvals"]:
+        inventory.plan_approvals.update(plan_approvals(options["plan_approvals"]))
 
 
 def validate_row(row: Row) -> None:
@@ -431,6 +480,11 @@ class Command(BaseCommand):
             type=Path,
             help="Record reviewed 50%% discounts for future billing transfer without changing customer pricing.",
         )
+        parser.add_argument(
+            "--plan-approvals",
+            type=Path,
+            help="Use reviewed historical plans for specific Hosted invoices.",
+        )
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")
         mode.add_argument("--verify", action="store_true")
@@ -551,10 +605,7 @@ class Command(BaseCommand):
                 raise CommandError(
                     "Invalid Hosted subscription inventory (expected version 1)."
                 ) from exc
-            if options["discount_approvals"]:
-                inventory.discount_approvals.update(
-                    discount_approvals(options["discount_approvals"])
-                )
+            load_approvals(inventory, options)
             preflight(stream, inventory, options["batch_size"])
             self.target_billing = billing
             targets = {billing}
