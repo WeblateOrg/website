@@ -454,7 +454,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
             "ambiguous_payment",
             subscriptions=sorted(set(claimed.values_list("pk", flat=True))),
         )
-    history = purchases(row, payments, inventory.plans, inventory.zone)
+    history = purchases(row, payments, inventory)
     result["purchases"] = [p.evidence() for p in history]
     if row["state"] == "trial":
         raise Review("commercial_trial")

@@ -386,6 +386,11 @@ billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
 Review the proposed packages, purchases, latest payment, recurring source,
 effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
+When a renewal omits the plan, reconstruction can carry forward the
+preceding payment's plan across consecutive invoices. It still derives
+the period from the new invoice dates. Missing initial plans, unknown
+plan IDs and unresolved intervening changes require review.
+
 Gaps separate subscriptions. Evidence of termination followed by
 reactivation can also split consecutive purchases. A final termination
 keeps consecutive purchases together and disables all outstanding
