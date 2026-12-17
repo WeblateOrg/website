@@ -97,6 +97,10 @@ HOSTED_PACKAGE_LIMITS = {
     f"{HOSTED_PREFIX}{name.lower()}{suffix}": limit
     for limit, name in PACKAGE_NAMES.items()
     for suffix in HOSTED_PERIOD_SUFFIXES.values()
+} | {
+    f"{HOSTED_PREFIX}{slug}{suffix}": strings
+    for slug, (_, _, strings, _, _) in LEGACY_HOSTED_PACKAGES.items()
+    for suffix in HOSTED_PERIOD_SUFFIXES.values()
 }
 PACKAGE_HOSTED_PLANS = {
     f"{HOSTED_PREFIX}{name}{suffix}": slug

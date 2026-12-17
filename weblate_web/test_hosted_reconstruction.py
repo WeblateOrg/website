@@ -37,6 +37,7 @@ from weblate_web.models import (
     Service,
     Subscription,
 )
+from weblate_web.packages import HOSTED_PACKAGE_LIMITS, LEGACY_HOSTED_PACKAGES
 from weblate_web.payments.backends import Backend
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
@@ -522,7 +523,7 @@ class ReconstructionTest(ReconstructionTestCase):
         self.data["plans"]["4"] = "medium"
         for name in ("hosted:medium", "hosted:medium-m"):
             Package.objects.create(name=name, price=68, category=ServiceCategory.SHARED)
-        self.purchase("2021-01-01", "2021-12-31", 4, "y")
+        first = self.purchase("2021-01-01", "2021-12-31", 4, "y")
         second = self.purchase("2022-01-01", "2022-12-31", 4, "y")
         third = self.purchase("2023-01-01", "2023-01-31", 4)
         Payment.objects.filter(pk__in=[second.pk, third.pk]).update(extra={})
@@ -530,11 +531,17 @@ class ReconstructionTest(ReconstructionTestCase):
             {
                 "id": 1,
                 "event": "payment",
+                "payment_id": str(first.pk),
+                "timestamp": "2021-01-01T10:00:00Z",
+            },
+            {
+                "id": 2,
+                "event": "payment",
                 "payment_id": str(second.pk),
                 "timestamp": "2022-01-01T10:00:00Z",
-            }
+            },
         ]
-        self.row["received"] = [str(second.pk)]
+        self.row["received"] = [str(first.pk), str(second.pk)]
         self.purchase("2023-02-01", "2023-02-28")
         renewal = self.purchase("2023-03-01", "2023-03-31")
         Payment.objects.filter(pk=renewal.pk).update(extra={"period": "m"})
@@ -550,6 +557,33 @@ class ReconstructionTest(ReconstructionTestCase):
             ],
         )
         self.assertEqual(self.execute("--verify")["status"], "synchronized")
+
+    def test_renewal_receipt_order(self):
+        first = self.purchase()
+        second = self.purchase("2024-03-01", "2024-03-31")
+        Payment.objects.filter(pk=second.pk).update(extra={})
+        self.row["received"] = [str(first.pk), str(second.pk)]
+        for sequence in (
+            (second, None, first),
+            (second, first),
+            (second,),
+            (first, None, second),
+            (first, first, second),
+            (first, second, second),
+        ):
+            with self.subTest(sequence=sequence):
+                self.row["events"] = [
+                    {
+                        "id": i,
+                        "timestamp": "2024-02-20T10:00:00Z",
+                        "event": "payment" if payment else "plan_changed",
+                        "payment_id": str(payment.pk) if payment else None,
+                    }
+                    for i, payment in enumerate(sequence, 1)
+                ]
+                finding = self.execute("--apply", blocked=True)["findings"][0]
+                self.assertEqual(finding["code"], "missing_plan")
+                self.assertFalse(Subscription.objects.exists())
 
     def test_missing_renewal_evidence(self):
         first = self.purchase()
@@ -789,6 +823,42 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
             "django.utils.timezone.now", return_value=datetime(2091, 1, 1, tzinfo=UTC)
         ):
             self.execute("--verify")
+
+    def test_legacy_package_limits(self):
+        for slug, (_, _, strings, _, _) in LEGACY_HOSTED_PACKAGES.items():
+            for suffix in ("", "-m"):
+                self.assertEqual(
+                    HOSTED_PACKAGE_LIMITS[f"hosted:{slug}{suffix}"], strings
+                )
+
+    def test_prepaid_legacy_upgrade(self):
+        self.data["plans"]["4"] = "10k"
+        Package.objects.create(
+            name="hosted:10k", price=470, category=ServiceCategory.SHARED
+        )
+        self.row.update(plan_id=4, plan="10k")
+        self.snapshot["plan"] = "10k"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2090-01-01", "2090-12-31", 2, "y")
+        upgrade = self.purchase("2091-01-01", "2091-12-31", 4, "y")
+        received = datetime(2090, 12, 12, tzinfo=UTC)
+        self.row["received"] = [str(upgrade.pk)]
+        self.row["events"] = [
+            {
+                "id": 8,
+                "event": "payment",
+                "payment_id": str(upgrade.pk),
+                "timestamp": received.isoformat(),
+                "old_plan_id": 2,
+                "new_plan_id": 4,
+            }
+        ]
+        with patch(
+            "django.utils.timezone.now", return_value=received + timedelta(days=1)
+        ):
+            self.assertEqual(self.execute("--apply")["entitlement"]["plan"], "10k")
+            self.assertEqual(HostedPlanPeriod.objects.get().until, received)
+            self.assertEqual(self.execute("--verify")["status"], "synchronized")
 
     def test_prepaid_upgrade_at_receipt(self):
         for key, name in (("4", "10k"), ("5", "160k")):
