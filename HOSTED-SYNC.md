@@ -388,10 +388,13 @@ effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
 When a renewal omits the plan, reconstruction can carry forward the
 preceding payment's plan across consecutive invoices. It still derives
-the period from the new invoice dates. Missing initial plans, unknown
-plan IDs and unresolved intervening changes require review.
+the period from the new invoice dates. When the renewal has a receipt,
+inference requires a unique earlier receipt for the preceding payment.
+For legacy renewals without a receipt, the importer checks for changes
+through the end of the log. Missing initial plans, unknown plan IDs and
+unresolved intervening changes require review.
 
-For a prepaid upgrade between string tiers, Hosted can raise the limits
+For a prepaid upgrade from a current or legacy tier, Hosted can raise the limits
 before the next invoice starts. Within continuous coverage, reconstruction
 uses the unique Hosted payment receipt timestamp during the preceding
 period when Hosted confirms the higher tier. Review `immediate_upgrades`

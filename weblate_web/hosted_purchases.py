@@ -206,25 +206,33 @@ def unchanged_plan(
     """Carry forward the preceding payment's plan for an unchanged renewal."""
     if not key or not previous or not previous.payment or previous.end != start:
         return None
-    # Receipts can precede their invoice dates. Bound changes by receipt order
-    # when available, leaving unanchored changes for review.
+    # Receipts can precede invoice dates. A logged renewal needs a unique
+    # earlier receipt. For legacy renewals without a receipt, check through
+    # the end of the available log.
     previous_key = str(previous.payment)
-    changed = False
-    for event in events:
-        if event["event"] == "payment":
-            if event.get("payment_id") == key:
-                break
-            if event.get("payment_id") == previous_key:
-                changed = False
-        elif event["event"] in {
-            "plan_changed",
-            "merged",
-            "terminated",
-            "automatic_termination",
-            "libre_approved",
-        }:
-            changed = True
-    return None if changed else previous.slug
+    receipts = {}
+    for index, event in enumerate(events):
+        payment = event.get("payment_id")
+        if event["event"] == "payment" and payment in {previous_key, key}:
+            if payment in receipts:
+                return None
+            receipts[payment] = index
+    if key in receipts and (
+        previous_key not in receipts or receipts[previous_key] >= receipts[key]
+    ):
+        return None
+    changes = {
+        "plan_changed",
+        "merged",
+        "terminated",
+        "automatic_termination",
+        "libre_approved",
+    }
+    start_index = receipts.get(previous_key, -1) + 1
+    end_index = receipts.get(key, len(events))
+    if any(event["event"] in changes for event in events[start_index:end_index]):
+        return None
+    return previous.slug
 
 
 def invoice_period(invoice: Row, start: date, end: date, periods: set[str]) -> str:
