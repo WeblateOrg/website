@@ -66,7 +66,11 @@ class Outcome:
 
 
 def calculate_entitlement(
-    service: Service, now: datetime, publication: Publication | None = None
+    service: Service,
+    now: datetime,
+    publication: Publication | None = None,
+    *,
+    include_reconstructed: bool = False,
 ) -> Entitlement | Outcome:
     billing = service.hosted_billing
     if not billing or billing < 1:
@@ -75,7 +79,19 @@ def calculate_entitlement(
         return Outcome("deleted")
 
     previous_id = publication.desired["subscription"] if publication else None
-    subscription = select_subscription(service, now, previous_id)
+    subscription = select_subscription(
+        service, now, previous_id, include_reconstructed=include_reconstructed
+    )
+    return period_entitlement(service.pk, billing, now, subscription)
+
+
+def period_entitlement(
+    service_id: int,
+    billing: int,
+    now: datetime,
+    subscription: PurchasedPeriod | Outcome,
+) -> Entitlement | Outcome:
+    """Evaluate the same purchased period for persisted and proposed subscriptions."""
     if isinstance(subscription, Outcome):
         return subscription
     until = subscription.until
@@ -90,7 +106,7 @@ def calculate_entitlement(
         state = "terminated"
     return Entitlement(
         billing,
-        service.pk,
+        service_id,
         subscription.pk,
         plan,
         state,
@@ -110,7 +126,11 @@ class PurchasedPeriod:
 
 
 def select_subscription(
-    service: Service, now: datetime, previous_id: int | None
+    service: Service,
+    now: datetime,
+    previous_id: int | None,
+    *,
+    include_reconstructed: bool = False,
 ) -> PurchasedPeriod | Outcome:
     # Read eligibility, competing subscriptions and scheduled periods in one
     # statement. Expiry-only updates need not acquire the service row lock.
@@ -119,8 +139,13 @@ def select_subscription(
         subscription_id=OuterRef("pk"),
     ).order_by("until")
     scheduled = Q(hosted_starts_at__isnull=False, hosted_starts_at__gt=now)
+    subscriptions = service.shared_subscriptions
+    if include_reconstructed:
+        subscriptions = Subscription.objects.filter(
+            service=service, package__category=ServiceCategory.SHARED
+        )
     candidates = (
-        service.shared_subscriptions.annotate(
+        subscriptions.annotate(
             scheduled=scheduled,
             is_current=Q(enabled=True, expires__gt=now) & ~scheduled,
             is_previous=Q(pk=previous_id),
@@ -143,7 +168,13 @@ def select_subscription(
             "effective_end",
         )[:2]
     )
-    choices = list(starmap(PurchasedPeriod, candidates))
+    return choose_period(list(starmap(PurchasedPeriod, candidates)), now, previous_id)
+
+
+def choose_period(
+    choices: list[PurchasedPeriod], now: datetime, previous_id: int | None
+) -> PurchasedPeriod | Outcome:
+    """Resolve candidates ordered by current, previous, scheduled and expiry."""
     if not choices:
         return Outcome("missing")
     first = choices[0]

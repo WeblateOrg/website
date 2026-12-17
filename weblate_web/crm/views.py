@@ -314,7 +314,7 @@ class CRMFilterTabsMixin(CRMMixin):
 
 def prepare_service_rows(services: ServiceQuerySet) -> ServiceQuerySet:
     support_expiry = (
-        Subscription.objects.providing_support()
+        Subscription.operational.providing_support()
         .filter(service=OuterRef("pk"))
         .order_by()
         .values("service")
@@ -327,7 +327,7 @@ def prepare_service_rows(services: ServiceQuerySet) -> ServiceQuerySet:
         .prefetch_related(
             Prefetch(
                 "subscription_set",
-                queryset=Subscription.objects.for_service_listing(),
+                queryset=Subscription.operational.for_service_listing(),
                 to_attr="prefetched_listed_subscriptions",
             )
         )
@@ -377,7 +377,7 @@ class ServiceListView(CRMFilterTabsMixin, ListView[Service]):  # type: ignore[mi
         return context
 
     def get_queryset(self):
-        subscriptions = Subscription.objects.filter(service=OuterRef("pk"))
+        subscriptions = Subscription.operational.filter(service=OuterRef("pk"))
         qs = prepare_service_rows(Service.objects.customer_services())
         visible = Exists(
             subscriptions.filter(
@@ -1227,8 +1227,10 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
             and (
                 not services
                 or services.filter(
-                    hosted_billing__gt=0, subscription__isnull=True
-                ).exists()
+                    hosted_billing__gt=0,
+                )
+                .exclude(pk__in=Subscription.operational.values("service_id"))
+                .exists()
             )
         )
         context["show_new_subscription_form"] = show_new_subscription_form
@@ -1485,7 +1487,7 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
             followup.type == CustomerFollowUp.Type.SERVICE_RENEWAL
             and followup.subscription_id is not None
         ):
-            subscriptions = Subscription.objects.filter(pk=followup.subscription_id)
+            subscriptions = Subscription.operational.filter(pk=followup.subscription_id)
             get_object_or_404(subscriptions.select_for_update())
             followup = get_object_or_404(
                 CustomerFollowUp, customer=customer, pk=followup.pk

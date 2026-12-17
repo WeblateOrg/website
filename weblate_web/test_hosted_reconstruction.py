@@ -1,0 +1,907 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from django.core.management import CommandError, call_command
+from django.db import connection
+from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.crm.renewals import reconcile_renewal_follow_ups
+from weblate_web.crm.views import IncomeView
+from weblate_web.hosted_entitlements import Outcome, calculate_entitlement
+from weblate_web.hosted_obligations import renewal_obligations
+from weblate_web.hosted_purchases import midnight
+from weblate_web.hosted_reconstruction import apply_plan
+from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
+from weblate_web.management.commands.recurring_payments import Command as Renew
+from weblate_web.models import (
+    HostedEntitlementPublication,
+    HostedPlanPeriod,
+    HostedReconstruction,
+    Package,
+    Service,
+    Subscription,
+)
+from weblate_web.payments.backends import Backend
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+HOSTED_ZONE = ZoneInfo("Europe/Prague")
+COMMAND = "reconstruct_hosted_subscriptions"
+
+
+class ReconstructionTestCase(TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())  # pylint: disable=consider-using-with
+        self.path = Path(directory) / "inventory.json"
+        self.customer = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        self.snapshot = {
+            "workspace_id": str(uuid4()),
+            "state": "active",
+            "plan": "40k",
+            "paid": True,
+            "payment_mode": "local",
+        }
+        stamp = timezone.now()
+        self.service = Service.objects.create(
+            customer=self.customer,
+            hosted_billing=42,
+            hosted_snapshot=self.snapshot,
+            hosted_snapshot_at=stamp,
+        )
+        self.row: dict = {
+            **self.snapshot,
+            "id": 42,
+            "plan_id": 1,
+            "customer_id": self.customer.pk,
+            "snapshot_at": stamp.isoformat(),
+            "acknowledged_at": stamp.isoformat(),
+            "expiry": None,
+            "removal": None,
+            "is_libre": False,
+            "recurring_payment": None,
+            "references": {},
+            "received": [],
+            "invalid_sources": [],
+            "unresolved_sources": [],
+            "invoices": [],
+            "events": [],
+        }
+        self.data: dict = {
+            "version": 1,
+            "time_zone": "Europe/Prague",
+            "snapshots_enabled": True,
+            "plans": {"1": "40k", "2": "basic", "3": "basic-for-non-profit"},
+            "billings": [self.row],
+        }
+        Package.objects.create(name="community", price=0)
+        self.package = Package.objects.create(
+            name="hosted:40k-m", price=70, category=ServiceCategory.SHARED
+        )
+        Package.objects.create(
+            name="hosted:basic", price=260, category=ServiceCategory.SHARED
+        )
+
+    def purchase(
+        self, start="2024-02-01", end="2024-02-29", plan=1, period="m", **fields
+    ):
+        payment = Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            backend="card",
+            extra={"plan": plan, "period": period},
+            **fields,
+        )
+        key = str(payment.pk)
+        number = len(self.row["invoices"]) + 1
+        self.row["invoices"].append(
+            {
+                "id": number,
+                "start": start,
+                "end": end,
+                "amount": 70,
+                "currency": "EUR",
+                "ref": "",
+                "payment": key,
+            }
+        )
+        self.row["references"][key] = ["billing.all", f"invoice:{number}"]
+        return payment
+
+    def execute(self, *args, blocked=False):
+        self.data.setdefault("generated_at", timezone.now().isoformat())
+        self.path.write_text(json.dumps(self.data))
+        output = StringIO()
+        try:
+            call_command(
+                COMMAND,
+                "--hosted-inventory",
+                str(self.path),
+                "--format=json",
+                *args,
+                stdout=output,
+            )
+        except CommandError:
+            if not blocked:
+                self.fail(output.getvalue())
+        else:
+            self.assertFalse(blocked, output.getvalue())
+        return json.loads(output.getvalue())["results"][0]
+
+
+class ReconstructionTest(ReconstructionTestCase):
+    def test_isolation_and_idempotence(self):
+        self.purchase()
+        before = list(Payment.objects.values())
+        with (
+            patch.object(Subscription, "send_notification") as notify,
+            patch.object(Payment, "trigger_recurring") as charge,
+            patch("weblate_web.hosted_entitlements.requests.post") as post,
+        ):
+            self.assertEqual(self.execute()["status"], "would_create")
+            self.assertFalse(HostedReconstruction.objects.exists())
+            self.execute("--verify", blocked=True)
+            self.assertFalse(Subscription.objects.exists())
+            result = self.execute("--apply", "--service", str(self.service.pk))
+            self.assertEqual(result["status"], "created")
+            sub = Subscription.objects.get()
+            self.assertEqual(sub.expires, datetime(2024, 2, 29, 23, tzinfo=UTC))
+            self.assertTrue(sub.enabled)
+            self.assertFalse(Subscription.objects.payment_lifecycle().exists())
+            self.assertFalse(self.service.subscription_set.exists())
+            self.assertFalse(sub.uses_payment_lifecycle())
+            self.assertEqual(
+                calculate_entitlement(self.service, timezone.now()), Outcome("missing")
+            )
+            with CaptureQueriesContext(connection) as queries:
+                for mode in ("--apply", "--verify"):
+                    self.assertEqual(self.execute(mode)["status"], "synchronized")
+            self.assertFalse(
+                [
+                    q
+                    for q in queries
+                    if q["sql"].startswith(("UPDATE", "INSERT", "DELETE"))
+                ]
+            )
+            Renew.notify_expiry()
+            Renew.handle_subscriptions()
+            reconcile_renewal_follow_ups()
+            self.service.update_status()
+            self.assertEqual(self.service.status, "community")
+            notify.assert_not_called()
+            charge.assert_not_called()
+            post.assert_not_called()
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
+        self.assertFalse(Invoice.objects.exists())
+        self.assertEqual(list(Payment.objects.values()), before)
+
+    def test_incremental_repeat_cancel(self):
+        original = self.purchase(recurring="m")
+        key = str(original.pk)
+        self.row["recurring_payment"] = key
+        self.row["references"][key].append("billing.recurring")
+        self.execute("--apply")
+        repeat = self.purchase("2024-03-01", "2024-03-31", repeat=original)
+        self.execute("--apply", blocked=True)
+        self.data.pop("generated_at")
+        self.assertEqual(self.execute("--apply")["status"], "updated")
+        sub = Subscription.objects.get()
+        self.assertEqual(sub.payment, original)
+        self.assertEqual(sub.past_payments.get(), repeat)
+        self.row["recurring_payment"] = None
+        self.row["references"][key].remove("billing.recurring")
+        self.assertEqual(self.execute("--apply")["recurring"]["status"], "cancelled")
+        sub.refresh_from_db()
+        self.assertTrue(sub.enabled)
+        self.assertEqual(sub.payment, repeat)
+        self.assertEqual(sub.past_payments.get(), original)
+        self.execute("--verify")
+
+    def test_future_and_legacy(self):
+        self.purchase("2090-01-01", "2090-12-31", 2, "y")
+        self.purchase("2091-01-01", "2091-01-31")
+        self.assertEqual(self.execute("--apply")["entitlement"]["state"], "scheduled")
+        self.assertEqual(HostedPlanPeriod.objects.get().package.name, "hosted:basic")
+        for day, slug in ((date(2090, 12, 31), "basic"), (date(2091, 1, 1), "40k")):
+            entitlement = calculate_entitlement(
+                self.service, midnight(day, HOSTED_ZONE), include_reconstructed=True
+            )
+            if isinstance(entitlement, Outcome):
+                self.fail(entitlement.status)
+            self.assertEqual(entitlement.plan, slug)
+
+    def test_dst(self):
+        for day, hours in ((date(2024, 3, 31), 23), (date(2024, 10, 27), 25)):
+            end = midnight(day + timedelta(days=1), HOSTED_ZONE)
+            self.assertEqual(end - midnight(day, HOSTED_ZONE), timedelta(hours=hours))
+            for now in (end - timedelta(microseconds=1), end):
+                self.assertEqual(day >= now.astimezone(HOSTED_ZONE).date(), now < end)
+
+    def test_gap_and_termination(self):
+        self.purchase()
+        self.purchase("2024-05-01", "2024-05-31")
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.execute("--apply")["entitlement"]["state"], "terminated")
+        self.assertEqual(Subscription.objects.count(), 2)
+        self.assertFalse(Subscription.objects.latest("expires").enabled)
+
+    def test_manual(self):
+        self.row["invoices"] = [
+            {
+                "id": 1,
+                "start": "2024-02-01",
+                "end": "2024-02-29",
+                "ref": "",
+                "payment": None,
+                "amount": 0,
+                "currency": "EUR",
+            }
+        ]
+        self.row["unresolved_sources"] = ["invoice:1"]
+        self.execute("--apply", blocked=True)
+        self.row["events"] = [
+            {
+                "id": 2,
+                "timestamp": "2024-02-01T12:00:00Z",
+                "event": "plan_changed",
+                "new_plan_id": 1,
+            }
+        ]
+        self.execute("--apply")
+        self.assertIsNone(Subscription.objects.get().payment)
+
+    def test_discount(self):
+        self.purchase("2023-02-01", "2024-01-31", 3, "y")
+        self.purchase()
+        result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["status"], "created")
+        self.assertTrue(result["findings"][0]["mixed"])
+        self.customer.refresh_from_db()
+        self.assertIsNone(self.customer.discount)
+
+    def test_existing(self):
+        payment = self.purchase()
+        sub = Subscription.objects.create(
+            service=self.service,
+            package=self.package,
+            payment=payment,
+            expires=midnight(date(2024, 3, 1), HOSTED_ZONE),
+        )
+        self.assertEqual(self.execute("--apply")["subscriptions"], [sub.pk])
+        self.assertEqual(Subscription.operational.get(), sub)
+        self.execute("--verify")
+
+    def test_manual_correction(self):
+        self.purchase()
+        self.execute("--apply")
+        Subscription.objects.update(enabled=False)
+        self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.get().enabled)
+
+    def test_revalidate(self):
+        payment = self.purchase()
+
+        def change(*args):
+            Payment.objects.filter(pk=payment.pk).update(extra={"plan": 2})
+            return apply_plan(*args)
+
+        with patch(
+            "weblate_web.management.commands.reconstruct_hosted_subscriptions.apply_plan",
+            change,
+        ):
+            self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_outstanding(self):
+        self.purchase()
+        Payment.objects.create(customer=self.customer, amount=70, extra={"billing": 42})
+        result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["findings"][0]["code"], "outstanding_payment")
+
+    def test_partial(self):
+        self.purchase()
+        self.data["billings"].append(
+            {**self.row, "id": 43, "references": {}, "invoices": []}
+        )
+        self.assertEqual(
+            self.execute("--apply", "--batch-size=1", blocked=True)["status"], "created"
+        )
+        self.execute("--billing=42", "--verify")
+
+    def test_duplicate(self):
+        self.purchase()
+        self.data["billings"].append({**self.row, "id": 43})
+        self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_receipt_plan_and_legacy_invoice_number(self):
+        payment = self.purchase()
+        key = str(payment.pk)
+        Payment.objects.filter(pk=payment.pk).update(extra={}, invoice="12345")
+        self.row["invoices"][0].update(payment=None, ref="12345")
+        self.row["unresolved_sources"] = ["invoice:1"]
+        self.row["references"][key] = ["event:5"]
+        self.row["received"] = [key]
+        self.row["events"] = [
+            {
+                "timestamp": "2024-02-01T10:00:00Z",
+                "id": 5,
+                "event": "payment",
+                "payment_id": key,
+                "plan_id": "1",
+            }
+        ]
+        self.execute("--apply")
+        self.assertEqual(Subscription.objects.get().payment, payment)
+        self.row["events"][0]["plan_id"] = 2
+        self.execute("--verify", blocked=True)
+
+    def test_expiry_boundary(self):
+        self.purchase()
+        self.execute("--apply")
+        until = midnight(date(2024, 3, 1), HOSTED_ZONE)
+        for now, state in (
+            (until - timedelta(microseconds=1), "active"),
+            (until, "expired"),
+        ):
+            result = calculate_entitlement(
+                self.service, now, include_reconstructed=True
+            )
+            if isinstance(result, Outcome):
+                self.fail(result.status)
+            self.assertEqual(result.state, state)
+            self.assertEqual(result.paid_until, until)
+
+    def test_plan_conflict(self):
+        payment = self.purchase()
+        key = str(payment.pk)
+        self.row["events"] = [
+            {
+                "timestamp": "2024-02-01T10:00:00Z",
+                "id": 5,
+                "event": "payment",
+                "payment_id": key,
+                "plan_id": "2",
+            }
+        ]
+        self.row["received"] = [key]
+        result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["findings"][0]["code"], "plan_conflict")
+
+    def test_reactivation(self):
+        self.purchase()
+        self.purchase("2024-06-01", "2024-06-30")
+        self.row["events"] = [
+            {"timestamp": "2024-03-01T10:00:00Z", "id": 3, "event": "terminated"}
+        ]
+        self.execute("--apply")
+        self.assertFalse(Subscription.objects.earliest("expires").enabled)
+        self.assertTrue(Subscription.objects.latest("expires").enabled)
+
+    def test_reconciliation_guard(self):
+        self.purchase()
+        with self.settings(
+            HOSTED_ENTITLEMENTS_ENABLED=True,
+            HOSTED_ENTITLEMENTS_ALLOWLIST={(self.service.pk, 42)},
+        ):
+            self.execute("--apply", blocked=True)
+        self.assertFalse(HostedReconstruction.objects.exists())
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
+
+    def test_wrong_owner_and_billing(self):
+        payment = self.purchase()
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        Payment.objects.filter(pk=payment.pk).update(customer=other)
+        self.execute("--apply", blocked=True)
+        Payment.objects.filter(pk=payment.pk).update(
+            customer=self.customer, extra={"billing": 45}
+        )
+        self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_snapshot(self):
+        self.purchase()
+        self.row["acknowledged_at"] = None
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "stale_inventory",
+        )
+
+    def test_migration(self):
+        self.purchase()
+        self.snapshot["state"] = self.row["state"] = "terminated"
+        self.snapshot["historical_migration"] = {"reason": "customer_merge"}
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.execute("--apply")["status"], "historical_migration")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_unpaid(self):
+        self.row.update(
+            state="trial",
+            customer_id=None,
+            acknowledged_at=None,
+            snapshot_at=None,
+            id=81,
+        )
+        self.assertEqual(self.execute("--apply")["status"], "deferred")
+
+    def test_recurring_conflict(self):
+        payment = self.purchase(recurring="y")
+        self.row["recurring_payment"] = str(payment.pk)
+        self.row["references"][str(payment.pk)].append("billing.recurring")
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "recurring_conflict",
+        )
+
+    def test_rollback(self):
+        self.purchase()
+        with patch(
+            "weblate_web.hosted_reconstruction.calculate_entitlement",
+            return_value=Outcome("ambiguous"),
+        ):
+            self.execute("--apply", blocked=True)
+        self.assertFalse(HostedReconstruction.objects.exists())
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_invalid_export_before_apply(self):
+        self.purchase()
+        self.data["billings"].append({"id": 43})
+        self.data["generated_at"] = timezone.now().isoformat()
+        self.path.write_text(json.dumps(self.data))
+        with self.assertRaises(CommandError):
+            call_command(COMMAND, "--hosted-inventory", str(self.path), "--apply")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_existing_discount_mixed_services(self):
+        self.customer.discount = Discount.objects.create(
+            percents=50, description="Nonprofit"
+        )
+        self.customer.save(update_fields=["discount"])
+        self.row["plan_id"] = 3
+        self.snapshot["plan"] = self.row["plan"] = "basic-for-non-profit"
+        self.service.save(update_fields=["hosted_snapshot"])
+        payment = self.purchase("2023-02-01", "2024-01-31", 3, "y")
+        Payment.objects.filter(pk=payment.pk).update(amount=130)
+        self.execute("--apply")
+        other = Service.objects.create(
+            customer=self.customer, hosted_billing=43, hosted_snapshot={"plan": "40k"}
+        )
+        result = self.execute("--verify", blocked=True)
+        self.assertTrue(result["findings"][0]["mixed_services"])
+        self.assertEqual(result["findings"][0]["other_services"], [other.pk])
+
+    def test_refresh_and_stale_export(self):
+        self.purchase()
+        self.execute("--apply")
+        first = self.data.pop("generated_at")
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.purchase("2024-03-01", "2024-03-31")
+        self.data.pop("generated_at")
+        self.execute("--apply")
+        self.data["generated_at"] = first
+        self.assertEqual(
+            self.execute("--verify", blocked=True)["findings"][0]["code"],
+            "stale_inventory",
+        )
+
+    def test_unavailable_package(self):
+        self.purchase()
+        self.package.delete()
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "missing_package",
+        )
+
+    def test_rejected_invoice(self):
+        payment = self.purchase()
+        Payment.objects.filter(pk=payment.pk).update(state=Payment.REJECTED)
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "payment_unavailable",
+        )
+
+    def test_inconsistent_dates(self):
+        self.purchase()
+        self.purchase("2024-02-15", "2024-03-14")
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "overlapping_periods",
+        )
+
+
+class ReconstructionEvidenceTest(ReconstructionTestCase):
+    def prepaid(self, first: int, second: int) -> None:
+        self.data["plans"]["4"] = "160k"
+        Package.objects.create(
+            name="hosted:160k-m", price=120, category=ServiceCategory.SHARED
+        )
+        self.row["plan_id"] = second
+        self.snapshot["plan"] = self.row["plan"] = self.data["plans"][str(second)]
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2090-12-01", "2090-12-31", first)
+        self.purchase("2091-01-01", "2091-01-31", second)
+        self.data["generated_at"] = timezone.now().isoformat()
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 12, 15, tzinfo=UTC)
+        ):
+            for mode in ([], ["--apply"], ["--verify"]):
+                result = self.execute(*mode, blocked=True)
+                finding = result["findings"][0]
+                self.assertEqual(finding["code"], "effective_plan_mismatch")
+                self.assertEqual(
+                    finding["website_plan"], self.data["plans"][str(first)]
+                )
+                self.assertEqual(finding["hosted_plan"], self.row["plan"])
+            self.assertEqual(finding["subscription"], Subscription.objects.get().pk)
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2091, 1, 1, tzinfo=UTC)
+        ):
+            self.execute("--verify")
+
+    def test_prepaid_upgrade(self):
+        self.prepaid(1, 4)
+
+    def test_prepaid_downgrade(self):
+        self.prepaid(4, 1)
+
+    def test_duplicate_recovered_number(self):
+        payment = self.purchase()
+        Payment.objects.filter(pk=payment.pk).update(invoice="INV777")
+        Service.objects.create(
+            customer=self.customer,
+            hosted_billing=43,
+            hosted_snapshot=self.snapshot,
+            hosted_snapshot_at=self.service.hosted_snapshot_at,
+        )
+        other = {
+            **self.row,
+            "id": 43,
+            "references": {},
+            "invoices": [{**self.row["invoices"][0], "payment": None, "ref": "INV777"}],
+        }
+        self.data["billings"].append(other)
+        for _ in range(2):
+            for args in (
+                [],
+                ["--apply", "--batch-size=1"],
+                ["--billing=42", "--apply"],
+                ["--billing=43", "--verify"],
+            ):
+                result = self.execute(*args, blocked=True)
+                self.assertEqual(
+                    result["findings"][0],
+                    {"code": "ambiguous_payment", "payments": [str(payment.pk)]},
+                )
+            self.data["billings"].reverse()
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_recovered_repeat_family(self):
+        original = self.purchase()
+        repeat = self.purchase("2024-03-01", "2024-03-31", repeat=original)
+        Payment.objects.filter(pk=repeat.pk).update(extra={"billing": 43})
+        self.data["billings"].append(
+            {**self.row, "id": 43, "references": {}, "invoices": []}
+        )
+        finding = self.execute("--billing=42", "--apply", blocked=True)["findings"][0]
+        self.assertEqual(
+            finding["payments"], sorted([str(original.pk), str(repeat.pk)])
+        )
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_timezone_required(self):
+        self.purchase()
+        self.data.pop("time_zone")
+        self.data["generated_at"] = timezone.now().isoformat()
+        for zone in (None, "Invalid/Zone"):
+            if zone:
+                self.data["time_zone"] = zone
+            self.path.write_text(json.dumps(self.data))
+            with self.assertRaises(CommandError):
+                call_command(COMMAND, "--hosted-inventory", str(self.path), "--apply")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_export_timezone(self):
+        self.purchase("2024-03-01", "2024-03-31")
+        self.assertEqual(
+            self.execute()["purchases"][0]["end"], "2024-03-31T22:00:00+00:00"
+        )
+        self.data["time_zone"] = "UTC"
+        self.execute("--apply")
+        self.assertEqual(
+            Subscription.objects.get().expires, datetime(2024, 4, 1, tzinfo=UTC)
+        )
+
+    def test_partial_period(self):
+        self.purchase(end="2024-02-15")
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "conflicting_period",
+        )
+
+    def test_mysql_insert_without_returned_ids(self):
+        self.purchase("2023-02-01", "2024-01-31", 2, "y")
+        self.purchase()
+        insert = Subscription.objects.bulk_create
+
+        def no_ids(rows):
+            insert(rows)
+            for item in rows:
+                item.pk = None
+
+        with patch.object(Subscription.objects, "bulk_create", no_ids):
+            self.execute("--apply")
+        sub = Subscription.objects.get()
+        self.assertEqual(sub.past_payments.count(), 1)
+        self.assertEqual(sub.hostedplanperiod_set.count(), 1)
+        self.execute("--verify")
+
+    def schedule(self):
+        key = str(self.purchase(recurring="m").pk)
+        self.row["references"][key].append("billing.recurring")
+        self.row.update(
+            recurring_payment=key,
+            inactive_recurring_notification="2024-02-01T12:00:00Z",
+            inactive_recurring_disable="2024-02-15T12:00:00Z",
+        )
+        self.row["events"] = [
+            {
+                "timestamp": "2024-02-01T12:00:00Z",
+                "id": 1,
+                "event": "inactive_recurring_scheduled",
+                "planned_disable": self.row["inactive_recurring_disable"],
+            }
+        ]
+        return key
+
+    def test_pending_then_cleared(self):
+        self.schedule()
+        result = self.execute("--apply", blocked=True)
+        self.assertTrue(result["findings"][0]["overdue"])
+        self.assertEqual(result["recurring"]["status"], "pending_cancellation")
+        self.assertEqual(
+            HostedReconstruction.objects.get().evidence["recurring"],
+            result["recurring"],
+        )
+        self.execute("--verify", blocked=True)
+        self.row.update(
+            inactive_recurring_notification=None, inactive_recurring_disable=None
+        )
+        self.row["events"].append(
+            {
+                "timestamp": "2024-02-10T12:00:00Z",
+                "id": 2,
+                "event": "inactive_recurring_cleared",
+            }
+        )
+        self.assertEqual(self.execute("--apply")["recurring"]["status"], "active")
+
+    def test_pending_then_disabled(self):
+        key = self.schedule()
+        self.row["events"][0]["planned_disable"] = "2024-02-16T12:00:00Z"
+        self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+        self.row.update(
+            inactive_recurring_notification=None,
+            inactive_recurring_disable=None,
+            recurring_payment=None,
+        )
+        self.row["references"][key].remove("billing.recurring")
+        self.row["events"].append(
+            {
+                "timestamp": "2024-02-16T12:00:00Z",
+                "id": 2,
+                "event": "disabled_recurring",
+            }
+        )
+        self.assertEqual(self.execute("--apply")["recurring"]["status"], "cancelled")
+
+    def merge(self):
+        payment = self.purchase()
+        Payment.objects.filter(pk=payment.pk).update(
+            extra={**payment.extra, "billing": 40}
+        )
+        self.row["events"] = [
+            {
+                "timestamp": "2024-03-01T12:00:00Z",
+                "id": i,
+                "event": "merged",
+                "source_billing_id": i,
+                "target_billing_id": i + 1,
+            }
+            for i in (40, 41)
+        ]
+        self.data["billings"].append(
+            {**self.row, "id": 40, "references": {}, "invoices": [], "events": []}
+        )
+
+    def test_merge_chain(self):
+        self.merge()
+        self.assertEqual(self.execute("--apply")["merged_billings"], [40, 41])
+        self.assertEqual(self.execute("--billing=40")["status"], "merged")
+        self.execute("--verify")
+
+    def test_invalid_merge(self):
+        self.merge()
+        self.row["events"][0]["source_billing_id"] = 42
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "merge_conflict",
+        )
+        self.row["events"][0].pop("source_billing_id")
+        self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_merge_other_payer(self):
+        self.merge()
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        Payment.objects.update(customer=other)
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "payment_customer_conflict",
+        )
+
+    def test_automatic_termination(self):
+        self.purchase()
+        self.row["events"] = [
+            {
+                "timestamp": "2024-03-01T10:00:00Z",
+                "id": 3,
+                "event": "automatic_termination",
+            }
+        ]
+        self.execute("--apply", blocked=True)
+        self.purchase("2024-06-01", "2024-06-30")
+        self.data.pop("generated_at")
+        self.execute("--apply")
+        self.assertFalse(Subscription.objects.earliest("expires").enabled)
+
+    def test_batched_deferral(self):
+        self.data["billings"] = [
+            {
+                **self.row,
+                "id": i,
+                "state": "trial",
+                "customer_id": None,
+                "snapshot_at": None,
+                "acknowledged_at": None,
+            }
+            for i in range(100, 300)
+        ]
+        with self.assertNumQueries(8):
+            self.assertEqual(self.execute()["status"], "deferred")
+
+    def test_numeric_package(self):
+        sub = Subscription.objects.create(
+            service=self.service, package=self.package, expires=timezone.now()
+        )
+        payment = Payment.objects.create(
+            customer=self.customer, amount=10, extra={"subscription": str(sub.pk)}
+        )
+        invoice = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.PROFORMA,
+            category=ServiceCategory.SHARED,
+            extra={"subscription": str(sub.pk)},
+        )
+        invoices, match = renewal_obligations(self.service)
+        self.assertNotIn(invoice.pk, invoices)
+        Invoice.objects.filter(pk=invoice.pk).update(extra={"subscription": sub.pk})
+        self.assertIn(invoice.pk, renewal_obligations(self.service)[0])
+        self.assertFalse(Payment.objects.filter(match).exists())
+        Payment.objects.filter(pk=payment.pk).update(extra={"subscription": sub.pk})
+        self.assertTrue(Payment.objects.filter(match).exists())
+
+    def test_category_resolution(self):
+        self.purchase()
+        self.purchase("2024-03-01", "2024-03-31")
+        self.execute("--apply")
+        sub = Subscription.objects.get()
+        Payment.objects.update(extra={})
+        payment = Payment.objects.create(
+            customer=self.customer,
+            amount=50,
+            state=Payment.PROCESSED,
+            extra={"subscription": sub.pk},
+        )
+        Payment.objects.update(created=datetime(2023, 1, 1, tzinfo=UTC))
+        rows = IncomeView()._get_payment_summary_rows(  # pylint: disable=protected-access
+            year=2023, period="month"
+        )
+        self.assertEqual(
+            [row["category"] for row in rows], [ServiceCategory.SHARED] * 3
+        )
+        with (
+            patch.object(Invoice, "generate_files"),
+            patch.object(Invoice, "generate_receipt"),
+        ):
+            Backend(payment).generate_invoice()
+        self.assertEqual(Invoice.objects.get().category, ServiceCategory.SHARED)
+
+    def test_equivalent_nonprofit_plan(self):
+        self.row.update(plan_id=2, plan="basic")
+        self.snapshot["plan"] = "basic"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.customer.discount = Discount.objects.create(
+            percents=50, description="Nonprofit"
+        )
+        self.customer.save(update_fields=["discount"])
+        payment = self.purchase("2090-01-01", "2090-12-31", 3, "y")
+        Payment.objects.filter(pk=payment.pk).update(amount=130)
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 2, 1, tzinfo=UTC)
+        ):
+            self.execute("--apply")
+            self.execute("--verify")
+
+    def test_merge_source_with_obligation(self):
+        self.merge()
+        Payment.objects.create(
+            customer=self.customer, amount=10, extra={"billing": "40"}
+        )
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "outstanding_payment",
+        )
+
+    def test_merge_source_customer(self):
+        self.merge()
+        self.data["billings"][1]["customer_id"] = self.customer.pk + 1
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "merge_conflict",
+        )
+
+    def test_deferred_candidate_with_payment(self):
+        self.row.update(id=100, customer_id=None, state="trial")
+        Payment.objects.create(
+            customer=self.customer, amount=10, extra={"billing": 100}
+        )
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "outstanding_payment",
+        )
+
+    def test_cancel_deadline_in_future(self):
+        self.schedule()
+        self.row["inactive_recurring_disable"] = self.row["events"][0][
+            "planned_disable"
+        ] = "2090-02-15T12:00:00Z"
+        self.assertFalse(
+            self.execute("--apply", blocked=True)["findings"][0]["overdue"]
+        )
+
+    def test_deferred_candidate_with_unresolved_cancellation(self):
+        self.row.update(id=100, customer_id=None, state="trial")
+        root = Payment.objects.create(
+            customer=self.customer, amount=10, state=Payment.PROCESSED
+        )
+        Payment.objects.create(
+            customer=self.customer,
+            amount=10,
+            extra={"billing": 100},
+            repeat=root,
+            backend="thepay2-card",
+            state=Payment.CANCELLED,
+            details={"recurring_attempt": 1},
+        )
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "outstanding_payment",
+        )

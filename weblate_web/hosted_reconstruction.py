@@ -1,0 +1,700 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from django.db import transaction
+from django.db.models import Q
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    collect_history,
+    validate_payment_tags,
+)
+from weblate_web.hosted_entitlements import (
+    Outcome,
+    PurchasedPeriod,
+    calculate_entitlement,
+    choose_period,
+    legacy_renewal_blocked,
+    period_entitlement,
+)
+from weblate_web.hosted_obligations import renewal_obligations
+from weblate_web.hosted_purchases import (
+    Episode,
+    Review,
+    discount_review,
+    episodes,
+    purchases,
+    recurring,
+)
+from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.management.commands.recurring_payments import (
+    unresolved_thepay_renewals,
+)
+from weblate_web.models import (
+    ExternalSyncState,
+    HostedPlanPeriod,
+    HostedReconstruction,
+    Package,
+    Service,
+    ServiceKind,
+    Subscription,
+    SubscriptionPastPayment,
+)
+from weblate_web.packages import (
+    hosted_plan_requires_nonprofit_discount,
+    hosted_plan_to_package,
+    package_to_hosted_plan,
+)
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
+    from weblate_web.hosted_purchases import Purchase, Row
+
+
+@dataclass(frozen=True)
+class Inventory:
+    generated: datetime
+    plans: dict[str, str]
+    snapshots_enabled: bool
+    zone: ZoneInfo
+    merged_into: dict[int, int] = field(default_factory=dict)
+    sources: dict[int, set[int]] = field(default_factory=dict)
+    claims: dict[int, set[UUID]] = field(default_factory=dict)
+    conflicts: dict[int, set[UUID]] = field(default_factory=dict)
+    deferred: set[int] = field(default_factory=set)
+    invalid_merges: set[int] = field(default_factory=set)
+
+    def billing_ids(self, billing: int) -> set[int]:
+        return {billing} | self.sources.get(billing, set())
+
+
+@dataclass(frozen=True)
+class Plan:
+    service: Service
+    groups: tuple[Episode, ...]
+    ids: tuple[int | None, ...]
+    evidence: Row
+    previous: Row | None
+    review: Row | None
+    action: str
+
+
+def check_snapshot(row: Row, service: Service, inventory: Inventory) -> None:
+    billing = row["id"]
+    if not row["customer_id"]:
+        raise Review("missing_customer")
+    if row["customer_id"] != service.customer_id or service.kind != ServiceKind.SERVICE:
+        raise Review("customer_conflict", exported_customer=row["customer_id"])
+    if (
+        row["payment_mode"] != "local"
+        or legacy_renewal_blocked(service.pk, billing)
+        or ExternalSyncState.objects.filter(key=f"hosted-deleted-{billing}").exists()
+    ):
+        raise Review("ineligible_billing")
+    if (
+        not inventory.snapshots_enabled
+        or not row["snapshot_at"]
+        or not row["acknowledged_at"]
+        or not service.hosted_snapshot_at
+    ):
+        raise Review("stale_inventory")
+    if (
+        service.hosted_snapshot_at > inventory.generated
+        or service.hosted_snapshot_at != datetime.fromisoformat(row["snapshot_at"])
+        or service.hosted_snapshot_at != datetime.fromisoformat(row["acknowledged_at"])
+        or any(
+            service.hosted_snapshot.get(k) != row[k]
+            for k in ("workspace_id", "plan", "state", "payment_mode", "paid")
+        )
+        or inventory.plans.get(str(row["plan_id"])) != row["plan"]
+    ):
+        raise Review("stale_inventory")
+
+
+def check_payment(payment: Payment, service: Service | None) -> None:
+    if not service:
+        return
+    if payment.extra.get("service", service.pk) != service.pk:
+        raise Review("ambiguous_payment", payment=str(payment.pk))
+    for key in ("subscription", "subscription_upgrade"):
+        target = payment.extra.get(key)
+        if (
+            isinstance(target, int)
+            and not Subscription.objects.filter(service=service, pk=target).exists()
+        ):
+            raise Review(
+                "ambiguous_payment", payment=str(payment.pk), subscription=target
+            )
+    for invoice in (payment.draft_invoice, payment.paid_invoice):
+        if invoice and invoice.customer_id != service.customer_id:
+            raise Review(
+                "invoice_customer_conflict",
+                payment=str(payment.pk),
+                invoice=str(invoice.pk),
+            )
+
+
+def resolve_history(
+    row: Row, inventory: Inventory
+) -> tuple[dict[UUID, Payment], set[UUID]]:
+    refs = {UUID(key) for key in row["references"]}
+    # A unique financial invoice number can recover an untagged legacy payer.
+    numbers = {i["ref"] for i in row["invoices"] if i["ref"] and not i["payment"]}
+    refs.update(
+        Payment.objects.filter(
+            invoice__in=numbers, state=Payment.PROCESSED
+        ).values_list("pk", flat=True)
+    )
+    return collect_history(inventory.billing_ids(row["id"]), sorted(refs))
+
+
+def payment_history(
+    row: Row, service: Service | None, inventory: Inventory
+) -> dict[UUID, Payment]:
+    billings = inventory.billing_ids(row["id"])
+    payments, missing_refs = resolve_history(row, inventory)
+    if inventory.claims[row["id"]] != payments.keys():
+        raise Review("stale_inventory")
+    refs = set(payments) | {UUID(key) for key in row["references"]}
+    match = Q(extra__billing__in=[*billings, *map(str, billings)])
+    invoices = set(unpaid_invoices(match).values_list("pk", flat=True))
+    related = match | Q(pk__in=refs) | Q(draft_invoice_id__in=invoices)
+    services = [service] if service else []
+    if len(billings) > 1:
+        for source in Service.objects.filter(hosted_billing__in=billings - {row["id"]}):
+            if (
+                source.customer_id != row["customer_id"]
+                or HostedReconstruction.objects.filter(service=source).exists()
+            ):
+                raise Review("merge_conflict", service=source.pk)
+            services.append(source)
+    for linked in services:
+        website_invoices, website_payments = renewal_obligations(linked)
+        invoices.update(website_invoices)
+        related |= website_payments
+    processed = Payment.objects.filter(related, state=Payment.PROCESSED)
+    outstanding = Payment.objects.filter(
+        related | Q(repeat_id__in=processed.values("pk"))
+    ).filter(
+        Q(state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED])
+        | Q(pk__in=unresolved_thepay_renewals().values("pk"))
+    )
+    if invoices or outstanding.exists():
+        raise Review(
+            "outstanding_payment",
+            payments=sorted(str(p.pk) for p in outstanding),
+            invoices=sorted(map(str, invoices)),
+        )
+    if any(e["event"] == "payment" and not e.get("payment_id") for e in row["events"]):
+        raise Review("ambiguous_payment", sources=row["unresolved_sources"])
+    if row["invalid_sources"]:
+        raise Review("ambiguous_payment", sources=row["invalid_sources"])
+    if missing_refs:
+        raise HostedAssociationConflict(
+            "payment_unavailable", payment_ids=sorted(map(str, missing_refs))
+        )
+    validate_payment_tags(payments, billings)
+    for pk, payment in payments.items():
+        check_payment(payment, service)
+
+        if service and payment.customer_id != service.customer_id:
+            raise Review(
+                "payment_customer_conflict", payment=str(pk), payer=payment.customer_id
+            )
+        if (
+            payment.created > inventory.generated
+            or payment.extra.get("hosted_reconciliation_required")
+            or payment.is_under_settlement_review
+        ):
+            raise Review("stale_inventory", payment=str(pk))
+        if payment.repeat_id and payment.repeat_id not in payments:
+            raise Review("recurring_conflict", payment=str(pk))
+    missing = set(row["received"]) - set(map(str, payments))
+    if missing:
+        raise Review("payment_unavailable", payments=sorted(missing))
+    return payments
+
+
+def subscription_state(sub: Subscription) -> Row:
+    return {
+        "id": sub.pk,
+        "managed": sub.reconstruction_id,
+        "package": sub.package_id,
+        "start": sub.hosted_starts_at.isoformat() if sub.hosted_starts_at else None,
+        "end": sub.expires.isoformat(),
+        "enabled": sub.enabled,
+        "payment": str(sub.payment_id) if sub.payment_id else None,
+        "past": sorted(str(p.pk) for p in sub.past_payments.all()),
+        "periods": sorted(
+            [
+                [p.until.isoformat(), p.package_id]
+                for p in sub.hostedplanperiod_set.all()
+            ]
+        ),
+    }
+
+
+def desired(group: Episode) -> Row:
+    return {
+        "package": group.latest.package.pk,
+        "start": group.purchases[0].start.isoformat(),
+        "end": group.latest.end.isoformat(),
+        "enabled": group.enabled,
+        "payment": str(group.payment) if group.payment else None,
+        "past": sorted(str(pk) for pk in group.payments if pk != group.payment),
+        "periods": [[until.isoformat(), package] for until, package in group.periods],
+    }
+
+
+def existing(service: Service) -> list[Row]:
+    return [
+        subscription_state(sub)
+        for sub in Subscription.objects.filter(
+            service=service, package__category=ServiceCategory.SHARED
+        )
+        .prefetch_related("past_payments", "hostedplanperiod_set")
+        .order_by("expires", "pk")
+    ]
+
+
+def match_groups(
+    service: Service, groups: tuple[Episode, ...], evidence: Row, review: Row | None
+) -> Plan:
+    record = HostedReconstruction.objects.filter(service=service).first()
+    previous = record.evidence if record else None
+    states = existing(service)
+    if record and (
+        record.billing != service.hosted_billing
+        or record.evidence["subscriptions"] != states
+    ):
+        raise Review(
+            "existing_subscription_conflict", subscriptions=[s["id"] for s in states]
+        )
+    if previous:
+        if datetime.fromisoformat(previous["generated_at"]) > datetime.fromisoformat(
+            evidence["generated_at"]
+        ):
+            raise Review("stale_inventory")
+        old = previous["purchases"]
+        if (
+            previous["customer"] != service.customer_id
+            or previous["workspace_id"] != evidence["workspace_id"]
+            or old != evidence["purchases"][: len(old)]
+        ):
+            raise Review("changed_history")
+    ids: list[int | None] = []
+    for group in groups:
+        target = desired(group)
+        matches = [
+            s
+            for s in states
+            if s["start"] == target["start"]
+            or (
+                s["start"] is None
+                and s["payment"]
+                and s["payment"] == target["payment"]
+            )
+        ]
+        if len(matches) > 1:
+            raise Review(
+                "existing_subscription_conflict",
+                subscriptions=[s["id"] for s in matches],
+            )
+        if not matches:
+            ids.append(None)
+            continue
+        state = matches[0]
+        if state["managed"] is None:
+            if (
+                state["start"] is None
+                and service.hosted_snapshot_at
+                and group.purchases[0].start <= service.hosted_snapshot_at
+            ):
+                target["start"] = None
+            if any(state[k] != v for k, v in target.items()):
+                raise Review("existing_subscription_conflict", subscription=state["id"])
+        elif not previous or state["managed"] != service.pk:
+            raise Review("existing_subscription_conflict", subscription=state["id"])
+        ids.append(state["id"])
+    if unmatched := [s["id"] for s in states if s["id"] not in ids]:
+        raise Review("existing_subscription_conflict", subscriptions=unmatched)
+    if (
+        previous
+        and previous["terminated"]
+        and not evidence["terminated"]
+        and len(previous["purchases"]) == len(evidence["purchases"])
+    ):
+        raise Review("reactivation_review")
+    if (
+        previous
+        and previous["recurring"]["status"] == "cancelled"
+        and evidence["recurring"]["status"] in {"active", "pending_cancellation"}
+        and previous["recurring"]["source"] == evidence["recurring"]["source"]
+    ):
+        raise Review("recurring_conflict", payment=evidence["recurring"]["source"])
+    # A new export with identical evidence must not touch the database.
+    if previous and previous == {
+        **evidence,
+        "generated_at": previous["generated_at"],
+        "subscriptions": states,
+    }:
+        action = "synchronized"
+    else:
+        action = "create" if not states else "update"
+    return Plan(service, groups, tuple(ids), evidence, previous, review, action)
+
+
+def customer_review(
+    service: Service, history: list[Purchase], payments: dict[UUID, Payment]
+) -> Row | None:
+    discount = service.customer.discount
+    percent = discount.percents if discount else 0
+    review = discount_review(history, payments, percent)
+    nonprofit = hosted_plan_requires_nonprofit_discount(history[-1].slug)
+    if not review and not nonprofit:
+        return None
+    other_services = {}
+    for other in service.customer.service_set.exclude(pk=service.pk).order_by("pk"):
+        plan = other.hosted_snapshot.get("plan")
+        try:
+            discounted = hosted_plan_requires_nonprofit_discount(plan) if plan else None
+        except ValueError:
+            discounted = None
+        other_services[other.pk] = discounted
+    unrelated = list(
+        Subscription.operational.filter(service__customer=service.customer)
+        .exclude(service=service, package__category=ServiceCategory.SHARED)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    if not review and (
+        unrelated or any(value != nonprofit for value in other_services.values())
+    ):
+        review = {
+            "code": "discount_review",
+            "current_percent": percent,
+            "required_percent": 50,
+        }
+    if review:
+        review.update(
+            other_services=list(other_services),
+            other_subscriptions=unrelated,
+            mixed_services=any(
+                value is not None and value != nonprofit
+                for value in other_services.values()
+            ),
+        )
+    return review
+
+
+def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
+    service = (
+        Service.objects.select_related("customer__discount")
+        .filter(hosted_billing=row["id"])
+        .first()
+    )
+    if service:
+        result.update(service=service.pk, customer=service.customer_id)
+    payments = payment_history(row, service, inventory)
+    result["payments"] = sorted(map(str, payments))
+    unpaid = (
+        not payments
+        and not any(i["amount"] or i["payment"] for i in row["invoices"])
+        and not row["recurring_payment"]
+        and not any(s.startswith("event:") for s in row["unresolved_sources"])
+    )
+    if unpaid and (
+        row.get("inactive_recurring_notification")
+        or row.get("inactive_recurring_disable")
+    ):
+        raise Review("recurring_conflict")
+    if unpaid and (
+        row["is_libre"]
+        or row["state"] in {"trial", "terminated"}
+        or row["plan"] == "weblate-unlimited"
+    ):
+        if service and HostedReconstruction.objects.filter(service=service).exists():
+            raise Review("changed_history")
+        result["status"] = "deferred"
+        return None
+    if not service:
+        raise Review("missing_service")
+    check_snapshot(row, service, inventory)
+    if service.hosted_snapshot.get("historical_migration"):
+        if row["state"] != "terminated":
+            raise Review("migration_reactivated")
+        result["status"] = "historical_migration"
+        return None
+    if service.customer.origin != HOSTED_ORIGIN:
+        raise Review("customer_origin")
+    claimed = Subscription.objects.filter(
+        Q(payment_id__in=payments) | Q(past_payments__in=payments)
+    ).exclude(service=service, package__category=ServiceCategory.SHARED)
+    if claimed.exists():
+        raise Review(
+            "ambiguous_payment",
+            subscriptions=sorted(set(claimed.values_list("pk", flat=True))),
+        )
+    history = purchases(row, payments, inventory.plans, inventory.zone)
+    result["purchases"] = [p.evidence() for p in history]
+    if row["state"] == "trial":
+        raise Review("commercial_trial")
+    try:
+        current = package_to_hosted_plan(hosted_plan_to_package(row["plan"], "m"))
+    except ValueError as exc:
+        raise Review("unsupported_package", plan=row["plan"]) from exc
+    # Hosted applies a newly purchased plan immediately even when its invoice
+    # starts later. Either that purchase or the currently covering one can match.
+    applicable = {package_to_hosted_plan(history[-1].package.name)}
+    applicable.update(
+        package_to_hosted_plan(p.package.name)
+        for p in history
+        if p.start <= inventory.generated < p.end
+    )
+    if current not in applicable:
+        raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
+    renewal = recurring(row, payments, history)
+    groups = episodes(row, history)
+    evidence = {
+        "generated_at": inventory.generated.isoformat(),
+        "customer": service.customer_id,
+        "workspace_id": row["workspace_id"],
+        "recurring": renewal,
+        "latest_payment": next(
+            (str(p.payment) for p in reversed(history) if p.payment), None
+        ),
+        "purchases": result["purchases"],
+        "terminated": row["state"] == "terminated",
+    }
+    if sources := inventory.sources.get(row["id"]):
+        evidence["merged_billings"] = sorted(sources)
+        result["merged_billings"] = sorted(sources)
+    result.update(
+        recurring=renewal,
+        latest_payment=evidence["latest_payment"],
+        purchases=evidence["purchases"],
+        package=history[-1].package.name,
+    )
+    review = customer_review(service, history, payments)
+    return match_groups(service, groups, evidence, review)
+
+
+def projection(plan: Plan, now: datetime) -> Row:
+    candidates = []
+    for group, pk in zip(plan.groups, plan.ids, strict=True):
+        until, package = next(
+            (
+                (p.end, p.package)
+                for p, n in zip(group.purchases[:-1], group.purchases[1:], strict=True)
+                if p.end > now and p.package.pk != n.package.pk
+            ),
+            (group.latest.end, group.latest.package),
+        )
+        candidates.append(
+            PurchasedPeriod(
+                pk or 0,
+                group.enabled,
+                group.latest.end,
+                group.purchases[0].start > now,
+                package.name,
+                package.category,
+                until,
+            )
+        )
+    candidates.sort(
+        key=lambda c: (
+            c.enabled and not c.scheduled and c.expires > now,
+            c.scheduled,
+            c.expires,
+        ),
+        reverse=True,
+    )
+    choice = choose_period(candidates, now, None)
+    expected = period_entitlement(
+        plan.service.pk, plan.service.hosted_billing or 0, now, choice
+    )
+    if isinstance(expected, Outcome):
+        if expected.status != "scheduled":
+            raise Review("entitlement_mismatch", actual=expected.status)
+        return {"state": "scheduled"}
+    return {
+        "subscription": expected.subscription or None,
+        "state": expected.state,
+        "plan": expected.plan,
+        "paid_until": expected.snapshot()["paid_until"],
+    }
+
+
+def readiness_findings(plan: Plan, entitlement: Row, now: datetime) -> list[Row]:
+    """Hosted can already be enforcing a prepaid plan before its invoice starts."""
+    findings = [plan.review] if plan.review else []
+    renewal = plan.evidence["recurring"]
+    if renewal["status"] == "pending_cancellation":
+        deadline = renewal["planned_disable"]
+        findings.append(
+            {
+                "code": "pending_cancellation",
+                "payment": renewal["source"],
+                "planned_disable": deadline,
+                "overdue": datetime.fromisoformat(deadline) <= now,
+            }
+        )
+    hosted = package_to_hosted_plan(
+        hosted_plan_to_package(plan.service.hosted_snapshot["plan"], "m")
+    )
+    if entitlement["state"] == "active" and entitlement["plan"] != hosted:
+        purchase = next(
+            p
+            for group in plan.groups
+            for p in group.purchases
+            if p.start <= now < p.end
+        )
+        findings.append(
+            {
+                "code": "effective_plan_mismatch",
+                "hosted_plan": hosted,
+                "website_plan": entitlement["plan"],
+                "subscription": entitlement.get("subscription"),
+                "purchased_start": purchase.start.isoformat(),
+                "purchased_end": purchase.end.isoformat(),
+                "transition": entitlement["paid_until"],
+            }
+        )
+    return findings
+
+
+def verify(plan: Plan, now: datetime) -> Row:
+    expected = projection(plan, now)
+    result = calculate_entitlement(plan.service, now, include_reconstructed=True)
+    actual = (
+        {"state": result.status} if isinstance(result, Outcome) else result.snapshot()
+    )
+    if any(
+        actual.get(key) != value
+        for key, value in expected.items()
+        if key != "subscription" or value is not None
+    ):
+        raise Review("entitlement_mismatch", expected=expected, actual=actual)
+    return actual
+
+
+def write_group(record: HostedReconstruction, group: Episode, pk: int | None) -> None:
+    values = {
+        "package_id": group.latest.package.pk,
+        "hosted_starts_at": group.purchases[0].start,
+        "expires": group.latest.end,
+        "enabled": group.enabled,
+        "payment_id": group.payment,
+    }
+    if pk is None:
+        # Bypass Subscription.save(), service status updates and publication hooks.
+        sub = Subscription(service_id=record.pk, reconstruction=record, **values)
+        Subscription.objects.bulk_create([sub])
+        pk = sub.pk
+        if pk is None:
+            # MySQL cannot return IDs for bulk inserts. The service is locked.
+            matches = list(
+                Subscription.objects.filter(
+                    service_id=record.pk,
+                    reconstruction=record,
+                    hosted_starts_at=group.purchases[0].start,
+                    expires=group.latest.end,
+                ).values_list("pk", flat=True)[:2]
+            )
+            if len(matches) != 1:
+                raise Review("existing_subscription_conflict", subscriptions=matches)
+            pk = matches[0]
+    else:
+        sub = Subscription.objects.get(pk=pk)
+        if sub.reconstruction_id is None:
+            return
+        if not Subscription.objects.filter(pk=pk, reconstruction=record).update(
+            **values
+        ):
+            raise Review("existing_subscription_conflict", subscription=pk)
+        HostedPlanPeriod.objects.filter(subscription_id=pk).delete()
+    HostedPlanPeriod.objects.bulk_create(
+        [
+            HostedPlanPeriod(subscription_id=pk, package_id=package, until=until)
+            for until, package in group.periods
+        ]
+    )
+    past = SubscriptionPastPayment.objects.filter(subscription_id=pk)
+    if group.payment:
+        past.filter(payment_id=group.payment).delete()
+    missing = (
+        set(group.payments)
+        - {group.payment}
+        - set(past.values_list("payment_id", flat=True))
+    )
+    SubscriptionPastPayment.objects.bulk_create(
+        [
+            SubscriptionPastPayment(subscription_id=pk, payment_id=payment)
+            for payment in sorted(missing)
+        ]
+    )
+
+
+@transaction.atomic
+def apply_plan(plan: Plan, row: Row, inventory: Inventory, now: datetime) -> Row:
+    service = plan.service
+    list(
+        Payment.objects.select_for_update()
+        .filter(pk__in=[pk for g in plan.groups for pk in g.payments])
+        .order_by("pk")
+    )
+    Customer.objects.select_for_update().get(pk=service.customer_id)
+    list(
+        Service.objects.select_for_update()
+        .filter(hosted_billing__in=inventory.billing_ids(row["id"]))
+        .order_by("pk")
+    )
+    list(
+        Package.objects.select_for_update()
+        .filter(pk__in=[p.package.pk for g in plan.groups for p in g.purchases])
+        .order_by("pk")
+    )
+    subs = (
+        Subscription.objects.select_for_update().filter(service=service).order_by("pk")
+    )
+    ids = [s.pk for s in subs]
+    for model in (HostedPlanPeriod, SubscriptionPastPayment):
+        list(
+            model.objects.select_for_update()
+            .filter(subscription_id__in=ids)
+            .order_by("pk")
+        )
+    HostedReconstruction.objects.select_for_update().filter(service=service).first()
+    if plan_billing(row, inventory, {}) != plan:
+        raise Review("stale_inventory")
+    record, _ = HostedReconstruction.objects.get_or_create(
+        service=service, billing=row["id"], defaults={"evidence": {}}
+    )
+    for group, pk in zip(plan.groups, plan.ids, strict=True):
+        write_group(record, group, pk)
+    states = existing(service)
+    if len(states) != len(plan.groups):
+        raise Review("existing_subscription_conflict")
+    for group, state in zip(plan.groups, states, strict=True):
+        if state["managed"] and any(
+            state[k] != value for k, value in desired(group).items()
+        ):
+            raise Review("existing_subscription_conflict", subscription=state["id"])
+    record.evidence = {**plan.evidence, "subscriptions": states}
+    record.save(update_fields=["evidence"])
+    return {
+        "subscriptions": [s["id"] for s in states],
+        "entitlement": verify(plan, now),
+    }

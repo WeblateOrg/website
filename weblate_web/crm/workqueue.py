@@ -109,7 +109,7 @@ def get_stale_quote_queryset() -> QuerySet[Invoice]:
 
 def get_expired_service_subscriptions() -> list[Subscription]:
     possible_subscriptions = (
-        Subscription.objects.customer_services()
+        Subscription.operational.customer_services()
         .filter(expires__lte=timezone.now(), enabled=True)
         .exclude(payment=None)
         .select_related("package", "service", "service__customer")

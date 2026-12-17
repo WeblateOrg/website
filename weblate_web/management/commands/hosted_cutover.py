@@ -32,9 +32,13 @@ from weblate_web.hosted_association import (
     validate_linked_payments,
 )
 from weblate_web.hosted_cutover_merge import CutoverMerge
-from weblate_web.hosted_obligations import WEBSITE_CATEGORIES, migration_obligations
+from weblate_web.hosted_obligations import (
+    WEBSITE_CATEGORIES,
+    migration_obligations,
+    renewal_obligations,
+)
 from weblate_web.hosted_payment_report import payment_report
-from weblate_web.hosted_reconciliation import reconciliation, unpaid_invoices
+from weblate_web.hosted_reconciliation import reconciliation
 from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
@@ -408,19 +412,7 @@ class Audit:
                     service=service.pk,
                     billings=sorted(self.services[service.pk]),
                 )
-            subscriptions = list(service.subscription_set.all())
-            ids = [sub.pk for sub in subscriptions]
-            match = (
-                Q(extra__service=service.pk)
-                | Q(extra__subscription__in=ids)
-                | Q(extra__subscription_upgrade__in=ids)
-            )
-            unpaid = unpaid_invoices(match)
-            invoice_ids = set(unpaid.values_list("pk", flat=True))
-            for sub in subscriptions:
-                invoice_ids.update(
-                    invoice.pk for invoice in sub.get_outstanding_renewal_invoices()
-                )
+            invoice_ids, related = renewal_obligations(service)
             for invoice in sorted(invoice_ids):
                 self.finding(
                     "outstanding_invoice",
@@ -428,9 +420,6 @@ class Audit:
                     service=service.pk,
                     invoice=invoice,
                 )
-            related = Q(draft_invoice_id__in=invoice_ids) | match
-            for sub in subscriptions:
-                related |= Q(pk__in=sub.list_payments().values("pk"))
             payments = Payment.objects.filter(related).filter(
                 Q(state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED])
                 | Q(pk__in=unresolved_thepay_renewals().values("pk"))

@@ -108,10 +108,20 @@ def validate_linked_payments(customer_id: int, references: list[UUID]) -> None:
 
 
 def historical_payments(billing: int, references: list[UUID]) -> dict[UUID, Payment]:
+    payments, missing = collect_history({billing}, references)
+    if missing:
+        raise HostedAssociationConflict(
+            "payment_unavailable", payment_ids=sorted(map(str, missing))
+        )
+    return payments
+
+
+def collect_history(
+    billings: set[int], references: list[UUID]
+) -> tuple[dict[UUID, Payment], set[UUID]]:
+    """Include all resolved families even when another reference is unavailable."""
     processed = Payment.objects.filter(state=Payment.PROCESSED).order_by()
-    tagged = processed.filter(
-        Q(extra__billing=billing) | Q(extra__billing=str(billing))
-    )
+    tagged = processed.filter(extra__billing__in=[*billings, *map(str, billings)])
     payments = {payment.pk: payment for payment in tagged.iterator()}
     missing = set(references) - payments.keys()
     for reference_batch in iter_chunks(sorted(missing), BATCH_SIZE):
@@ -121,11 +131,6 @@ def historical_payments(billing: int, references: list[UUID]) -> dict[UUID, Paym
             missing.remove(payment.pk)
             if payment.state == Payment.PROCESSED:
                 payments[payment.pk] = payment
-    if missing:
-        raise HostedAssociationConflict(
-            "payment_unavailable", payment_ids=sorted(map(str, missing))
-        )
-
     frontier = list(payments.values())
     while frontier:
         related: dict[UUID, Payment] = {}
@@ -140,7 +145,7 @@ def historical_payments(billing: int, references: list[UUID]) -> dict[UUID, Paym
             )
         frontier = [payment for pk, payment in related.items() if pk not in payments]
         payments.update(related)
-    return payments
+    return payments, set(missing)
 
 
 MIGRATION_CATEGORIES = (ServiceCategory.DEDICATED, ServiceCategory.SUPPORT)
@@ -180,19 +185,21 @@ def independent_services(customer_id: int) -> list[RelatedService]:
 def validated_history(billing: int, references: list[UUID]) -> dict[UUID, Payment]:
     """Collect processed payment families and reject conflicting billing tags."""
     payments = historical_payments(billing, references)
+    validate_payment_tags(payments, {billing})
+    return payments
+
+
+def validate_payment_tags(payments: dict[UUID, Payment], billings: set[int]) -> None:
+    allowed = set(map(str, billings))
     conflicts = []
     for payment in payments.values():
         tag = payment.extra.get("billing") if isinstance(payment.extra, dict) else None
-        if tag is not None and (
-            type(tag) not in {int, str} or str(tag) != str(billing)
-        ):
+        if tag is not None and (type(tag) not in {int, str} or str(tag) not in allowed):
             conflicts.append(payment)
     if conflicts:
         raise BillingConflict(
             sorted(conflicts, key=lambda payment: payment.pk), payments
         )
-
-    return payments
 
 
 def historical_service(

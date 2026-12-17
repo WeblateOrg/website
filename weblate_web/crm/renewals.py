@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 def reconcile_renewal_follow_ups() -> None:
     now = timezone.now()
     cutoff = now + timedelta(days=SERVICE_RENEWAL_FOLLOW_UP_DAYS)
-    subscriptions = Subscription.objects.filter(
+    subscriptions = Subscription.operational.filter(
         Q(
             service__kind=ServiceKind.SERVICE,
             enabled=True,
@@ -68,7 +68,7 @@ def reconcile_subscription_renewal_follow_up(
     subscription_id: int, now: datetime, cutoff: datetime
 ) -> None:
     subscription = (
-        Subscription.objects.select_for_update().filter(pk=subscription_id).first()
+        Subscription.operational.select_for_update().filter(pk=subscription_id).first()
     )
     if subscription is None:
         return

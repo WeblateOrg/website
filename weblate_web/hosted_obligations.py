@@ -9,7 +9,9 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from django.db.models import Prefetch, Q
+from django.db import connection
+from django.db.models import CharField, Func, Prefetch, Q
+from django.db.models.lookups import Exact
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_association import MIGRATION_CATEGORIES
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from weblate_web.invoices.models import Invoice
+    from weblate_web.models import Service
 
 
 class Target(NamedTuple):
@@ -241,3 +244,32 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
                 }
             )
     return result
+
+
+def renewal_obligations(service: Service) -> tuple[set[UUID], Q]:
+    """Find outstanding website invoices and payment links before Hosted changes."""
+    subscriptions = list(service.subscription_set.all())
+    ids = [sub.pk for sub in subscriptions]
+    renewal = Q(extra__subscription__in=ids)
+    if connection.vendor == "mysql":
+        # MariaDB also compares numeric JSON strings equal to integers.
+        renewal &= Q(
+            Exact(
+                Func(
+                    "extra__subscription",
+                    function="JSON_TYPE",
+                    output_field=CharField(),
+                ),
+                "INTEGER",
+            )
+        )
+    match = (
+        Q(extra__service=service.pk) | renewal | Q(extra__subscription_upgrade__in=ids)
+    )
+    invoices = set(unpaid_invoices(match).values_list("pk", flat=True))
+    for sub in subscriptions:
+        invoices.update(
+            invoice.pk for invoice in sub.get_outstanding_renewal_invoices()
+        )
+        match |= Q(pk__in=sub.list_payments().values("pk"))
+    return invoices, match | Q(draft_invoice_id__in=invoices)

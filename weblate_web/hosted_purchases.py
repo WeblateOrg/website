@@ -1,0 +1,395 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from operator import itemgetter
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from dateutil.relativedelta import relativedelta
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.models import Package
+from weblate_web.packages import (
+    hosted_plan_requires_nonprofit_discount,
+    hosted_plan_to_package,
+)
+from weblate_web.payments.models import Payment
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
+Row = dict[str, Any]
+
+
+class Review(Exception):
+    def __init__(self, code: str, **details: Any) -> None:
+        super().__init__(code)
+        self.finding = {"code": code, **details}
+
+
+def midnight(day: date, zone: ZoneInfo) -> datetime:
+    # Hosted compares a DateField to timezone.now() in its default zone.
+    return datetime.combine(day, time.min, zone).astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class Purchase:
+    invoice: int
+    start: datetime
+    end: datetime
+    slug: str
+    period: str
+    package: Package
+    payment: UUID | None
+
+    def evidence(self) -> Row:
+        return {
+            "invoice": self.invoice,
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "plan": self.slug,
+            "period": self.period,
+            "package": self.package.name,
+            "payment": str(self.payment) if self.payment else None,
+        }
+
+
+@dataclass(frozen=True)
+class Episode:
+    purchases: tuple[Purchase, ...]
+    enabled: bool
+    source: UUID | None
+
+    @property
+    def latest(self) -> Purchase:
+        return self.purchases[-1]
+
+    @property
+    def payments(self) -> list[UUID]:
+        return [p.payment for p in self.purchases if p.payment]
+
+    @property
+    def payment(self) -> UUID | None:
+        return self.source or (self.payments[-1] if self.payments else None)
+
+    @property
+    def periods(self) -> list[tuple[datetime, int]]:
+        return [
+            (p.end, p.package.pk)
+            for p, n in zip(self.purchases[:-1], self.purchases[1:], strict=True)
+            if p.package.pk != n.package.pk
+        ]
+
+
+def invoice_payment(invoice: Row, payments: dict[UUID, Payment]) -> Payment | None:
+    candidates = {
+        pk
+        for pk, payment in payments.items()
+        if invoice["ref"] and payment.invoice == invoice["ref"]
+    }
+    if invoice["payment"]:
+        candidates.add(UUID(invoice["payment"]))
+    if len(candidates) > 1:
+        raise Review(
+            "ambiguous_payment",
+            invoice=invoice["id"],
+            payments=sorted(map(str, candidates)),
+        )
+    if not candidates:
+        return None
+    pk = candidates.pop()
+    if pk not in payments:
+        raise Review("payment_unavailable", payment=str(pk), invoice=invoice["id"])
+    return payments[pk]
+
+
+def plan_events(
+    events: list[Row], key: str | None, start: date, zone: ZoneInfo
+) -> list[Row]:
+    """Use a receipt's own plan or a documented surrounding transition."""
+    result = []
+    previous = None
+    pending = []
+    for event in events:
+        if event["event"] not in {"payment", "plan_changed", "created"}:
+            continue
+        if key and event.get("payment_id") == key:
+            if "plan_id" in event or "new_plan_id" in event:
+                result.append(event)
+            else:
+                pending.append(event)
+                if previous:
+                    result.append({"plan_id": previous})
+        elif (
+            not key
+            and event["event"] in {"plan_changed", "created"}
+            and datetime.fromisoformat(event["timestamp"]).astimezone(zone).date()
+            == start
+        ):
+            result.append(event)
+        if "old_plan_id" in event and pending:
+            result.append({"plan_id": event["old_plan_id"]})
+            pending.clear()
+        if event["event"] == "plan_changed" or "new_plan_id" in event:
+            previous = event.get("new_plan_id", event.get("plan_id"))
+        elif "plan_id" in event:
+            previous = event["plan_id"]
+    return result + pending
+
+
+def resolve_purchase(
+    invoice: Row,
+    payment: Payment | None,
+    events: list[Row],
+    plans: dict[str, str],
+    zone: ZoneInfo,
+) -> Purchase:
+    start = date.fromisoformat(invoice["start"])
+    stop = date.fromisoformat(invoice["end"]) + timedelta(days=1)
+    key = str(payment.pk) if payment else None
+    records = plan_events(events, key, start, zone)
+    extra = payment.extra if payment else {}
+    ids = {
+        str(record[k])
+        for record in records
+        for k in ("plan_id", "new_plan_id")
+        if record.get(k)
+    }
+    if extra.get("plan"):
+        ids.add(str(extra["plan"]))
+    if len(ids) != 1 or not ids.issubset(plans):
+        raise Review(
+            "plan_conflict" if len(ids) > 1 else "missing_plan",
+            invoice=invoice["id"],
+            plan_ids=sorted(ids),
+            payment=key,
+        )
+    slug = plans[ids.pop()]
+    periods = {record["period"] for record in [*records, extra] if record.get("period")}
+    period = next(
+        (
+            code
+            for code, months in (("m", 1), ("y", 12))
+            if start + relativedelta(months=months) == stop
+        ),
+        None,
+    )
+    if not period or periods - {period}:
+        raise Review(
+            "conflicting_period",
+            invoice=invoice["id"],
+            periods=sorted(periods),
+            derived=period,
+        )
+    try:
+        name = hosted_plan_to_package(slug, period)
+    except ValueError as exc:
+        raise Review("unsupported_package", plan=slug, invoice=invoice["id"]) from exc
+    if payment and payment.paid_invoice:
+        invoiced = payment.paid_invoice.get_package()
+        if invoiced and invoiced.name != name:
+            raise Review("invoice_package_conflict", payment=key, package=invoiced.name)
+    package = Package.objects.filter(name=name, category=ServiceCategory.SHARED).first()
+    if not package:
+        raise Review("missing_package", package=name)
+    return Purchase(
+        invoice["id"],
+        midnight(start, zone),
+        midnight(stop, zone),
+        slug,
+        period,
+        package,
+        payment.pk if payment else None,
+    )
+
+
+def purchases(
+    row: Row, payments: dict[UUID, Payment], plans: dict[str, str], zone: ZoneInfo
+) -> list[Purchase]:
+    result: list[Purchase] = []
+    used: set[UUID] = set()
+    for invoice in sorted(row["invoices"], key=itemgetter("start", "end", "id")):
+        payment = invoice_payment(invoice, payments)
+        if payment:
+            if payment.pk in used:
+                raise Review("ambiguous_payment", payment=str(payment.pk))
+            if payment.repeat_id and payment.repeat_id not in used:
+                raise Review("recurring_conflict", payment=str(payment.pk))
+            used.add(payment.pk)
+        purchase = resolve_purchase(invoice, payment, row["events"], plans, zone)
+        if invoice["amount"] < 0:
+            raise Review("conflicting_period", invoice=purchase.invoice)
+        if payment and payment.repeat_id:
+            root = payments[payment.repeat_id]
+            period = root.recurring_period_for_settlement or root.extra.get("period")
+            if (period and period != purchase.period) or (
+                root.backend and payment.backend and root.backend != payment.backend
+            ):
+                raise Review("recurring_conflict", payment=str(payment.pk))
+        if result and result[-1].end > purchase.start:
+            raise Review("overlapping_periods", invoice=purchase.invoice)
+        result.append(purchase)
+    if not result or payments.keys() - used:
+        raise Review(
+            "missing_period", payments=sorted(map(str, payments.keys() - used))
+        )
+    return result
+
+
+def cancellation_schedule(row: Row) -> Row:
+    notice = row.get("inactive_recurring_notification")
+    deadline = row.get("inactive_recurring_disable")
+    last = next(
+        (
+            event
+            for event in reversed(row["events"])
+            if event["event"]
+            in {
+                "inactive_recurring_scheduled",
+                "inactive_recurring_cleared",
+                "disabled_recurring",
+            }
+        ),
+        None,
+    )
+    if not notice and not deadline:
+        if last and last["event"] == "inactive_recurring_scheduled":
+            raise Review("recurring_conflict", event=last["id"])
+        return {}
+    if (
+        not row["recurring_payment"]
+        or not notice
+        or not deadline
+        or datetime.fromisoformat(notice) >= datetime.fromisoformat(deadline)
+    ):
+        raise Review("recurring_conflict", payment=row["recurring_payment"])
+    if last:
+        if last["event"] != "inactive_recurring_scheduled":
+            raise Review("recurring_conflict", event=last["id"])
+        for field, value in (("notification", notice), ("planned_disable", deadline)):
+            if field in last and datetime.fromisoformat(
+                last[field]
+            ) != datetime.fromisoformat(value):
+                raise Review("recurring_conflict", event=last["id"])
+    return {"notification": notice, "planned_disable": deadline}
+
+
+def recurring(row: Row, payments: dict[UUID, Payment], history: list[Purchase]) -> Row:
+    pointer = row["recurring_payment"]
+    roots = [
+        payments[p.payment]
+        for p in history
+        if p.payment and not payments[p.payment].repeat_id
+    ]
+    source = payments.get(UUID(pointer)) if pointer else None
+    if pointer and (not source or not roots or roots[-1] != source):
+        raise Review("recurring_conflict", payment=pointer)
+    if source and source.extra.get("period", source.recurring) != source.recurring:
+        raise Review("recurring_conflict", payment=pointer)
+    if source and (
+        not source.backend
+        or source.recurring != history[-1].period
+        or source.has_unavailable_recurring_authorization
+        or row["state"] == "terminated"
+    ):
+        raise Review("recurring_conflict", payment=pointer)
+    if not source and roots and roots[-1].recurring_period_for_settlement:
+        source = roots[-1]
+    status = "active" if pointer else "cancelled" if source else "none"
+    for event in row["events"]:
+        if event["event"] == "payment" and event.get("payment_id"):
+            receipt = payments[UUID(event["payment_id"])]
+            if (
+                event.get("automatic", bool(receipt.repeat_id))
+                != bool(receipt.repeat_id)
+                or event.get("outcome", "received") != "received"
+            ):
+                raise Review("receipt_review", event=event["id"])
+        if event.get("review_required"):
+            raise Review("receipt_review", event=event["id"])
+        if (
+            source
+            and event.get("payment_id") == str(source.pk)
+            and event["event"] == "disabled_recurring"
+            and pointer
+        ):
+            raise Review("recurring_conflict", payment=pointer)
+    schedule = cancellation_schedule(row)
+    if schedule:
+        status = "pending_cancellation"
+    return {
+        **schedule,
+        "status": status,
+        "source": str(source.pk) if source else None,
+        "backend": source.backend if source else None,
+        "period": source.recurring_period_for_settlement if source else None,
+    }
+
+
+def episodes(row: Row, history: list[Purchase]) -> tuple[Episode, ...]:
+    terminations = [
+        datetime.fromisoformat(event["timestamp"])
+        for event in row["events"]
+        if event["event"] in {"terminated", "automatic_termination"}
+    ]
+    groups: list[list[Purchase]] = []
+    disabled = set()
+    for purchase in history:
+        replaced = groups and any(
+            groups[-1][-1].start <= stamp < purchase.start for stamp in terminations
+        )
+        if replaced:
+            disabled.add(groups[-1][0].invoice)
+        if not groups or groups[-1][-1].end != purchase.start or replaced:
+            groups.append([])
+        groups[-1].append(purchase)
+    if row["state"] == "terminated":
+        disabled.add(groups[-1][0].invoice)
+    elif terminations and terminations[-1] >= history[-1].start:
+        raise Review("reactivation_review")
+    source = UUID(row["recurring_payment"]) if row["recurring_payment"] else None
+    if source and source not in {p.payment for p in groups[-1]}:
+        raise Review("recurring_conflict", payment=str(source))
+    return tuple(
+        Episode(
+            tuple(group),
+            group[0].invoice not in disabled,
+            source if group is groups[-1] else None,
+        )
+        for group in groups
+    )
+
+
+def discount_review(
+    history: list[Purchase], payments: dict[UUID, Payment], discount: int
+) -> Row | None:
+    flags = {hosted_plan_requires_nonprofit_discount(p.slug) for p in history}
+    rounding = []
+    for purchase in history:
+        if not purchase.payment or not hosted_plan_requires_nonprofit_discount(
+            purchase.slug
+        ):
+            continue
+        payment = payments[purchase.payment]
+        if (
+            payment.currency == Payment.CURRENCY_EUR
+            and payment.amount != Decimal(purchase.package.price) / 2
+        ):
+            rounding.append(str(payment.pk))
+    if len(flags) > 1 or discount != (50 if True in flags else 0) or rounding:
+        return {
+            "code": "discount_review",
+            "current_percent": discount,
+            "mixed": len(flags) > 1,
+            "required_percent": 50
+            if hosted_plan_requires_nonprofit_discount(history[-1].slug)
+            else 0,
+            "price_differences": rounding,
+        }
+    return None
