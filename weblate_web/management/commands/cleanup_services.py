@@ -65,6 +65,7 @@ class Command(BaseCommand):
         for service in Service.objects.filter(
             subscription__isnull=True,
             report__isnull=True,
+            hostedcheckoutactivation__isnull=True,
             created__lte=timezone.now() - timedelta(days=30),
         ):
             self.stdout.write(f"Removing blank service: {service.pk}")

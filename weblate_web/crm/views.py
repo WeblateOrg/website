@@ -49,6 +49,7 @@ from django.utils.translation import gettext, gettext_noop, override
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.generic import DetailView, ListView, TemplateView
 
+from weblate_web import hosted_checkout
 from weblate_web.categories import ServiceCategory, category_from_metadata
 from weblate_web.crm.forms import (
     CRMSearchForm,
@@ -419,7 +420,9 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
         can_add_invoice = self.can_add_invoice()
         context["can_add_invoice"] = can_add_invoice
         context["hosted_renewal_blocked"] = (
-            can_add_invoice and self.object.hosted_renewal_blocked
+            can_add_invoice
+            and self.object.hosted_renewal_blocked
+            and self.object.hosted_checkout_state != "external"
         )
         context["renewal_subscriptions"] = [
             (
@@ -505,6 +508,7 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
 
         return package, None
 
+    @transaction.atomic
     def create_subscription_invoice(
         self,
         request,
@@ -520,7 +524,12 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
                 request, gettext("Upgrade this subscription on Hosted Weblate.")
             )
             return redirect(service)
-        if service.hosted_renewal_blocked:
+        website = False
+        if service.is_hosted_workspace:
+            service = Service.objects.select_for_update().get(pk=service.pk)
+            decision = hosted_checkout.authority(service)
+            website = decision.available and decision.subscription == subscription
+        if service.hosted_renewal_blocked and not website:
             messages.error(
                 request,
                 gettext("Legacy Hosted renewals are unavailable for this service."),
@@ -558,7 +567,16 @@ class ServiceDetailView(CRMMixin, DetailView[Service]):  # type: ignore[misc]
             kwargs["package"] = package
         try:
             with override("en"):
-                invoice = create_invoice(**kwargs)
+                if website:
+                    invoice = hosted_checkout.renewal_invoice(
+                        service,
+                        subscription,
+                        kind,
+                        form.cleaned_data["customer_reference"],
+                        form.cleaned_data["customer_note"],
+                    )
+                else:
+                    invoice = create_invoice(**kwargs)
         except (ValueError, Payment.DoesNotExist):
             messages.error(
                 request,
@@ -969,6 +987,7 @@ class InvoiceDetailView(CRMMixin, DetailView[Invoice]):  # type: ignore[misc]
             return self.reopen_quote(request)
         return None
 
+    @transaction.atomic
     def convert_quote(
         self,
         request: HttpRequest,

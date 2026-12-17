@@ -360,6 +360,8 @@ COMPRESS_OFFLINE_CONTEXT = [
 
 # Keep the persistent sync namespace used by existing Hosted identities.
 HOSTED_IDENTITY_PROVIDER = "https://hosted.weblate.org/idp/metadata"
+HOSTED_CHECKOUT_ENABLED = False
+HOSTED_CHECKOUT_ALLOWLIST: set[tuple[int, int]] = set()
 HOSTED_ENTITLEMENTS_ENABLED = False
 HOSTED_ENTITLEMENTS_ALLOWLIST: set[tuple[int, int]] = set()
 HOSTED_ENTITLEMENTS_API = "https://hosted.weblate.org/hosted/api/entitlements/"

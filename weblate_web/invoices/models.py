@@ -1429,6 +1429,10 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
         tax_date: datetime.date | None = None,
     ) -> Invoice:
         """Create a final invoice from draft/proforma upon payment."""
+        if self.kind == InvoiceKind.QUOTE and "hosted_checkout" in self.extra:
+            from weblate_web.hosted_checkout import validate_quote  # ruff:ignore[import-outside-top-level]
+
+            validate_quote(self)
         if self.kind == InvoiceKind.QUOTE and self.hosted_renewal_blocked:
             raise HostedRenewalValidationError("Hosted renewal is unavailable")
         invoice = Invoice.objects.create(
@@ -1553,6 +1557,12 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
             recurring = self.get_hosted_renewal_period()
             if not received_bank_transfer and self.hosted_renewal_blocked:
                 raise HostedRenewalValidationError("Hosted renewal is unavailable")
+        if "hosted_checkout" in self.extra or "hosted_billing" in self.extra:
+            from weblate_web.hosted_checkout import validate_invoice  # ruff:ignore[import-outside-top-level]
+
+            if not received_bank_transfer:
+                validate_invoice(self)
+            recurring = ""
         return self.draft_payment_set.create(
             amount=self.total_amount,
             requested_amount=self.total_amount,

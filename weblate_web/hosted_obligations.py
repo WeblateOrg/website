@@ -196,6 +196,12 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
         for row in associations
         if row["outcome"] == "historical_migration"
     }
+    return customer_obligations(associations, customers)
+
+
+def customer_obligations(
+    associations: list[dict[str, Any]], customers: set[int]
+) -> list[dict[str, Any]]:
     if not customers:
         return []
     packages = dict(
@@ -248,7 +254,7 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
 
 def renewal_obligations(service: Service) -> tuple[set[UUID], Q]:
     """Find outstanding website invoices and payment links before Hosted changes."""
-    subscriptions = list(service.subscription_set.all())
+    subscriptions = list(Subscription.objects.filter(service=service))
     ids = [sub.pk for sub in subscriptions]
     renewal = Q(extra__subscription__in=ids)
     if connection.vendor == "mysql":

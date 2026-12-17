@@ -594,14 +594,17 @@ class Command(BaseCommand):
             readiness_findings(plan, result["entitlement"], self.now)
         )
 
-    def handle(self, *args: Any, **options: Any) -> None:
-        self.mode = (
+    def get_mode(self, options: Row) -> str:
+        return (
             "apply"
             if options["apply"]
             else "verify"
             if options["verify"]
             else "dry_run"
         )
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        self.mode = self.get_mode(options)
         self.now = timezone.now()
         self.target_service = options["service"]
         billing = options["billing"]

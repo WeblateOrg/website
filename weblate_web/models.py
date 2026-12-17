@@ -400,6 +400,8 @@ def get_subscription_start(
     subscription: Subscription, payment: Payment | None = None
 ) -> datetime:
     """Chain paid periods unless the subscription was explicitly disabled."""
+    if payment and payment.extra.get("hosted_checkout") is True:
+        return datetime.fromisoformat(payment.extra["start_date"])
     if subscription.enabled:
         return subscription.expires
     if (
@@ -437,7 +439,10 @@ def get_renewal_package(subscription: Subscription, payment: Payment) -> Package
         package = payment.draft_invoice.get_package()
     if package is None or package.pk == subscription.package_id:
         return subscription.package
-    if subscription.yearly_package == package:
+    if (
+        payment.extra.get("hosted_checkout") is True
+        or subscription.yearly_package == package
+    ):
         return package
     raise UnprocessablePaymentError
 
@@ -451,12 +456,16 @@ def process_renewal_payment(payment: Payment) -> Subscription:
         add_subscription_past_payments(subscription, subscription.payment)
     start = get_subscription_start(subscription, payment)
     payment.start = start
+    previous_end = subscription.expires
     subscription.expires = start + get_period_delta(package.get_repeat())
     payment.end = subscription.expires
     subscription.package = package
     subscription.payment = payment
     subscription.enabled = True
     update_fields = ["package", "payment", "expires", "enabled"]
+    if payment.extra.get("hosted_checkout") is True and start > previous_end:
+        subscription.hosted_starts_at = start
+        update_fields.append("hosted_starts_at")
     subscription.save(update_fields=update_fields, deferred_until=start)
     return subscription
 
@@ -585,6 +594,13 @@ def process_subscription(payment: Payment) -> Subscription:
     """Apply a subscription while the caller holds the payment row lock."""
     if payment.state != Payment.ACCEPTED:
         raise ValueError("Can not process not accepted payment")
+    from .hosted_checkout import marked, targets_activation, valid_payment  # ruff:ignore[import-outside-top-level]
+
+    if marked(payment):
+        if not valid_payment(payment, settling=True):
+            raise UnprocessablePaymentError
+    elif "billing" in payment.extra or targets_activation(payment):
+        raise UnprocessablePaymentError
     if "subscription_upgrade" in payment.extra:
         subscription = process_upgrade_payment(payment)
     elif payment.repeat:
@@ -627,6 +643,17 @@ def process_development_payment(payment: Payment) -> bool:
 def process_payment(payment: Payment) -> None:
     payment = Payment.objects.filter(pk=payment.pk).select_for_update()[0]
     if payment.state == Payment.PROCESSED:
+        return
+    from .hosted_checkout import marked  # ruff:ignore[import-outside-top-level]
+
+    if marked(payment):
+        if payment.details.get("hosted_checkout_review"):
+            return
+        try:
+            process_subscription(payment)
+        except UnprocessablePaymentError:
+            payment.details["hosted_checkout_review"] = "inconsistent_checkout"
+            payment.save(update_fields=["details"])
         return
     if process_development_payment(payment):
         return
@@ -980,6 +1007,12 @@ class Service(models.Model):  # ruff:ignore[too-many-public-methods]
     @property
     def is_hosted_workspace(self) -> bool:
         return bool(self.hosted_billing and self.hosted_billing > 0)
+
+    @property
+    def hosted_checkout_state(self) -> str:
+        from .hosted_checkout import authority  # ruff:ignore[import-outside-top-level]
+
+        return authority(self).state
 
     @property
     def hosted_renewal_blocked(self) -> bool:
@@ -1512,6 +1545,29 @@ class SubscriptionQuerySet(models.QuerySet["Subscription"]):
 
     def payment_lifecycle(self) -> SubscriptionQuerySet:
         return self.filter(enabled=True, reconstruction_id=None).exclude(payment=None)
+
+
+class HostedCheckoutActivation(models.Model):
+    """Permanent authority boundary, independent of temporary rollout switches."""
+
+    service = models.OneToOneField(Service, on_delete=models.PROTECT, primary_key=True)
+    billing = models.PositiveIntegerField(unique=True)
+    customer_id = models.PositiveBigIntegerField()
+    workspace_id = models.UUIDField()
+    activated_at = models.DateTimeField(auto_now_add=True)
+    reason = models.TextField()
+    evidence = models.JSONField()
+
+    def __str__(self) -> str:
+        return f"Hosted checkout {self.billing} / service {self.service_id}"
+
+    def matches(self, service: Service) -> bool:
+        return (
+            self.service_id == service.pk
+            and self.billing == service.hosted_billing
+            and self.customer_id == service.customer_id
+            and str(self.workspace_id) == service.hosted_snapshot.get("workspace_id")
+        )
 
 
 class HostedReconstruction(models.Model):
@@ -2223,7 +2279,11 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         package = self.get_valid_upgrade_package(package)
         if not self.upgrade_requires_payment(package):
             raise ValueError("Subscription upgrade does not need payment")
-        currency = CURRENCY_MAP_FROM_PAYMENT[self.payment_obj.currency]
+        currency = (
+            Currency.EUR
+            if self.payment_id is None and self.service.is_hosted_workspace
+            else CURRENCY_MAP_FROM_PAYMENT[self.payment_obj.currency]
+        )
         start_date = timezone.localdate()
         return self._create_invoice(
             kind=kind,

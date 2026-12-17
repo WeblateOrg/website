@@ -1210,9 +1210,16 @@ class Payment(models.Model):
 
     @property
     def hosted_payment_blocked(self) -> bool:
+        from weblate_web.hosted_checkout import (  # ruff:ignore[import-outside-top-level]
+            marked,
+            targets_activation,
+            valid_payment,
+        )
         from weblate_web.hosted_entitlements import legacy_renewal_blocked  # ruff: ignore[import-outside-top-level]
         from weblate_web.invoices.models import HostedRenewalValidationError  # ruff: ignore[import-outside-top-level]
 
+        if marked(self):
+            return not valid_payment(self)
         renewal = self.extra.get("hosted_renewal") is True
         invoice = self.draft_invoice
         if invoice and invoice.extra.get("hosted_renewal") is True:
@@ -1229,7 +1236,7 @@ class Payment(models.Model):
         if not renewal and (
             self.customer.origin != HOSTED_ORIGIN or raw_billing is ...
         ):
-            return False
+            return raw_billing is ... and targets_activation(self)
         billing = hosted_id(raw_billing, historical=not renewal)
         return billing is None or legacy_renewal_blocked(None, billing)
 

@@ -9,6 +9,7 @@ from datetime import timedelta
 from io import StringIO
 from threading import Barrier
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import requests
 from dateutil.relativedelta import relativedelta
@@ -20,6 +21,7 @@ from django.test import TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_checkout import checkout_invoice, offers
 from weblate_web.hosted_entitlements import (
     Entitlement,
     Outcome,
@@ -28,21 +30,23 @@ from weblate_web.hosted_entitlements import (
     refresh,
 )
 from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
-from weblate_web.models import HostedEntitlementPublication as Publication
 from weblate_web.models import (
+    HostedCheckoutActivation,
     Package,
     Service,
     Subscription,
     UnprocessablePaymentError,
+    process_payment,
     process_subscription,
 )
+from weblate_web.models import HostedEntitlementPublication as Publication
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.test_hosted_services import post_snapshot
 
 COMMAND = "reconcile_hosted_entitlements"
 
 
-class EntitlementTest(TransactionTestCase):
+class EntitlementTest(TransactionTestCase):  # ruff:ignore[too-many-public-methods]
     def setUp(self) -> None:
         self.customer = Customer.objects.create(
             user_id=-1,
@@ -910,3 +914,55 @@ class EntitlementTest(TransactionTestCase):
             jobs = [pool.submit(renew, renewal) for renewal in renewals]
             for job in jobs:
                 job.result(timeout=15)
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_concurrent_manual_settlement(self):
+        self.sub.delete()
+        workspace = uuid4()
+        self.service.hosted_snapshot = {
+            "website_checkout_service": self.pk,
+            "workspace_id": str(workspace),
+            "state": "trial",
+            "plan": "40k",
+            "payment_mode": "local",
+        }
+        self.service.hosted_snapshot_at = self.now
+        self.service.save()
+        HostedCheckoutActivation.objects.create(
+            service=self.service,
+            customer_id=self.customer.pk,
+            billing=42,
+            workspace_id=workspace,
+            reason="Concurrency",
+            evidence={"first_purchase": True, "state": "trial", "plan": "40k"},
+        )
+        with (
+            self.settings(
+                HOSTED_CHECKOUT_ENABLED=True, HOSTED_CHECKOUT_ALLOWLIST={(self.pk, 42)}
+            ),
+            transaction.atomic(),
+        ):
+            invoice = checkout_invoice(
+                self.service, None, offers(None)[0], kind=InvoiceKind.DRAFT
+            )
+            payment = invoice.create_payment()
+            payment.state = Payment.ACCEPTED
+            payment.save()
+        barrier = Barrier(2)
+
+        def settle():
+            try:
+                barrier.wait(timeout=10)
+                process_payment(payment)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(settle) for _ in range(2)]
+            for job in jobs:
+                job.result(timeout=15)
+        sub = self.service.shared_subscriptions.get()
+        if not sub.hosted_starts_at:
+            self.fail("Missing purchased start")
+        self.assertEqual(sub.expires, sub.hosted_starts_at + relativedelta(months=1))
+        self.assertFalse(sub.past_payments.exists())

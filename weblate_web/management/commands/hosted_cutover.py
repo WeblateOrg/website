@@ -460,6 +460,7 @@ class Audit:
                 customer__origin=HOSTED_ORIGIN,
                 state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED],
             ).values_list("pk", "state", "customer_id", "extra")
+            if extra.get("hosted_checkout") is not True
         }
         states = {
             "new": Payment.NEW,

@@ -15,6 +15,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.translation import gettext
 from django.views.decorators.http import require_http_methods
 
+from weblate_web import hosted_checkout
 from weblate_web.models import Service
 from weblate_web.payments.models import Payment
 
@@ -100,7 +101,10 @@ def pay_invoice(request: HttpRequest, pk: str):
     subscription_id = invoice.extra.get("subscription")
     hosted_renewal = invoice.extra.get("hosted_renewal") is True
     recurring = None
-    if hosted_renewal:
+    if "hosted_checkout" in invoice.extra or "hosted_billing" in invoice.extra:
+        check_website_invoice(request, invoice)
+        recurring = ""
+    elif hosted_renewal:
         try:
             recurring = invoice.get_hosted_renewal_period()
             if invoice.hosted_renewal_blocked:
@@ -114,6 +118,8 @@ def pay_invoice(request: HttpRequest, pk: str):
         except HostedRenewalValidationError as error:
             raise Http404("Invalid Hosted renewal invoice") from error
     elif billing := get_linked_hosted_billing(invoice):
+        if Service.objects.get(hosted_billing=billing).hosted_checkout_state != "local":
+            raise Http404
         return redirect(f"https://hosted.weblate.org/billing/{billing}/")
     if not invoice.can_be_paid():
         if invoice.paid_payment_set.exists():
@@ -161,3 +167,20 @@ def pay_invoice(request: HttpRequest, pk: str):
         payment.recurring = recurring
         payment.save(update_fields=["recurring"])
     return redirect(payment)
+
+
+def check_website_invoice(request: HttpRequest, invoice: Invoice) -> None:
+    if (
+        not request.user.is_authenticated
+        or not invoice.customer.owners.filter(pk=request.user.pk).exists()
+    ):
+        raise Http404
+    try:
+        service = hosted_checkout.validate_invoice(
+            invoice, lock=request.method == "POST"
+        )
+        current, attempt = hosted_checkout.obligations(service)
+    except (ValueError, TypeError, KeyError, ArithmeticError) as error:
+        raise Http404 from error
+    if current != invoice or (attempt and attempt.draft_invoice_id != invoice.pk):
+        raise Http404
