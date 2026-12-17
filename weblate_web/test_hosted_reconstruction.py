@@ -20,6 +20,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.crm.models import Interaction
 from weblate_web.crm.renewals import reconcile_renewal_follow_ups
 from weblate_web.crm.views import IncomeView
 from weblate_web.hosted_entitlements import Outcome, calculate_entitlement
@@ -142,6 +143,25 @@ class ReconstructionTestCase(TestCase):
         else:
             self.assertFalse(blocked, output.getvalue())
         return json.loads(output.getvalue())["results"][0]
+
+    def merge(self):
+        payment = self.purchase()
+        Payment.objects.filter(pk=payment.pk).update(
+            extra={**payment.extra, "billing": 40}
+        )
+        self.row["events"] = [
+            {
+                "timestamp": "2024-03-01T12:00:00Z",
+                "id": i,
+                "event": "merged",
+                "source_billing_id": i,
+                "target_billing_id": i + 1,
+            }
+            for i in (40, 41)
+        ]
+        self.data["billings"].append(
+            {**self.row, "id": 40, "references": {}, "invoices": [], "events": []}
+        )
 
 
 class ReconstructionTest(ReconstructionTestCase):
@@ -915,25 +935,6 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
         )
         self.assertEqual(self.execute("--apply")["recurring"]["status"], "cancelled")
 
-    def merge(self):
-        payment = self.purchase()
-        Payment.objects.filter(pk=payment.pk).update(
-            extra={**payment.extra, "billing": 40}
-        )
-        self.row["events"] = [
-            {
-                "timestamp": "2024-03-01T12:00:00Z",
-                "id": i,
-                "event": "merged",
-                "source_billing_id": i,
-                "target_billing_id": i + 1,
-            }
-            for i in (40, 41)
-        ]
-        self.data["billings"].append(
-            {**self.row, "id": 40, "references": {}, "invoices": [], "events": []}
-        )
-
     def test_merge_chain(self):
         self.merge()
         self.assertEqual(self.execute("--apply")["merged_billings"], [40, 41])
@@ -962,12 +963,12 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
     def test_invalid_merge(self):
         self.merge()
         self.row["events"][0]["source_billing_id"] = 42
-        self.assertEqual(
-            self.execute("--apply", blocked=True)["findings"][0]["code"],
-            "merge_conflict",
-        )
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(finding["reason"], "invalid_merge_chain")
         self.row["events"][0].pop("source_billing_id")
-        self.execute("--apply", blocked=True)
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(finding["reason"], "missing_merge_identifiers")
+        self.assertEqual(finding["event"], 40)
         self.assertFalse(Subscription.objects.exists())
 
     def test_merge_other_payer(self):
@@ -1227,3 +1228,120 @@ class ReconstructionDiscountTest(ReconstructionTestCase):
                 self.approve_discount(percent=100),
             )
         self.assertFalse(HostedReconstruction.objects.exists())
+
+
+class ReconstructionMergeTest(ReconstructionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.merge()
+        self.old = self.customer.pk + 100
+        self.source = self.data["billings"][1]
+        self.source["customer_id"] = self.old
+        self.interaction = self.proof(self.old)
+
+    def proof(self, old, customer=None):
+        return Interaction.objects.create(
+            customer=customer or self.customer,
+            origin=Interaction.Origin.MERGE,
+            details={"merged_customer_id": old},
+        )
+
+    def conflict(self, reason):
+        result = self.execute("--apply", blocked=True)
+        finding = result["findings"][0]
+        self.assertEqual(finding["code"], "merge_conflict")
+        self.assertEqual(finding["reason"], reason)
+        self.assertFalse(Subscription.objects.exists())
+        return finding
+
+    def test_deleted_customer(self):
+        Service.objects.create(customer=self.customer, hosted_billing=40)
+        expected = [
+            {
+                "billing": 40,
+                "customer": self.old,
+                "survivor": self.customer.pk,
+                "interaction": self.interaction.pk,
+            }
+        ]
+        self.assertEqual(self.execute("--billing=40")["crm_merges"], expected)
+        self.assertEqual(self.execute("--apply")["crm_merges"], expected)
+        self.assertEqual(
+            HostedReconstruction.objects.get().evidence["crm_merges"], expected
+        )
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.assertEqual(Payment.objects.get().customer_id, self.customer.pk)
+
+    def test_chain_with_old_destination_customer(self):
+        self.row["customer_id"] = self.old + 1
+        moved = self.proof(self.old + 1)
+        result = self.execute("--apply")
+        self.assertEqual(result["customer"], self.customer.pk)
+        self.assertEqual(
+            [proof["interaction"] for proof in result["crm_merges"]],
+            [self.interaction.pk, moved.pk],
+        )
+        self.execute("--verify")
+
+    def test_other_survivor(self):
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        Interaction.objects.update(customer=other)
+        self.conflict("customer_mismatch")
+
+    def test_source_service_owner(self):
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        source = Service.objects.create(customer=other, hosted_billing=40)
+        self.assertEqual(self.conflict("customer_mismatch")["service"], source.pk)
+
+    def test_unstructured_merge(self):
+        Interaction.objects.update(details={"merged_customer_id": str(self.old)})
+        self.conflict("customer_mismatch")
+
+    def test_live_customer(self):
+        Customer.objects.create(pk=self.old, origin=HOSTED_ORIGIN, user_id=-1)
+        self.conflict("customer_mismatch")
+
+    def test_duplicate_claim(self):
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        second = self.proof(self.old, other)
+        finding = self.conflict("ambiguous_customer_merge")
+        self.assertEqual(finding["interactions"], [self.interaction.pk, second.pk])
+
+    def test_merge_after_export(self):
+        self.data["generated_at"] = timezone.now().isoformat()
+        Interaction.objects.update(timestamp=timezone.now() + timedelta(days=1))
+        self.conflict("merge_after_export")
+
+    def test_merge_proof_revalidated(self):
+        def change(*args):
+            Interaction.objects.filter(pk=self.interaction.pk).delete()
+            return apply_plan(*args)
+
+        with patch(
+            "weblate_web.management.commands.reconstruct_hosted_subscriptions.apply_plan",
+            change,
+        ):
+            self.conflict("customer_mismatch")
+
+    def test_source_has_history(self):
+        self.source["invoices"] = self.row["invoices"]
+        self.source["references"] = self.row["references"]
+        self.conflict("source_has_remaining_history")
+
+    def test_no_billing_merge(self):
+        self.row["events"].clear()
+        self.row["customer_id"] = self.old
+        Payment.objects.update(extra={"billing": 42, "plan": 1})
+        self.assertEqual(
+            self.execute("--billing=42", blocked=True)["findings"][0]["code"],
+            "customer_conflict",
+        )
+
+    def test_wrong_payment_owner(self):
+        other = Customer.objects.create(origin=HOSTED_ORIGIN, user_id=-1)
+        Payment.objects.update(customer=other)
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "payment_customer_conflict",
+        )

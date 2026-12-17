@@ -6,13 +6,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Q
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.crm.models import Interaction
 from weblate_web.hosted_association import (
     HostedAssociationConflict,
     collect_history,
@@ -55,6 +56,7 @@ from weblate_web.packages import (
     hosted_plan_to_package,
     package_to_hosted_plan,
 )
+from weblate_web.payments.cleanup_invoices import metadata_id
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -76,7 +78,12 @@ class Inventory:
     claims: dict[int, set[UUID]] = field(default_factory=dict)
     conflicts: dict[int, set[UUID]] = field(default_factory=dict)
     deferred: set[int] = field(default_factory=set)
-    invalid_merges: set[int] = field(default_factory=set)
+    invalid_merges: dict[int, Row] = field(default_factory=dict)
+    merge_customers: dict[int, int | None] = field(default_factory=dict)
+
+    def reject_merge(self, reason: str, *billings: int, **details: Any) -> None:
+        for billing in billings:
+            self.invalid_merges.setdefault(billing, {"reason": reason, **details})
 
     def billing_ids(self, billing: int) -> set[int]:
         return {billing} | self.sources.get(billing, set())
@@ -91,6 +98,83 @@ class Plan:
     previous: Row | None
     review: Row | None
     action: str
+
+
+def crm_merge_evidence(old: int, survivor: int, generated: datetime) -> Row:
+    """Verify a deleted customer against the surviving CRM interaction history."""
+    records = Interaction.objects.filter(
+        origin=Interaction.Origin.MERGE, details__merged_customer_id=old
+    ).order_by("pk")
+    matches = [
+        item
+        for item in records
+        if isinstance(item.details, dict)
+        and metadata_id(item.details.get("merged_customer_id")) == old
+    ]
+    if len(matches) > 1:
+        raise Review(
+            "merge_conflict",
+            reason="ambiguous_customer_merge",
+            customer=old,
+            interactions=[item.pk for item in matches],
+        )
+    if (
+        not matches
+        or matches[0].customer_id != survivor
+        or Customer.objects.filter(pk=old).exists()
+    ):
+        raise Review(
+            "merge_conflict",
+            reason="customer_mismatch",
+            customer=old,
+            expected_customer=survivor,
+        )
+    interaction = matches[0]
+    # Earlier interactions follow the surviving customer through subsequent
+    # merges. A newer merge could have moved this proof after the export.
+    if Interaction.objects.filter(
+        origin=Interaction.Origin.MERGE, customer_id=survivor, timestamp__gt=generated
+    ).exists():
+        raise Review(
+            "merge_conflict",
+            reason="merge_after_export",
+            customer=old,
+            interaction=interaction.pk,
+        )
+    return {"customer": old, "survivor": survivor, "interaction": interaction.pk}
+
+
+def resolve_customer_merges(
+    billing: int, inventory: Inventory, survivor: int | None
+) -> list[Row]:
+    """Resolve only customer aliases within an independently proven billing merge."""
+    destination = inventory.merged_into.get(billing, billing)
+    if destination not in inventory.sources:
+        return []
+    target = inventory.merge_customers[destination]
+    evidence = []
+    for source in sorted(inventory.billing_ids(destination)):
+        customer = inventory.merge_customers.get(source)
+        if customer is None or (customer == survivor and target):
+            continue
+        if not target or not survivor:
+            raise Review(
+                "merge_conflict",
+                reason="customer_mismatch",
+                source=source,
+                target=destination,
+                customer=customer,
+                target_customer=target,
+            )
+        try:
+            proof = crm_merge_evidence(customer, survivor, inventory.generated)
+        except Review as exc:
+            exc.finding.update(
+                source=source, target=destination, target_customer=target
+            )
+            raise
+        evidence.append({"billing": source, **proof})
+    return evidence
 
 
 def check_snapshot(row: Row, service: Service, inventory: Inventory) -> None:
@@ -180,7 +264,17 @@ def payment_history(
                 source.customer_id != row["customer_id"]
                 or HostedReconstruction.objects.filter(service=source).exists()
             ):
-                raise Review("merge_conflict", service=source.pk)
+                raise Review(
+                    "merge_conflict",
+                    service=source.pk,
+                    source=source.hosted_billing,
+                    target=row["id"],
+                    customer=source.customer_id,
+                    target_customer=row["customer_id"],
+                    reason="customer_mismatch"
+                    if source.customer_id != row["customer_id"]
+                    else "source_has_remaining_history",
+                )
             services.append(source)
     for linked in services:
         website_invoices, website_payments = renewal_obligations(linked)
@@ -451,7 +545,9 @@ def customer_review(
     return review
 
 
-def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
+def billing_service(
+    row: Row, inventory: Inventory, result: Row
+) -> tuple[Service | None, Row]:
     service = (
         Service.objects.select_related("customer__discount")
         .filter(hosted_billing=row["id"])
@@ -459,6 +555,36 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     )
     if service:
         result.update(service=service.pk, customer=service.customer_id)
+    proofs = resolve_customer_merges(
+        row["id"], inventory, service.customer_id if service else None
+    )
+    if proofs and service:
+        result["crm_merges"] = proofs
+        row = {**row, "customer_id": service.customer_id}
+    return service, row
+
+
+def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -> None:
+    if row["state"] == "trial":
+        raise Review("commercial_trial")
+    try:
+        current = package_to_hosted_plan(hosted_plan_to_package(row["plan"], "m"))
+    except ValueError as exc:
+        raise Review("unsupported_package", plan=row["plan"]) from exc
+    # Hosted applies a newly purchased plan immediately even when its invoice
+    # starts later. Either that purchase or the currently covering one can match.
+    applicable = {package_to_hosted_plan(history[-1].package.name)}
+    applicable.update(
+        package_to_hosted_plan(p.package.name)
+        for p in history
+        if p.start <= generated < p.end
+    )
+    if current not in applicable:
+        raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
+
+
+def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
+    service, row = billing_service(row, inventory, result)
     payments = payment_history(row, service, inventory)
     result["payments"] = sorted(map(str, payments))
     unpaid = (
@@ -501,22 +627,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         )
     history = purchases(row, payments, inventory)
     result["purchases"] = [p.evidence() for p in history]
-    if row["state"] == "trial":
-        raise Review("commercial_trial")
-    try:
-        current = package_to_hosted_plan(hosted_plan_to_package(row["plan"], "m"))
-    except ValueError as exc:
-        raise Review("unsupported_package", plan=row["plan"]) from exc
-    # Hosted applies a newly purchased plan immediately even when its invoice
-    # starts later. Either that purchase or the currently covering one can match.
-    applicable = {package_to_hosted_plan(history[-1].package.name)}
-    applicable.update(
-        package_to_hosted_plan(p.package.name)
-        for p in history
-        if p.start <= inventory.generated < p.end
-    )
-    if current not in applicable:
-        raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
+    check_current_plan(row, history, inventory.generated)
     renewal = recurring(row, payments, history)
     record = HostedReconstruction.objects.filter(service=service).first()
     terminations, cutoff = termination_history(
@@ -538,6 +649,8 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         evidence["termination_cutoff"] = cutoff.isoformat()
     if sources := inventory.sources.get(row["id"]):
         evidence["merged_billings"] = sorted(sources)
+        if "crm_merges" in result:
+            evidence["crm_merges"] = result["crm_merges"]
         result["merged_billings"] = sorted(sources)
     result.update(
         recurring=renewal,
@@ -716,6 +829,12 @@ def apply_plan(plan: Plan, row: Row, inventory: Inventory, now: datetime) -> Row
         .order_by("pk")
     )
     Customer.objects.select_for_update().get(pk=service.customer_id)
+    if proofs := plan.evidence.get("crm_merges"):
+        list(
+            Interaction.objects.select_for_update()
+            .filter(pk__in=[proof["interaction"] for proof in proofs])
+            .order_by("pk")
+        )
     list(
         Service.objects.select_for_update()
         .filter(hosted_billing__in=inventory.billing_ids(row["id"]))

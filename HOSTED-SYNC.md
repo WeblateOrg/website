@@ -466,10 +466,10 @@ service or unrelated subscription requires review of `discount_approval_conflict
   Wait for Hosted to clear or complete it and export again. Both this and
   `effective_plan_mismatch` cause a nonzero exit even for a synchronized
   record. Do not transfer authority while either finding remains.
-- `merged` identifies an emptied source billing. Review `merge_conflict`
-  against the ordered source and destination IDs and the original payer.
-  Only documented transfers to the destination can explain old billing
-  tags. Automatic termination ends a subscription like explicit termination.
+- `merged` identifies an emptied source billing. Only documented Hosted
+  transfers to the destination can explain old billing tags. A CRM merge
+  alone cannot establish a billing transfer. Automatic termination ends a
+  subscription like explicit termination.
 - For `stale_inventory`, missing associations or changed snapshots, synchronize
   the billing on Hosted, wait for acknowledgement and export again. Continue
   doing this after new purchases and cancellations. The website can detect
@@ -492,6 +492,30 @@ service or unrelated subscription requires review of `discount_approval_conflict
   service, payment links and stored reconstruction evidence with the prior
   report and manual edits. Preserve the evidence and resolve the discrepancy
   explicitly. There is no force-overwrite option.
+
+#### Reviewing merged customers
+
+For documented Hosted billing merges, reconstruction can recognize an
+exported customer ID that CRM has since retired. It requires a unique CRM
+merge interaction with that deleted ID on the customer owning the final
+website service. Earlier interactions move to the survivor during later
+merges. Services, payments and linked invoices must already belong to
+that customer. The command records the old customer, survivor, billing
+and interaction IDs under `crm_merges` for review. It never merges
+customers or moves records.
+
+Inspect the `reason` on each `merge_conflict` before retrying.
+
+- `missing_merge_identifiers` or `invalid_merge_chain` requires checking
+  the Hosted merge event IDs and the ordered billing transfers.
+- `source_has_remaining_history` means the source still has payment or
+  invoice evidence, its own merge history or a reconstruction record.
+- `customer_mismatch` means the association could not be verified. Check
+  the current service owners, exported customer IDs and CRM merge details.
+- `ambiguous_customer_merge` lists competing CRM interactions for one
+  retired ID. Check those records before relying on the transfer.
+- `merge_after_export` means CRM has newer merge activity for the survivor.
+  Synchronize Hosted and regenerate the full inventory.
 
 After correction, repeat dry run, apply and verification with a fresh export.
 Unchanged records require no writes. After an interrupted run, rerun the

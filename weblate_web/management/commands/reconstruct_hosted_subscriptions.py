@@ -34,6 +34,7 @@ from weblate_web.hosted_reconstruction import (
     plan_billing,
     projection,
     readiness_findings,
+    resolve_customer_merges,
     resolve_history,
     verify,
 )
@@ -233,8 +234,8 @@ def validate(stream: BinaryIO, now: datetime) -> Inventory:
         customers[billing] = row["customer_id"]
         index_merges(row, inventory)
     for source, destination in inventory.merged_into.items():
-        if customers.get(source) not in {None, customers[destination]}:
-            inventory.invalid_merges.update((source, destination))
+        inventory.merge_customers[source] = customers.get(source)
+        inventory.merge_customers[destination] = customers[destination]
     return inventory
 
 
@@ -248,18 +249,43 @@ def index_merges(row: Row, inventory: Inventory) -> None:
         source = event.get("source_billing_id")
         target = event.get("target_billing_id")
         if not identifier(source) or not identifier(target):
-            inventory.invalid_merges.add(destination)
+            inventory.reject_merge(
+                "missing_merge_identifiers",
+                destination,
+                event=event["id"],
+                destination=destination,
+                target=target if identifier(target) else None,
+                source=source if identifier(source) else None,
+            )
             continue
         if (
             (target != destination and target not in sources)
             or source == destination
             or source in sources
         ):
-            inventory.invalid_merges.update((source, target, destination))
+            inventory.reject_merge(
+                "invalid_merge_chain",
+                source,
+                target,
+                destination,
+                source=source,
+                target=target,
+                destination=destination,
+                event=event["id"],
+            )
             continue
         other = inventory.merged_into.setdefault(source, destination)
         if other != destination:
-            inventory.invalid_merges.update((source, other, destination))
+            inventory.reject_merge(
+                "invalid_merge_chain",
+                source,
+                other,
+                destination,
+                source=source,
+                target=destination,
+                other_target=other,
+                event=event["id"],
+            )
         sources.add(source)
     if sources:
         inventory.sources[destination] = sources
@@ -348,7 +374,13 @@ def preflight(stream: BinaryIO, inventory: Inventory, batch_size: int) -> None:
                     )
                     or billing in inventory.sources
                 ):
-                    inventory.invalid_merges.update((billing, target))
+                    inventory.reject_merge(
+                        "source_has_remaining_history",
+                        billing,
+                        target,
+                        source=billing,
+                        target=target,
+                    )
                 else:
                     continue
             payments, _ = resolve_history(row, inventory)
@@ -407,14 +439,22 @@ class Command(BaseCommand):
     def reconstruct(self, row: Row, inventory: Inventory, result: Row) -> None:
         billing = row["id"]
         if billing in inventory.invalid_merges:
-            raise Review("merge_conflict")
+            raise Review("merge_conflict", **inventory.invalid_merges[billing])
         if billing in inventory.conflicts:
             raise Review(
                 "ambiguous_payment",
                 payments=sorted(map(str, inventory.conflicts[billing])),
             )
         if billing in inventory.merged_into:
-            result.update(status="merged", target=inventory.merged_into[billing])
+            target = inventory.merged_into[billing]
+            survivor = (
+                Service.objects.filter(hosted_billing=target)
+                .values_list("customer_id", flat=True)
+                .first()
+            )
+            if proofs := resolve_customer_merges(billing, inventory, survivor):
+                result["crm_merges"] = proofs
+            result.update(status="merged", target=target)
             return
         if billing in inventory.deferred:
             result.update(status="deferred")
