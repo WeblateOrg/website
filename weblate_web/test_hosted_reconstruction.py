@@ -24,7 +24,7 @@ from weblate_web.crm.renewals import reconcile_renewal_follow_ups
 from weblate_web.crm.views import IncomeView
 from weblate_web.hosted_entitlements import Outcome, calculate_entitlement
 from weblate_web.hosted_obligations import renewal_obligations
-from weblate_web.hosted_purchases import episodes, midnight
+from weblate_web.hosted_purchases import midnight
 from weblate_web.hosted_reconstruction import apply_plan
 from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import Command as Renew
@@ -276,6 +276,58 @@ class ReconstructionTest(ReconstructionTestCase):
                 self.execute("--verify")["entitlement"]["state"], "terminated"
             )
 
+    def test_inferred_termination_survives_fresh_export(self):
+        self.purchase("2090-01-01", "2090-01-31")
+        self.purchase("2090-03-01", "2090-03-31")
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 1, 15, tzinfo=UTC)
+        ):
+            self.execute("--apply")
+        january = self.data.pop("generated_at")
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 3, 15, tzinfo=UTC)
+        ):
+            self.assertEqual(self.execute("--apply")["status"], "synchronized")
+            self.assertNotEqual(self.data["generated_at"], january)
+            self.execute("--verify")
+            self.assertFalse(Subscription.objects.filter(enabled=True).exists())
+            # A real update must carry the original cutoff into the new evidence.
+            self.purchase("2090-05-01", "2090-05-31")
+            self.assertEqual(self.execute("--apply")["status"], "updated")
+            evidence = HostedReconstruction.objects.get().evidence
+            self.assertEqual(evidence["generated_at"], self.data["generated_at"])
+            self.assertEqual(evidence["termination_cutoff"], january)
+            self.execute("--verify")
+            self.assertFalse(Subscription.objects.filter(enabled=True).exists())
+            self.row["events"] = [
+                {"timestamp": "2090-02-15T10:00:00Z", "id": 3, "event": "terminated"}
+            ]
+            self.assertEqual(self.execute("--apply")["status"], "updated")
+            self.assertTrue(Subscription.objects.earliest("expires").enabled)
+            self.execute("--verify")
+
+    def test_legacy_termination_cutoff(self):
+        self.purchase("2090-01-01", "2090-01-31")
+        self.purchase("2090-03-01", "2090-03-31")
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 3, 15, tzinfo=UTC)
+        ):
+            self.data["generated_at"] = "2090-01-15T00:00:00+00:00"
+            self.execute("--apply")
+            record = HostedReconstruction.objects.get()
+            record.evidence.pop("termination_cutoff")
+            record.save(update_fields=["evidence"])
+            january = self.data.pop("generated_at")
+            self.execute("--apply")
+            record.refresh_from_db()
+            self.assertEqual(record.evidence["termination_cutoff"], january)
+            self.assertFalse(Subscription.objects.filter(enabled=True).exists())
+            self.execute("--verify")
+
     def test_active_projection_for_terminated_billing_rolls_back(self):
         self.purchase("2090-01-01", "2090-01-31")
         self.row["state"] = self.snapshot["state"] = "terminated"
@@ -287,10 +339,8 @@ class ReconstructionTest(ReconstructionTestCase):
                 return_value=datetime(2090, 1, 15, tzinfo=UTC),
             ),
             patch(
-                "weblate_web.hosted_reconstruction.episodes",
-                side_effect=lambda row, history, generated: episodes(
-                    {**row, "state": "active"}, history, generated
-                ),
+                "weblate_web.hosted_reconstruction.termination_history",
+                return_value=([], None),
             ),
         ):
             result = self.execute("--apply", blocked=True)

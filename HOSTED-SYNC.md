@@ -386,10 +386,16 @@ billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
 Review the proposed packages, purchases, latest payment, recurring source,
 effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
-Gaps and recorded terminations separate subscriptions. For a terminated
-billing, all outstanding purchases are disabled, including prepaid periods
-that have yet to start. A future start can still appear as `scheduled`
-in the entitlement report without granting access.
+Gaps separate subscriptions. Evidence of termination followed by
+reactivation can also split consecutive purchases. A final termination
+keeps consecutive purchases together and disables all outstanding
+coverage, including prepaid periods that have yet to start. A future
+start can still appear as `scheduled` without granting access.
+
+If Hosted has no termination event, reconstruction uses the timestamp of
+the first applied export showing the termination. Later exports reuse
+that cutoff while the billing remains terminated. A recorded termination
+event takes precedence when it becomes available.
 
 The original recurring authorization can differ
 from the latest purchase. A cancelled authorization grants no renewal rights

@@ -34,6 +34,7 @@ from weblate_web.hosted_purchases import (
     episodes,
     purchases,
     recurring,
+    termination_history,
 )
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.management.commands.recurring_payments import (
@@ -270,9 +271,12 @@ def existing(service: Service) -> list[Row]:
 
 
 def match_groups(
-    service: Service, groups: tuple[Episode, ...], evidence: Row, review: Row | None
+    service: Service,
+    groups: tuple[Episode, ...],
+    evidence: Row,
+    review: Row | None,
+    record: HostedReconstruction | None,
 ) -> Plan:
-    record = HostedReconstruction.objects.filter(service=service).first()
     previous = record.evidence if record else None
     states = existing(service)
     if record and (
@@ -469,7 +473,11 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     if current not in applicable:
         raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
     renewal = recurring(row, payments, history)
-    groups = episodes(row, history, inventory.generated)
+    record = HostedReconstruction.objects.filter(service=service).first()
+    terminations, cutoff = termination_history(
+        row, inventory.generated, record.evidence if record else None
+    )
+    groups = episodes(row, history, terminations, cutoff)
     evidence = {
         "generated_at": inventory.generated.isoformat(),
         "customer": service.customer_id,
@@ -481,6 +489,8 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         "purchases": result["purchases"],
         "terminated": row["state"] == "terminated",
     }
+    if cutoff is not None:
+        evidence["termination_cutoff"] = cutoff.isoformat()
     if sources := inventory.sources.get(row["id"]):
         evidence["merged_billings"] = sorted(sources)
         result["merged_billings"] = sorted(sources)
@@ -491,7 +501,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         package=history[-1].package.name,
     )
     review = customer_review(service, history, payments)
-    return match_groups(service, groups, evidence, review)
+    return match_groups(service, groups, evidence, review, record)
 
 
 def projection(plan: Plan, now: datetime) -> Row:
