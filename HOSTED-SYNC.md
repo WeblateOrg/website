@@ -498,9 +498,12 @@ service or unrelated subscription requires review of `discount_approval_conflict
   Each pair lists the current and historical inclusive end dates. Hosted
   originally ended a purchase exactly one calendar month or year after its
   start. In February 2019 it began subtracting one day. Reconstruction
-  preserves the recorded final day in both cases. Payment and receipt
-  metadata must agree with the dates. Partial periods, negative amounts
-  and overlapping invoices still require review.
+  preserves the recorded final day in both cases. Adjusted invoices covering
+  2–11 whole calendar months must adjoin another purchased invoice and
+  have a processed payment. The payment or its receipt must establish a
+  single monthly or yearly package period. Only the package uses that
+  period. The original invoice dates determine coverage. Fractional months,
+  conflicting metadata, negative amounts and overlaps still require review.
 - `discount_review` permits saving verified coverage but exits nonzero. Check
   the customer-wide discount, mixed services and rounding against original
   prices before any later billing transfer. This command never changes
@@ -520,6 +523,13 @@ merges. Services, payments and linked invoices must already belong to
 that customer. The command records the old customer, survivor, billing
 and interaction IDs under `crm_merges` for review. It never merges
 customers or moves records.
+
+Repeated transfers between the same two billing IDs count once.
+Different targets for the same source still require review. A terminated
+source can retain rejection events when every reference comes only from
+those events and the shared payments database confirms failed attempts
+for the surviving customer. Missing attempts, unresolved settlements or
+open invoices block the transfer. Rejected attempts grant no coverage.
 
 Inspect the `reason` on each `merge_conflict` before retrying.
 

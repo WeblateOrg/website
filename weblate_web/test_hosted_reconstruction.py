@@ -1548,3 +1548,143 @@ class ReconstructionMergeTest(ReconstructionTestCase):
             self.execute("--apply", blocked=True)["findings"][0]["code"],
             "payment_customer_conflict",
         )
+
+
+class ReconstructionAdjustmentTest(ReconstructionTestCase):
+    def test_consecutive_adjustments(self):
+        self.purchase("2023-07-29", "2024-03-28", 2, "y")
+        self.purchase("2024-03-29", "2024-09-28", 2, "y")
+        self.purchase("2024-09-29", "2024-11-28")
+        self.purchase("2024-11-29", "2025-10-28")
+        result = self.execute("--apply")
+        self.assertEqual(
+            [p["period"] for p in result["purchases"]], ["y", "y", "m", "m"]
+        )
+        self.assertEqual(result["purchases"][0]["end"], "2024-03-28T23:00:00+00:00")
+        self.assertEqual(
+            HostedPlanPeriod.objects.get().until,
+            midnight(date(2024, 9, 29), HOSTED_ZONE),
+        )
+        self.assertEqual(
+            Subscription.objects.get().expires,
+            midnight(date(2025, 10, 29), HOSTED_ZONE),
+        )
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.execute("--verify")
+
+    def test_adjustment_requires_payment_period(self):
+        self.purchase()
+        payment = self.purchase("2024-03-01", "2024-06-30")
+        for period in (None, "q", "b"):
+            with self.subTest(period=period):
+                Payment.objects.filter(pk=payment.pk).update(
+                    extra={"plan": 1, "period": period}
+                )
+                self.assertEqual(
+                    self.execute("--apply", blocked=True)["findings"][0]["code"],
+                    "conflicting_period",
+                )
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_adjustment_conflicting_receipt(self):
+        self.purchase()
+        payment = self.purchase("2024-03-01", "2024-06-30")
+        self.row["received"] = [str(payment.pk)]
+        self.row["events"] = [
+            {
+                "event": "payment",
+                "id": 1,
+                "payment_id": str(payment.pk),
+                "timestamp": "2024-03-01T10:00:00Z",
+                "period": "y",
+            }
+        ]
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "conflicting_period",
+        )
+
+    def test_adjustment_bounds(self):
+        self.purchase()
+        self.purchase("2024-03-01", "2024-06-30")
+        for start, end in (
+            ("2024-04-01", "2024-06-30"),
+            ("2024-03-01", "2024-06-29"),
+            ("2024-03-01", "2025-03-31"),
+        ):
+            with self.subTest(start=start, end=end):
+                self.row["invoices"][1].update(start=start, end=end)
+                self.assertEqual(
+                    self.execute("--apply", blocked=True)["findings"][0]["code"],
+                    "conflicting_period",
+                )
+
+    def test_duplicate_merge(self):
+        self.merge()
+        self.row["events"].append({**self.row["events"][-1], "id": 42})
+        self.assertEqual(self.execute("--apply")["merged_billings"], [40, 41])
+        self.execute("--verify")
+        self.row["events"].append(
+            {**self.row["events"][-1], "id": 43, "source_billing_id": 40}
+        )
+        finding = self.execute("--verify", blocked=True)["findings"][0]
+        self.assertEqual(finding["reason"], "invalid_merge_chain")
+
+    def rejected_source(self):
+        self.merge()
+        payment = Payment.objects.create(
+            customer=self.customer,
+            amount=10,
+            state=Payment.REJECTED,
+            extra={"billing": 40},
+        )
+        self.data["billings"][1].update(
+            state="terminated",
+            references={str(payment.pk): ["event:55"]},
+            events=[
+                {
+                    "id": 55,
+                    "event": "payment_rejected",
+                    "outcome": "rejected",
+                    "timestamp": "2024-03-02T10:00:00Z",
+                    "payment_id": str(payment.pk),
+                }
+            ],
+        )
+        return payment
+
+    def test_rejected_source(self):
+        payment = self.rejected_source()
+        result = self.execute("--apply")
+        self.assertNotIn(str(payment.pk), result["payments"])
+        self.assertEqual(self.execute("--billing=40")["status"], "merged")
+        self.execute("--verify")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.REJECTED)
+
+    def test_rejected_source_unconfirmed(self):
+        payment = self.rejected_source()
+        for state in (Payment.PENDING, Payment.PROCESSED):
+            with self.subTest(state=state):
+                Payment.objects.filter(pk=payment.pk).update(state=state)
+                self.execute("--apply", blocked=True)
+        payment.delete()
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["reason"],
+            "source_has_remaining_history",
+        )
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_rejected_source_revalidated(self):
+        payment = self.rejected_source()
+
+        def change(*args):
+            Payment.objects.filter(pk=payment.pk).update(state=Payment.PROCESSED)
+            return apply_plan(*args)
+
+        with patch(
+            "weblate_web.management.commands.reconstruct_hosted_subscriptions.apply_plan",
+            change,
+        ):
+            self.execute("--apply", blocked=True)
+        self.assertFalse(Subscription.objects.exists())

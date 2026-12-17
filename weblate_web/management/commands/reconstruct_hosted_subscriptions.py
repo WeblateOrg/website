@@ -243,6 +243,7 @@ def index_merges(row: Row, inventory: Inventory) -> None:
     """Walk transferred logs backwards, requiring every edge to reach this row."""
     destination = row["id"]
     sources: set[int] = set()
+    transfers: set[tuple[int, int]] = set()
     for event in reversed(row["events"]):
         if event["event"] != "merged":
             continue
@@ -258,6 +259,10 @@ def index_merges(row: Row, inventory: Inventory) -> None:
                 source=source if identifier(source) else None,
             )
             continue
+        # Administrators can repeat a transfer after later processing.
+        if (source, target) in transfers:
+            continue
+        transfers.add((source, target))
         if (
             (target != destination and target not in sources)
             or source == destination
@@ -351,6 +356,46 @@ def deferred_candidates(batch: list[Row], inventory: Inventory) -> set[int]:
     }
 
 
+def rejected_events_only(row: Row) -> bool:
+    """Identify rejected attempts logged after a billing was emptied."""
+    if row["state"] != "terminated" or row["received"] or row["recurring_payment"]:
+        return False
+    expected: dict[str, set[str]] = {}
+    for event in row["events"]:
+        if (
+            event["event"] != "payment_rejected"
+            or event.get("outcome", "rejected") != "rejected"
+            or event.get("review_required")
+            or not event.get("payment_id")
+        ):
+            return False
+        expected.setdefault(event["payment_id"], set()).add(f"event:{event['id']}")
+    return expected == {key: set(sources) for key, sources in row["references"].items()}
+
+
+def merged_source(row: Row, inventory: Inventory) -> bool:
+    billing = row["id"]
+    target = inventory.merged_into[billing]
+    if (
+        billing in inventory.sources
+        or any(
+            row[key] for key in ("invoices", "invalid_sources", "unresolved_sources")
+        )
+        or (row["references"] and not rejected_events_only(row))
+    ):
+        inventory.reject_merge(
+            "source_has_remaining_history",
+            billing,
+            target,
+            source=billing,
+            target=target,
+        )
+        return False
+    if row["references"]:
+        inventory.rejected_attempts[billing] = {UUID(key) for key in row["references"]}
+    return True
+
+
 def preflight(stream: BinaryIO, inventory: Inventory, batch_size: int) -> None:
     """Discover competing claims across the full file before targeting or writing."""
     owners: dict[UUID, int] = {}
@@ -360,32 +405,14 @@ def preflight(stream: BinaryIO, inventory: Inventory, batch_size: int) -> None:
             billing = row["id"]
             if billing in inventory.deferred:
                 continue
-            if billing in inventory.merged_into:
-                target = inventory.merged_into[billing]
-                if (
-                    any(
-                        row[k]
-                        for k in (
-                            "references",
-                            "invoices",
-                            "invalid_sources",
-                            "unresolved_sources",
-                        )
-                    )
-                    or billing in inventory.sources
-                ):
-                    inventory.reject_merge(
-                        "source_has_remaining_history",
-                        billing,
-                        target,
-                        source=billing,
-                        target=target,
-                    )
-                else:
-                    continue
-            payments, _ = resolve_history(row, inventory)
-            inventory.claims[billing] = set(payments)
-            for key in set(payments) | {UUID(ref) for ref in row["references"]}:
+            keys = {UUID(ref) for ref in row["references"]}
+            if billing in inventory.merged_into and merged_source(row, inventory):
+                billing = inventory.merged_into[billing]
+            else:
+                payments, _ = resolve_history(row, inventory)
+                inventory.claims[billing] = set(payments)
+                keys.update(payments)
+            for key in keys:
                 other = owners.setdefault(key, billing)
                 if other != billing:
                     for claimant in (other, billing):
