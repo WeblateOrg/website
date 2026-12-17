@@ -1,0 +1,477 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import TemporaryFile
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import ijson  # type: ignore[import-untyped]
+from django.core.exceptions import ObjectDoesNotExist
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError
+from django.db.models import Q
+from django.utils import timezone
+
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    registration_evidence,
+)
+from weblate_web.hosted_purchases import Review
+from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.hosted_reconstruction import (
+    Inventory,
+    apply_plan,
+    plan_billing,
+    projection,
+    readiness_findings,
+    resolve_history,
+    verify,
+)
+from weblate_web.hosted_users import iter_chunks
+from weblate_web.management.commands.recurring_payments import (
+    unresolved_thepay_renewals,
+)
+from weblate_web.models import Service
+
+if TYPE_CHECKING:
+    from argparse import ArgumentParser
+    from typing import BinaryIO
+
+    from weblate_web.hosted_purchases import Row
+
+
+def timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if timezone.is_naive(parsed):
+        raise ValueError
+    return parsed
+
+
+def rows(stream: BinaryIO):
+    stream.seek(0)
+    return ijson.items(stream, "billings.item")
+
+
+def identifier(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def validate_row(row: Row) -> None:
+    UUID(row["workspace_id"])
+    if (
+        not identifier(row["id"])
+        or not isinstance(row["paid"], bool)
+        or not isinstance(row["is_libre"], bool)
+    ):
+        raise ValueError
+    if (
+        row["state"] not in {"active", "terminated", "trial"}
+        or row["payment_mode"] not in {"local", "external"}
+        or not isinstance(row["plan"], str)
+        or not identifier(row["plan_id"])
+    ):
+        raise ValueError
+    if (
+        row["customer_id"] is not None and not identifier(row["customer_id"])
+    ) or not all(
+        isinstance(row[k], list)
+        for k in (
+            "events",
+            "invoices",
+            "invalid_sources",
+            "unresolved_sources",
+            "received",
+        )
+    ):
+        raise ValueError
+    for field in ("snapshot_at", "acknowledged_at", "expiry", "removal"):
+        if row[field] is not None:
+            timestamp(row[field])
+    for field in ("inactive_recurring_notification", "inactive_recurring_disable"):
+        if row.get(field) is not None:
+            timestamp(row[field])
+    keys = set(row["references"])
+    for key, sources in row["references"].items():
+        if (
+            str(UUID(key)) != key
+            or not isinstance(sources, list)
+            or ("billing.recurring" in sources) != (key == row["recurring_payment"])
+        ):
+            raise ValueError
+    if (
+        row["recurring_payment"] and row["recurring_payment"] not in keys
+    ) or not keys.issuperset(row["received"]):
+        raise ValueError
+    validate_events(row, keys)
+    seen = set()
+    for invoice in row["invoices"]:
+        date.fromisoformat(invoice["start"])
+        date.fromisoformat(invoice["end"])
+        if (
+            not identifier(invoice["id"])
+            or invoice["id"] in seen
+            or not isinstance(invoice["ref"], str)
+            or (invoice["payment"] is not None and invoice["payment"] not in keys)
+        ):
+            raise ValueError
+        if (
+            not isinstance(invoice["currency"], str)
+            or not isinstance(invoice["amount"], (int, Decimal))
+            or isinstance(invoice["amount"], bool)
+        ):
+            raise TypeError
+        seen.add(invoice["id"])
+
+
+def validate_events(row: Row, keys: set[str]) -> None:
+    seen = set()
+    last = None
+    for event in row["events"]:
+        for field in ("planned_disable", "notification"):
+            if field in event:
+                timestamp(event[field])
+        current = (timestamp(event["timestamp"]), event["id"])
+        if (last and current <= last) or event["id"] in seen:
+            raise ValueError
+        last = current
+        seen.add(event["id"])
+        if (
+            not isinstance(event["event"], str)
+            or not identifier(event["id"])
+            or (event.get("payment_id") and event["payment_id"] not in keys)
+        ):
+            raise ValueError
+        if (
+            event["event"] == "payment"
+            and event.get("payment_id")
+            and event["payment_id"] not in row["received"]
+        ):
+            raise ValueError
+
+
+def validate(stream: BinaryIO, now: datetime) -> Inventory:
+    stream.seek(0)
+    # Retain only the envelope while still parsing the entire document.
+    events = (
+        event
+        for event in ijson.parse(stream)
+        if not event[0].startswith("billings.item")
+    )
+    (data,) = ijson.items(events, "")
+    if (
+        not identifier(data["version"])
+        or data["version"] != 1
+        or data["billings"] != []
+        or not isinstance(data["snapshots_enabled"], bool)
+    ):
+        raise ValueError
+    if not isinstance(data["plans"], dict) or any(
+        not pk.isdecimal() or not isinstance(slug, str)
+        for pk, slug in data["plans"].items()
+    ):
+        raise ValueError
+    generated = timestamp(data["generated_at"])
+    if generated > now:
+        raise CommandError("Inventory generated in the future.")
+    if not isinstance(data.get("time_zone"), str):
+        raise CommandError("Export a fresh Hosted inventory with time_zone.")
+    inventory = Inventory(
+        generated, data["plans"], data["snapshots_enabled"], ZoneInfo(data["time_zone"])
+    )
+    customers: dict[int, int | None] = {}
+    for row in rows(stream):
+        validate_row(row)
+        billing = row["id"]
+        if billing in customers:
+            raise CommandError(f"Duplicate billing {billing}.")
+        customers[billing] = row["customer_id"]
+        index_merges(row, inventory)
+    for source, destination in inventory.merged_into.items():
+        if customers.get(source) not in {None, customers[destination]}:
+            inventory.invalid_merges.update((source, destination))
+    return inventory
+
+
+def index_merges(row: Row, inventory: Inventory) -> None:
+    """Walk transferred logs backwards, requiring every edge to reach this row."""
+    destination = row["id"]
+    sources: set[int] = set()
+    for event in reversed(row["events"]):
+        if event["event"] != "merged":
+            continue
+        source = event.get("source_billing_id")
+        target = event.get("target_billing_id")
+        if not identifier(source) or not identifier(target):
+            inventory.invalid_merges.add(destination)
+            continue
+        if (
+            (target != destination and target not in sources)
+            or source == destination
+            or source in sources
+        ):
+            inventory.invalid_merges.update((source, target, destination))
+            continue
+        other = inventory.merged_into.setdefault(source, destination)
+        if other != destination:
+            inventory.invalid_merges.update((source, other, destination))
+        sources.add(source)
+    if sources:
+        inventory.sources[destination] = sources
+
+
+def deferred_candidates(batch: list[Row], inventory: Inventory) -> set[int]:
+    candidates = [
+        row["id"]
+        for row in batch
+        if (
+            row["is_libre"]
+            or row["state"] in {"trial", "terminated"}
+            or row["plan"] == "weblate-unlimited"
+        )
+        and row["id"] not in inventory.merged_into
+        and not any(
+            row[k]
+            for k in (
+                "customer_id",
+                "references",
+                "invoices",
+                "invalid_sources",
+                "unresolved_sources",
+                "inactive_recurring_disable",
+                "inactive_recurring_notification",
+            )
+            if k in row
+        )
+        and all(
+            e["event"]
+            in {
+                "created",
+                "expired",
+                "unpaid",
+                "terminated",
+                "automatic_termination",
+                "libre_approved",
+            }
+            for e in row["events"]
+        )
+    ]
+    if not candidates:
+        return set()
+    evidence = registration_evidence(candidates)
+    tags = [*candidates, *map(str, candidates)]
+    open_billings = {
+        str(tag)
+        for tag in unpaid_invoices(Q(extra__billing__in=tags)).values_list(
+            "extra__billing", flat=True
+        )
+    }
+    # A cancelled ThePay attempt can still await a final provider result.
+    open_billings.update(
+        str(tag)
+        for tag in unresolved_thepay_renewals()
+        .filter(extra__billing__in=tags)
+        .values_list("extra__billing", flat=True)
+    )
+    return {
+        pk
+        for pk in candidates
+        if evidence[str(pk)] == "none" and str(pk) not in open_billings
+    }
+
+
+def preflight(stream: BinaryIO, inventory: Inventory, batch_size: int) -> None:
+    """Discover competing claims across the full file before targeting or writing."""
+    owners: dict[UUID, int] = {}
+    for batch in iter_chunks(rows(stream), batch_size):
+        inventory.deferred.update(deferred_candidates(batch, inventory))
+        for row in batch:
+            billing = row["id"]
+            if billing in inventory.deferred:
+                continue
+            if billing in inventory.merged_into:
+                target = inventory.merged_into[billing]
+                if (
+                    any(
+                        row[k]
+                        for k in (
+                            "references",
+                            "invoices",
+                            "invalid_sources",
+                            "unresolved_sources",
+                        )
+                    )
+                    or billing in inventory.sources
+                ):
+                    inventory.invalid_merges.update((billing, target))
+                else:
+                    continue
+            payments, _ = resolve_history(row, inventory)
+            inventory.claims[billing] = set(payments)
+            for key in set(payments) | {UUID(ref) for ref in row["references"]}:
+                other = owners.setdefault(key, billing)
+                if other != billing:
+                    for claimant in (other, billing):
+                        inventory.conflicts.setdefault(claimant, set()).add(key)
+
+
+class Command(BaseCommand):
+    help = (
+        "Reconstruct historical Hosted purchases without switching billing authority."
+    )
+
+    def add_arguments(self, parser: ArgumentParser) -> None:
+        parser.add_argument("--hosted-inventory", type=Path, required=True)
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--apply", action="store_true")
+        mode.add_argument("--verify", action="store_true")
+        parser.add_argument("--billing", type=int)
+        parser.add_argument("--service", type=int)
+        parser.add_argument("--batch-size", type=int, default=100)
+        parser.add_argument("--format", choices=("text", "json"), default="text")
+
+    def process(self, row: Row, inventory: Inventory) -> Row:
+        result = {
+            "billing": row["id"],
+            "customer": row["customer_id"],
+            "state": row["state"],
+            "status": "blocked",
+            "findings": [],
+        }
+        try:
+            self.reconstruct(row, inventory, result)
+        except Review as exc:
+            result["findings"].append(exc.finding)
+        except HostedAssociationConflict as exc:
+            result["findings"].append({"code": exc.details["error"], **exc.details})
+        except (DatabaseError, ObjectDoesNotExist) as exc:
+            result["findings"].append(
+                {"code": "database_conflict", "error": type(exc).__name__}
+            )
+        except (TypeError, ValueError, KeyError, OverflowError, AttributeError) as exc:
+            result["findings"].append(
+                {"code": "invalid_evidence", "error": type(exc).__name__}
+            )
+        return result
+
+    def reconstruct(self, row: Row, inventory: Inventory, result: Row) -> None:
+        billing = row["id"]
+        if billing in inventory.invalid_merges:
+            raise Review("merge_conflict")
+        if billing in inventory.conflicts:
+            raise Review(
+                "ambiguous_payment",
+                payments=sorted(map(str, inventory.conflicts[billing])),
+            )
+        if billing in inventory.merged_into:
+            result.update(status="merged", target=inventory.merged_into[billing])
+            return
+        if billing in inventory.deferred:
+            result.update(status="deferred")
+            return
+        plan = plan_billing(row, inventory, result)
+        if not plan:
+            return
+        if self.target_service and plan.service.pk != self.target_service:
+            raise Review("stale_inventory")
+        result["subscriptions"] = list(plan.ids)
+        result["entitlement"] = projection(plan, self.now)
+        if plan.action == "synchronized":
+            result["entitlement"] = verify(plan, self.now)
+            result["status"] = "synchronized"
+        elif self.mode == "apply":
+            result.update(apply_plan(plan, row, inventory, self.now))
+            result["status"] = plan.action + "d"
+        else:
+            result["status"] = "would_" + plan.action
+            if self.mode == "verify":
+                result["findings"].append({"code": "reconstruction_required"})
+        result["findings"].extend(
+            readiness_findings(plan, result["entitlement"], self.now)
+        )
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        self.mode = (
+            "apply"
+            if options["apply"]
+            else "verify"
+            if options["verify"]
+            else "dry_run"
+        )
+        self.now = timezone.now()
+        self.target_service = options["service"]
+        billing = options["billing"]
+        if options["service"] is not None:
+            target = (
+                Service.objects.filter(pk=options["service"])
+                .values_list("hosted_billing", flat=True)
+                .first()
+            )
+            if not target or (billing is not None and target != billing):
+                raise CommandError(
+                    "Service is not linked to the requested Hosted billing."
+                )
+            billing = target
+        if options["batch_size"] < 1:
+            raise CommandError("Batch size must be positive.")
+        with TemporaryFile() as stream:
+            try:
+                with Path(options["hosted_inventory"]).open("rb") as source:
+                    copyfileobj(source, stream)
+                inventory = validate(stream, self.now)
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                ijson.JSONError,
+            ) as exc:
+                raise CommandError(
+                    "Invalid Hosted subscription inventory (expected version 1)."
+                ) from exc
+            preflight(stream, inventory, options["batch_size"])
+            selected = (
+                row for row in rows(stream) if billing is None or row["id"] == billing
+            )
+            counts: Counter[str] = Counter()
+            findings: Counter[str] = Counter()
+            failures = 0
+            machine = options["format"] == "json"
+            if machine:
+                self.stdout.write('{"mode":"' + self.mode + '","results":[')
+            for batch in iter_chunks(selected, options["batch_size"]):
+                for row in batch:
+                    result = self.process(row, inventory)
+                    if machine:
+                        self.stdout.write(
+                            ("," if counts else "") + json.dumps(result, sort_keys=True)
+                        )
+                    else:
+                        self.stdout.write(
+                            " ".join(f"{key}={value}" for key, value in result.items())
+                        )
+                    counts[result["status"]] += 1
+                    findings.update(f["code"] for f in result["findings"])
+                    failures += bool(result["findings"])
+            if billing is not None and not counts:
+                failures += 1
+                counts["missing_billing"] = 1
+            summary = {**counts, "blocking": failures, "findings": dict(findings)}
+            if machine:
+                self.stdout.write(
+                    '],"summary":' + json.dumps(summary, sort_keys=True) + "}"
+                )
+            else:
+                self.stdout.write(f"{self.mode} summary {summary}")
+            if failures:
+                raise CommandError(f"{failures} Hosted billings require review.")

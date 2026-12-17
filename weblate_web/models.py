@@ -417,7 +417,7 @@ def get_subscription_invoice_start(subscription: Subscription) -> datetime:
 
 
 def process_repeated_payment(payment: Payment, repeated: Payment) -> Subscription:
-    subscription = Subscription.objects.select_for_update().get(payment=repeated)
+    subscription = Subscription.operational.select_for_update().get(payment=repeated)
     start = get_subscription_start(subscription, payment)
     payment.start = start
     subscription.expires = start + get_period_delta(
@@ -443,7 +443,7 @@ def get_renewal_package(subscription: Subscription, payment: Payment) -> Package
 
 
 def process_renewal_payment(payment: Payment) -> Subscription:
-    subscription = Subscription.objects.select_for_update().get(
+    subscription = Subscription.operational.select_for_update().get(
         pk=payment.extra["subscription"], service__customer=payment.customer
     )
     package = get_renewal_package(subscription, payment)
@@ -463,7 +463,7 @@ def process_renewal_payment(payment: Payment) -> Subscription:
 
 def process_upgrade_payment(payment: Payment) -> Subscription:
     try:
-        subscription = Subscription.objects.select_for_update().get(
+        subscription = Subscription.operational.select_for_update().get(
             pk=payment.extra["subscription_upgrade"],
             service__customer=payment.customer,
         )
@@ -1511,7 +1511,28 @@ class SubscriptionQuerySet(models.QuerySet["Subscription"]):
         )
 
     def payment_lifecycle(self) -> SubscriptionQuerySet:
-        return self.filter(enabled=True).exclude(payment=None)
+        return self.filter(enabled=True, reconstruction_id=None).exclude(payment=None)
+
+
+class HostedReconstruction(models.Model):
+    """Last verified import, kept separately from replaceable Hosted snapshots."""
+
+    service = models.OneToOneField(Service, on_delete=models.PROTECT, primary_key=True)
+    billing = models.PositiveIntegerField(unique=True)
+    evidence = models.JSONField()
+
+    def __str__(self) -> str:
+        return f"Hosted billing {self.billing} / service {self.service_id}"
+
+
+SubscriptionManager = models.Manager.from_queryset(SubscriptionQuerySet)
+
+
+class OperationalSubscriptions(SubscriptionManager):
+    """Keep imported history out of reverse relations and operational workflows."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(reconstruction_id=None)
 
 
 class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
@@ -1537,9 +1558,14 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
     # determined by the expiration date, not this flag alone.
     enabled = models.BooleanField(default=True, blank=True)
 
+    reconstruction = models.ForeignKey(
+        HostedReconstruction, null=True, editable=False, on_delete=models.PROTECT
+    )
+    operational = OperationalSubscriptions()
     objects = SubscriptionQuerySet.as_manager()
 
     class Meta:
+        base_manager_name = "objects"
         verbose_name = "Customer’s subscription"
         verbose_name_plural = "Customer’s subscriptions"
 
@@ -1991,8 +2017,10 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         return delta.days > 0 and delta.days % 7 == 0
 
     def uses_payment_lifecycle(self) -> bool:
-        return not self.service.is_hosted_workspace and (
-            self.service.is_donation or bool(self.package.get_repeat())
+        return (
+            self.reconstruction_id is None
+            and not self.service.is_hosted_workspace
+            and (self.service.is_donation or bool(self.package.get_repeat()))
         )
 
     def get_recurring_payment_period(self) -> str:

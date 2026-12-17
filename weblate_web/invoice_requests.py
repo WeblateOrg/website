@@ -46,8 +46,8 @@ def submit_invoice_request(
     with transaction.atomic():
         # A no-op write also serializes reservations on SQLite, where
         # select_for_update() does not acquire a lock.
-        Subscription.objects.filter(pk=subscription.pk).update(expires=F("expires"))
-        subscription = Subscription.objects.select_related(
+        Subscription.operational.filter(pk=subscription.pk).update(expires=F("expires"))
+        subscription = Subscription.operational.select_related(
             "service__customer", "package"
         ).get(pk=subscription.pk, service__customer__owners=user)
         interaction = (

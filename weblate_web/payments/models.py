@@ -175,6 +175,7 @@ class CustomerQuerySet(models.QuerySet["Customer", "Customer"]):
 
         return self.filter(
             service__kind=ServiceKind.SERVICE,
+            service__subscription__reconstruction_id=None,
             service__subscription__expires__gte=timezone.now()
             - timedelta(days=4 * 365),
         ).distinct()

@@ -327,6 +327,129 @@ applicable. Hosted upgrades stay on Hosted until CRM package mapping is availabl
 Historical subscription reconstruction and entitlement publishing remain
 separate rollout steps.
 
+## Reconstruct commercial subscriptions (step 05b)
+
+Hosted continues to run checkout, settle payments, renew subscriptions and
+control access. Keep publication disabled. The reconstruction command does
+not call Hosted or payment providers. It cannot change the payment mode.
+Do not enable entitlement publication as part of this procedure.
+
+### Prepare and export
+
+1. Deploy the website code and dependencies, apply schema migrations and run
+   `./manage.py sync_packages` on the website. This provisions current and
+   hidden legacy packages. The migration itself imports no purchases.
+2. Complete step 03 synchronization. Confirm the customer association and
+   outstanding obligations with the cutover audit. Keep snapshots enabled.
+   Wait for acknowledgement of the latest service snapshot.
+3. On Hosted, run the step 05a exporter. Protect the file and reports as
+   private financial records. They contain customer IDs and payment UUIDs.
+
+```sh
+umask 077
+weblate hosted_cutover subscriptions > hosted-subscriptions.json
+```
+
+Deploy the updated Hosted exporter first. Use a completed, trusted **version 1
+subscription export** with `time_zone` set to Hosted's Django `TIME_ZONE`.
+Regenerate older files. Missing or invalid zones stop the entire import
+before any writes. The version 3
+cutover inventory and audit reports have different formats. For a targeted
+retry, append billing IDs to the export command. Prefer a full export for
+the first review so that duplicate references across billings are visible.
+Transfer the file privately to the website environment. The importer takes
+a temporary copy and checks the whole document before processing services.
+This includes resolving invoice numbers, billing tags and recurring payment
+families across all rows, even when a website selector limits application.
+A partial export cannot expose conflicting claims from omitted billings.
+Allow temporary disk space for the file.
+
+### Review, apply and verify
+
+```sh
+./manage.py reconstruct_hosted_subscriptions --hosted-inventory hosted-subscriptions.json
+./manage.py reconstruct_hosted_subscriptions --hosted-inventory hosted-subscriptions.json --format=json > review.json
+./manage.py reconstruct_hosted_subscriptions --hosted-inventory hosted-subscriptions.json --billing 42 --apply
+./manage.py reconstruct_hosted_subscriptions --hosted-inventory hosted-subscriptions.json --billing 42 --verify
+```
+
+The default dry run and `--verify` are read-only. Use `--service ID` to
+select the linked website service. If both selectors are present they must
+agree. Omit selectors to cover the export. The default batch size is 100
+billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
+`results` and a `summary`. Keep the report even on nonzero exit.
+
+Review the proposed packages, purchases, latest payment, recurring source,
+effective entitlement and findings. An uninterrupted purchase sequence uses
+one subscription. Earlier packages end at the recorded transition times.
+Gaps separate subscriptions. The original recurring authorization can differ
+from the latest purchase. A cancelled authorization grants no renewal rights
+and leaves the purchased end unchanged.
+
+Hosted invoice dates include both endpoints in the exported time zone. The
+website stores the start at local midnight and the exclusive end at local
+midnight on the following calendar date, converted to UTC. The final day
+can last 23 or 25 hours. Hosted's local payment check considers invoice
+ends even before a future purchase starts. The website reports that purchase
+as scheduled. The stored paid flag can include grace. Neither grace nor
+administrative expiry and removal dates extend purchased coverage.
+
+Each service commits independently after the command locks and rechecks
+its evidence. A failed service rolls back without undoing successful ones.
+`created` and `updated` describe committed changes. Verification requires
+`synchronized` for eligible billings and recalculates the effective entitlement
+without publishing. Imported subscriptions stay outside operational queries,
+including ordinary entitlement reconciliation, customer listings, checkout,
+CRM renewal documents, charges and notifications. Independently managed
+matches retain their existing behavior. Invoice and CRM income categorization
+can read historical links without making them available for renewal.
+
+### Findings and recovery
+
+- `deferred` covers noncommercial history. `historical_migration` preserves
+  completed Dedicated and Support migrations. Investigate any reactivation.
+- `effective_plan_mismatch` means Hosted already enforces a different plan
+  from the one covering the current invoice period. Prepaid upgrades and
+  downgrades can cause this. The command keeps purchased dates and saves
+  verified history. Compare both plans and the transition time. Recheck
+  with a fresh export after the transition or after correcting Hosted.
+- `pending_cancellation` identifies an inactivity cancellation that Hosted
+  still controls. Check the notice, planned disablement and overdue flag.
+  Wait for Hosted to clear or complete it and export again. Both this and
+  `effective_plan_mismatch` cause a nonzero exit even for a synchronized
+  record. Do not transfer authority while either finding remains.
+- `merged` identifies an emptied source billing. Review `merge_conflict`
+  against the ordered source and destination IDs and the original payer.
+  Only documented transfers to the destination can explain old billing
+  tags. Automatic termination ends a subscription like explicit termination.
+- For `stale_inventory`, missing associations or changed snapshots, synchronize
+  the billing on Hosted, wait for acknowledgement and export again. Continue
+  doing this after new purchases and cancellations. The website can detect
+  changes in shared records and received snapshots. A Hosted-only change
+  invisible to both requires a new export.
+- For payment or recurring conflicts, reconcile the listed payment UUIDs,
+  payer, invoice references, receipt events and repeat chain. Resolve open
+  provider attempts on the authoritative system. Never restore a cancelled
+  authorization or move invoices to force a match.
+- For missing packages, run `sync_packages` and check historical plan IDs.
+  Resolve ambiguous, overlapping or missing invoice periods against Hosted
+  records. A receipt by itself cannot establish dates. Manual invoices need
+  independent plan evidence. Dates must cover a full calendar month or
+  year measured from the start. Metadata cannot authorize partial periods.
+- `discount_review` permits saving verified coverage but exits nonzero. Check
+  the customer-wide discount, mixed services and rounding against original
+  prices before any later billing transfer. This command never changes
+  discounts or payment amounts.
+- For `existing_subscription_conflict` or `changed_history`, compare the
+  service, payment links and stored reconstruction evidence with the prior
+  report and manual edits. Preserve the evidence and resolve the discrepancy
+  explicitly. There is no force-overwrite option.
+
+After correction, repeat dry run, apply and verification with a fresh export.
+Unchanged records require no writes. After an interrupted run, rerun the
+same procedure for the remaining services. Do not delete payment history,
+remove provenance or roll back the schema to retry a billing.
+
 ## Website-managed Hosted entitlements
 
 Publication is independent of incoming snapshots. It starts disabled, including

@@ -1527,7 +1527,7 @@ def subscription_view(request, pk):
 @require_http_methods(["GET", "POST"])
 def subscription_invoice_request(request: AuthenticatedHttpRequest, pk: int):
     subscription = get_object_or_404(
-        Subscription.objects.select_related("service__customer", "package"),
+        Subscription.operational.select_related("service__customer", "package"),
         pk=pk,
         service__customer__owners=request.user,
     )
