@@ -332,12 +332,19 @@ def recurring(row: Row, payments: dict[UUID, Payment], history: list[Purchase]) 
     }
 
 
-def episodes(row: Row, history: list[Purchase]) -> tuple[Episode, ...]:
+def episodes(
+    row: Row, history: list[Purchase], generated: datetime
+) -> tuple[Episode, ...]:
     terminations = [
         datetime.fromisoformat(event["timestamp"])
         for event in row["events"]
         if event["event"] in {"terminated", "automatic_termination"}
     ]
+    # Only earlier terminations were followed by reactivation. The final
+    # termination applies to outstanding coverage, even across future gaps.
+    cutoff = None
+    if row["state"] == "terminated":
+        cutoff = min(generated, terminations.pop()) if terminations else generated
     groups: list[list[Purchase]] = []
     disabled = set()
     for purchase in history:
@@ -349,7 +356,8 @@ def episodes(row: Row, history: list[Purchase]) -> tuple[Episode, ...]:
         if not groups or groups[-1][-1].end != purchase.start or replaced:
             groups.append([])
         groups[-1].append(purchase)
-    if row["state"] == "terminated":
+    if cutoff is not None:
+        disabled.update(group[0].invoice for group in groups if group[-1].end > cutoff)
         disabled.add(groups[-1][0].invoice)
     elif terminations and terminations[-1] >= history[-1].start:
         raise Review("reactivation_review")

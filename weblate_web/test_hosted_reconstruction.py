@@ -24,7 +24,7 @@ from weblate_web.crm.renewals import reconcile_renewal_follow_ups
 from weblate_web.crm.views import IncomeView
 from weblate_web.hosted_entitlements import Outcome, calculate_entitlement
 from weblate_web.hosted_obligations import renewal_obligations
-from weblate_web.hosted_purchases import midnight
+from weblate_web.hosted_purchases import episodes, midnight
 from weblate_web.hosted_reconstruction import apply_plan
 from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import Command as Renew
@@ -240,6 +240,101 @@ class ReconstructionTest(ReconstructionTestCase):
         self.assertEqual(self.execute("--apply")["entitlement"]["state"], "terminated")
         self.assertEqual(Subscription.objects.count(), 2)
         self.assertFalse(Subscription.objects.latest("expires").enabled)
+
+    def test_terminated_prepaid_episodes(self):
+        self.purchase()
+        self.purchase("2090-01-01", "2090-01-31")
+        self.purchase("2090-03-01", "2090-03-31")
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 1, 15, tzinfo=UTC)
+        ):
+            for event in ("terminated", "automatic_termination", None):
+                with self.subTest(event=event):
+                    self.row["events"] = (
+                        [{"timestamp": "2089-12-15T10:00:00Z", "id": 3, "event": event}]
+                        if event
+                        else []
+                    )
+                    self.execute("--apply")
+                    self.assertEqual(
+                        list(
+                            Subscription.objects.order_by("expires").values_list(
+                                "enabled", flat=True
+                            )
+                        ),
+                        [True, False, False],
+                    )
+                    self.assertEqual(
+                        self.execute("--verify")["entitlement"]["state"], "scheduled"
+                    )
+        with patch(
+            "django.utils.timezone.now", return_value=datetime(2090, 3, 15, tzinfo=UTC)
+        ):
+            self.assertEqual(
+                self.execute("--verify")["entitlement"]["state"], "terminated"
+            )
+
+    def test_active_projection_for_terminated_billing_rolls_back(self):
+        self.purchase("2090-01-01", "2090-01-31")
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        # Simulate both the projection and the database agreeing on active access.
+        with (
+            patch(
+                "django.utils.timezone.now",
+                return_value=datetime(2090, 1, 15, tzinfo=UTC),
+            ),
+            patch(
+                "weblate_web.hosted_reconstruction.episodes",
+                side_effect=lambda row, history, generated: episodes(
+                    {**row, "state": "active"}, history, generated
+                ),
+            ),
+        ):
+            result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["findings"][0]["code"], "entitlement_mismatch")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_historical_termination_refresh(self):
+        self.purchase()
+        self.purchase("2024-06-01", "2024-06-30")
+        self.execute("--apply")
+        self.row["events"] = [
+            {
+                "timestamp": "2024-03-01T10:00:00Z",
+                "id": 3,
+                "event": "automatic_termination",
+            }
+        ]
+        self.data.pop("generated_at")
+        self.assertEqual(
+            self.execute("--verify", blocked=True)["status"], "would_update"
+        )
+        self.assertEqual(self.execute("--apply")["status"], "updated")
+        self.assertFalse(Subscription.objects.earliest("expires").enabled)
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.row["events"].clear()
+        self.assertEqual(self.execute("--apply")["status"], "updated")
+        self.assertTrue(Subscription.objects.earliest("expires").enabled)
+
+    def test_termination_splits_purchases(self):
+        first = self.purchase()
+        second = self.purchase("2024-03-01", "2024-03-31")
+        third = self.purchase("2024-04-01", "2024-04-30")
+        self.execute("--apply")
+        self.row["events"] = [
+            {"timestamp": "2024-02-25T10:00:00Z", "id": 3, "event": "terminated"}
+        ]
+        self.assertEqual(self.execute("--apply")["status"], "updated")
+        old, new = Subscription.objects.order_by("expires")
+        self.assertFalse(old.enabled)
+        self.assertEqual(old.payment, first)
+        self.assertFalse(old.past_payments.exists())
+        self.assertEqual(new.payment, third)
+        self.assertEqual(list(new.past_payments.all()), [second])
+        self.assertEqual(self.execute("--verify")["status"], "synchronized")
 
     def test_manual(self):
         self.row["invoices"] = [
@@ -736,6 +831,25 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
         self.assertEqual(self.execute("--apply")["merged_billings"], [40, 41])
         self.assertEqual(self.execute("--billing=40")["status"], "merged")
         self.execute("--verify")
+
+    def test_verify_merged_source(self):
+        self.merge()
+        source = Service.objects.create(customer=self.customer, hosted_billing=40)
+        self.assertEqual(self.execute("--billing=40", "--apply")["status"], "merged")
+        self.assertFalse(Subscription.objects.exists())
+        for selector in ("--billing=40", f"--service={source.pk}"):
+            result = self.execute(selector, "--verify", blocked=True)
+            self.assertEqual(result["billing"], 42)
+            self.assertEqual(result["findings"][0]["code"], "reconstruction_required")
+        self.execute("--apply")
+        self.assertEqual(
+            self.execute("--billing=40", "--verify")["status"], "synchronized"
+        )
+        Subscription.objects.update(enabled=False)
+        result = self.execute("--billing=40", "--verify", blocked=True)
+        self.assertEqual(
+            result["findings"][0]["code"], "existing_subscription_conflict"
+        )
 
     def test_invalid_merge(self):
         self.merge()

@@ -381,7 +381,11 @@ class Command(BaseCommand):
         plan = plan_billing(row, inventory, result)
         if not plan:
             return
-        if self.target_service and plan.service.pk != self.target_service:
+        if (
+            self.target_service
+            and billing == self.target_billing
+            and plan.service.pk != self.target_service
+        ):
             raise Review("stale_inventory")
         result["subscriptions"] = list(plan.ids)
         result["entitlement"] = projection(plan, self.now)
@@ -440,8 +444,13 @@ class Command(BaseCommand):
                     "Invalid Hosted subscription inventory (expected version 1)."
                 ) from exc
             preflight(stream, inventory, options["batch_size"])
+            self.target_billing = billing
+            targets = {billing}
+            if self.mode == "verify" and billing in inventory.merged_into:
+                # The merge index already resolves transferred logs to the final owner.
+                targets.add(inventory.merged_into[billing])
             selected = (
-                row for row in rows(stream) if billing is None or row["id"] == billing
+                row for row in rows(stream) if billing is None or row["id"] in targets
             )
             counts: Counter[str] = Counter()
             findings: Counter[str] = Counter()

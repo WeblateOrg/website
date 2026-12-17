@@ -375,14 +375,23 @@ Allow temporary disk space for the file.
 
 The default dry run and `--verify` are read-only. Use `--service ID` to
 select the linked website service. If both selectors are present they must
-agree. Omit selectors to cover the export. The default batch size is 100
+agree. When the export documents a merge, selecting its source with
+`--verify` also verifies the final destination. Include the destination in
+the export. Its findings count toward the exit status. Dry runs and
+`--apply` stay scoped to the requested billing.
+Omit selectors to cover the export. The default batch size is 100
 billings. Change it with `--batch-size N`. JSON contains `mode`, per-billing
 `results` and a `summary`. Keep the report even on nonzero exit.
 
 Review the proposed packages, purchases, latest payment, recurring source,
 effective entitlement and findings. An uninterrupted purchase sequence uses
 one subscription. Earlier packages end at the recorded transition times.
-Gaps separate subscriptions. The original recurring authorization can differ
+Gaps and recorded terminations separate subscriptions. For a terminated
+billing, all outstanding purchases are disabled, including prepaid periods
+that have yet to start. A future start can still appear as `scheduled`
+in the entitlement report without granting access.
+
+The original recurring authorization can differ
 from the latest purchase. A cancelled authorization grants no renewal rights
 and leaves the purchased end unchanged.
 
