@@ -70,6 +70,7 @@ class Inventory:
     plans: dict[str, str]
     snapshots_enabled: bool
     zone: ZoneInfo
+    discount_approvals: dict[int, Row] = field(default_factory=dict)
     merged_into: dict[int, int] = field(default_factory=dict)
     sources: dict[int, set[int]] = field(default_factory=dict)
     claims: dict[int, set[UUID]] = field(default_factory=dict)
@@ -363,14 +364,33 @@ def match_groups(
     return Plan(service, groups, tuple(ids), evidence, previous, review, action)
 
 
+def record_discount_approval(
+    billing: int,
+    inventory: Inventory,
+    record: HostedReconstruction | None,
+    evidence: Row,
+) -> Row | None:
+    saved = record.evidence.get("discount_approval") if record else None
+    approval = inventory.discount_approvals.get(billing, saved)
+    if saved and saved != approval:
+        raise Review("discount_approval_conflict")
+    if approval:
+        evidence["discount_approval"] = approval
+    return approval
+
+
 def customer_review(
-    service: Service, history: list[Purchase], payments: dict[UUID, Payment]
+    service: Service,
+    history: list[Purchase],
+    payments: dict[UUID, Payment],
+    approval: Row | None,
+    result: Row,
 ) -> Row | None:
     discount = service.customer.discount
     percent = discount.percents if discount else 0
     review = discount_review(history, payments, percent)
     nonprofit = hosted_plan_requires_nonprofit_discount(history[-1].slug)
-    if not review and not nonprofit:
+    if not review and not nonprofit and not approval:
         return None
     other_services = {}
     for other in service.customer.service_set.exclude(pk=service.pk).order_by("pk"):
@@ -386,6 +406,31 @@ def customer_review(
         .order_by("pk")
         .values_list("pk", flat=True)
     )
+    if approval:
+        expected = {
+            "billing": service.hosted_billing,
+            "service": service.pk,
+            "customer": service.customer_id,
+            "plan": history[-1].slug,
+            "current_percent": percent,
+            "percent": 50,
+        }
+        if approval != expected or unrelated or other_services:
+            raise Review(
+                "discount_approval_conflict",
+                current_percent=percent,
+                plan=history[-1].slug,
+                other_services=list(other_services),
+                other_subscriptions=unrelated,
+            )
+        result["discount"] = {
+            "current_percent": percent,
+            "required_percent": approval["percent"],
+            "action": "retain" if percent else "apply_at_transfer",
+            "mixed": bool(review and review.get("mixed")),
+            "price_differences": review.get("price_differences", []) if review else [],
+        }
+        return None
     if not review and (
         unrelated or any(value != nonprofit for value in other_services.values())
     ):
@@ -500,7 +545,8 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
         purchases=evidence["purchases"],
         package=history[-1].package.name,
     )
-    review = customer_review(service, history, payments)
+    approval = record_discount_approval(row["id"], inventory, record, evidence)
+    review = customer_review(service, history, payments, approval, result)
     return match_groups(service, groups, evidence, review, record)
 
 
