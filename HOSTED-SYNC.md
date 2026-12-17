@@ -424,6 +424,34 @@ CRM renewal documents, charges and notifications. Independently managed
 matches retain their existing behavior. Invoice and CRM income categorization
 can read historical links without making them available for renewal.
 
+### Record reviewed discounts for transfer
+
+After reviewing the original amounts, all customer services and the intended
+future price, record approved 50% discounts in a separate private JSON file.
+Use the latest purchased plan slug and current website customer discount
+percentage. Include one entry per approved billing. For example, a customer
+with a regular package may already have the intended 50% discount.
+
+```json
+[
+  {"billing": 42, "service": 17, "customer": 9, "plan": "basic-for-non-profit", "current_percent": 0, "percent": 50},
+  {"billing": 43, "service": 18, "customer": 10, "plan": "2-5m", "current_percent": 50, "percent": 50}
+]
+```
+
+Add `--discount-approvals approved-discounts.json` to the dry run and
+`--apply`. The usual billing and service selectors still control which rows
+are processed. Check that each intended approval appears under `discount`
+in the report. Application saves the approval in reconstruction evidence.
+Subsequent verification and reruns reuse it without the file.
+
+`retain` preserves an existing 50% discount. `apply_at_transfer` records a
+50% discount due when billing authority moves to the website. Neither
+action changes live pricing, payments or invoices. Check the recorded
+approvals before transferring authority. Mixed history and price differences
+remain visible in the report. A changed association, plan, discount, additional
+service or unrelated subscription requires review of `discount_approval_conflict`.
+
 ### Findings and recovery
 
 - `deferred` covers noncommercial history. `historical_migration` preserves

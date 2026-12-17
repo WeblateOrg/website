@@ -1127,3 +1127,103 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
             self.execute("--apply", blocked=True)["findings"][0]["code"],
             "outstanding_payment",
         )
+
+
+class ReconstructionDiscountTest(ReconstructionTestCase):
+    def approve_discount(self, **overrides):
+        path = self.path.with_name("discounts.json")
+        approval = {
+            "billing": self.row["id"],
+            "customer": self.customer.pk,
+            "service": self.service.pk,
+            "plan": self.row["plan"],
+            "percent": 50,
+            "current_percent": 0,
+            **overrides,
+        }
+        path.write_text(json.dumps([approval]))
+        return f"--discount-approvals={path}"
+
+    def test_discount_at_transfer(self):
+        self.purchase("2023-02-01", "2024-01-31", 2, "y")
+        self.purchase("2024-02-01", "2025-01-31", 3, "y")
+        self.row.update(plan_id=3, plan="basic-for-non-profit", state="terminated")
+        self.snapshot.update(plan=self.row["plan"], state="terminated")
+        self.service.save(update_fields=["hosted_snapshot"])
+        option = self.approve_discount()
+        before = list(Payment.objects.values())
+        self.assertEqual(
+            self.execute(option)["discount"]["action"], "apply_at_transfer"
+        )
+        self.assertFalse(HostedReconstruction.objects.exists())
+        self.execute("--apply", blocked=True)
+        self.execute("--verify", option, blocked=True)
+        self.assertEqual(self.execute("--apply", option)["status"], "updated")
+        result = self.execute("--verify")
+        self.assertTrue(result["discount"]["mixed"])
+        self.assertTrue(result["discount"]["price_differences"])
+        self.assertEqual(result["discount"]["required_percent"], 50)
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.customer.refresh_from_db()
+        self.assertIsNone(self.customer.discount_id)
+        self.assertEqual(before, list(Payment.objects.values()))
+        self.assertEqual(
+            HostedReconstruction.objects.get().evidence["discount_approval"][
+                "customer"
+            ],
+            self.customer.pk,
+        )
+
+    def test_retain_approved_regular_discount(self):
+        self.purchase()
+        discount = Discount.objects.create(percents=50, description="Reviewed")
+        self.customer.discount = discount
+        self.customer.save(update_fields=["discount"])
+        self.execute("--verify", blocked=True)
+        result = self.execute("--apply", self.approve_discount(current_percent=50))
+        self.assertEqual(result["discount"]["action"], "retain")
+        self.assertEqual(self.execute("--verify")["discount"]["required_percent"], 50)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.discount_id, discount.pk)
+        self.customer.discount = None
+        self.customer.save(update_fields=["discount"])
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["findings"][0]["code"],
+            "discount_approval_conflict",
+        )
+
+    def test_discount_approval_conflicts(self):
+        self.purchase()
+        for change in (
+            {"service": self.service.pk + 1},
+            {"customer": self.customer.pk + 1},
+            {"plan": "basic"},
+            {"current_percent": 50},
+        ):
+            with self.subTest(change=change):
+                result = self.execute(
+                    "--apply", self.approve_discount(**change), blocked=True
+                )
+                self.assertEqual(
+                    result["findings"][0]["code"], "discount_approval_conflict"
+                )
+        Service.objects.create(customer=self.customer, hosted_billing=43)
+        self.execute("--apply", self.approve_discount(), blocked=True)
+        self.assertFalse(HostedReconstruction.objects.exists())
+
+    def test_invalid_discount_approval(self):
+        self.purchase()
+        self.path.write_text(
+            json.dumps({**self.data, "generated_at": timezone.now().isoformat()})
+        )
+        with self.assertRaisesMessage(
+            CommandError, "Invalid Hosted discount approvals"
+        ):
+            call_command(
+                COMMAND,
+                "--hosted-inventory",
+                str(self.path),
+                "--apply",
+                self.approve_discount(percent=100),
+            )
+        self.assertFalse(HostedReconstruction.objects.exists())

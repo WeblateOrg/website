@@ -66,6 +66,42 @@ def identifier(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def discount_approvals(path: Path) -> dict[int, Row]:
+    """Read independently reviewed customer discounts for the eventual transfer."""
+    try:
+        return validate_approvals(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise CommandError("Invalid Hosted discount approvals.") from exc
+
+
+def validate_approvals(entries: list[Row]) -> dict[int, Row]:
+    if not isinstance(entries, list) or not entries:
+        raise ValueError
+    approvals = {}
+    keys = {"billing", "customer", "service", "plan", "percent", "current_percent"}
+    for item in entries:
+        if set(item) != keys or not all(
+            identifier(item[k]) for k in ("billing", "customer", "service")
+        ):
+            raise ValueError
+        if (
+            item["billing"] in approvals
+            or not isinstance(item["plan"], str)
+            or not item["plan"]
+        ):
+            raise ValueError
+        if (
+            not identifier(item["percent"])
+            or item["percent"] != 50
+            or not isinstance(item["current_percent"], int)
+            or isinstance(item["current_percent"], bool)
+            or item["current_percent"] not in {0, 50}
+        ):
+            raise ValueError
+        approvals[item["billing"]] = item
+    return approvals
+
+
 def validate_row(row: Row) -> None:
     UUID(row["workspace_id"])
     if (
@@ -331,6 +367,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--hosted-inventory", type=Path, required=True)
+        parser.add_argument(
+            "--discount-approvals",
+            type=Path,
+            help="Record reviewed 50%% discounts for future billing transfer without changing customer pricing.",
+        )
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")
         mode.add_argument("--verify", action="store_true")
@@ -443,6 +484,10 @@ class Command(BaseCommand):
                 raise CommandError(
                     "Invalid Hosted subscription inventory (expected version 1)."
                 ) from exc
+            if options["discount_approvals"]:
+                inventory.discount_approvals.update(
+                    discount_approvals(options["discount_approvals"])
+                )
             preflight(stream, inventory, options["batch_size"])
             self.target_billing = billing
             targets = {billing}
