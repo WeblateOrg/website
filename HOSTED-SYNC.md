@@ -480,6 +480,25 @@ informational during verification. They grant no coverage. If a payment
 settles, export again. Receipt references, pending recurring charges and
 unresolved settlements still need reconciliation.
 
+An otherwise eligible checkout in `PAYMENT_LEGACY_PAYMENT_IDS` appears as
+`unpaid_legacy_checkout`. The exception controls checkout access. It does
+not establish a purchase. Reconstruction leaves the exception in place and
+keeps the normal cleanup protections. For blocked attempts, inspect
+`outstanding_attempts` for the payment state, invoice number, legacy access,
+initiation evidence, ownership or timing blocker, other protections and
+settlement hold. A pending transfer or card checkout can still settle.
+Refresh the export before retrying.
+
+For an empty, unpaid, terminated billing with no customer or payment
+references, reconstruction checks old pending FIO bank transfers against
+the historical pro forma archive. The existing cleanup checks require
+a transfer at least two years old, a matching customer or verified CRM
+merge, no current invoice, and no transaction or partial payment marker.
+A confirmed unpaid attempt appears as `unpaid_historical_transfer` and the
+billing can be deferred. The command never cancels the payment. Missing
+archives, a conflicting payer or a payment marker keep the attempt blocked.
+Review `archive_status` on the outstanding attempt.
+
 A historical bank invoice can establish coverage without a Payment. For
 an open financial document, require a unique Hosted invoice reference,
 the same customer and a final invoice without a linked checkout. Review
@@ -678,6 +697,14 @@ subscriptions and changed approval details require review of
   reliable receipt, downgrades and conflicting plan changes. The command
   keeps purchased dates and saves verified history. Compare both plans and the transition time. Recheck
   with a fresh export after the transition or after correcting Hosted.
+- `commercial_trial` can indicate temporary access after purchased coverage
+  expired. With a matching last plan, a documented later trial expiry and
+  no Hosted recurring pointer, the command saves the expired purchases.
+  Compare `commercial_trial.purchased_until` and `commercial_trial.expires`.
+  Only Hosted grants the extension. The finding keeps the exit status
+  nonzero even after a successful write. Other commercial trials remain
+  blocked before writing. After Hosted records a payment or ends the trial,
+  export again, rerun reconstruction and verify before transferring authority.
 - `pending_cancellation` identifies an inactivity cancellation that Hosted
   still controls. Check the notice, planned disablement and overdue flag.
   Wait for Hosted to clear or complete it and export again. Both this and

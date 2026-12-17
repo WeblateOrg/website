@@ -181,19 +181,19 @@ def settlement_hold(payment: Payment, *, recheck_missing: bool = False) -> str:
     return ""
 
 
-def protected_reference(payment: Payment) -> str:
+def protected_reference(payment: Payment, *, include_legacy: bool = True) -> str:
     if getattr(payment, "hosted_origin", False) and RENEWAL_KEYS.intersection(
         payment.extra
     ):
         return "Review renewal"
     if getattr(payment, "referenced", False):
         return "Review payment references"
-    if str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS:
+    if include_legacy and str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS:
         return "Review legacy exception"
     return ""
 
 
-def protected_payment(payment: Payment) -> str:
+def protected_payment(payment: Payment, *, include_legacy: bool = True) -> str:
     if (
         payment.invoice
         or payment.draft_invoice_id
@@ -204,7 +204,7 @@ def protected_payment(payment: Payment) -> str:
         )
     ):
         return "Review invoice"
-    return protected_reference(payment)
+    return protected_reference(payment, include_legacy=include_legacy)
 
 
 def recurring_source_exclusion(payment: Payment) -> str:

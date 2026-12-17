@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -17,6 +18,7 @@ from weblate_web.categories import ServiceCategory
 from weblate_web.crm.models import Interaction
 from weblate_web.hosted_association import (
     FAILED_ATTEMPTS,
+    PAYMENT_STATES,
     HostedAssociationConflict,
     collect_history,
     validate_payment_tags,
@@ -69,10 +71,17 @@ from weblate_web.packages import (
 from weblate_web.payments.cleanup import (
     NEW_RETENTION,
     protected_payment,
+    protected_reference,
     settlement_hold,
     with_cleanup_evidence,
 )
-from weblate_web.payments.cleanup_invoices import metadata_id
+from weblate_web.payments.cleanup_invoices import (
+    CANCEL_FIO,
+    CANCEL_MERGED,
+    historical_fio,
+    merged_customers,
+    metadata_id,
+)
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -382,14 +391,42 @@ def initiation_only(row: Row, pk: UUID, inventory: Inventory) -> bool:
     )
 
 
-def unpaid_attempt(payment: Payment, row: Row, inventory: Inventory) -> bool:
+def attempt_evidence(payment: Payment, row: Row, inventory: Inventory) -> Row:
+    # Bearer access protects a checkout from cleanup. It does not show payment.
+    evidence = {
+        "payment": str(payment.pk),
+        "state": PAYMENT_STATES[payment.state],
+        "customer": payment.customer_id,
+        "backend": payment.backend,
+        "invoice": payment.invoice,
+        "initiation_only": initiation_only(row, payment.pk, inventory),
+        "legacy_access": str(payment.pk) in settings.PAYMENT_LEGACY_PAYMENT_IDS,
+        "protection": protected_payment(payment, include_legacy=False),
+        "settlement_hold": settlement_hold(payment),
+        "blocker": attempt_blocker(payment, row, inventory.generated),
+    }
     if (
-        payment.state not in {Payment.NEW, Payment.PENDING}
-        or payment.repeat_id
-        or payment.created > inventory.generated
-        or payment.extra.get("hosted_reconciliation_required")
+        payment.backend == "fio-bank"
+        and payment.invoice
+        and not inventory.claims[row["id"]]
     ):
-        return False
+        merged = merged_customers([payment], inventory.generated)
+        evidence["archive_status"] = (
+            historical_fio(
+                payment, inventory.generated, merged.get(payment.customer_id, set())
+            )
+            or "Ineligible historical bank transfer"
+        )
+    return evidence
+
+
+def attempt_blocker(payment: Payment, row: Row, generated: datetime) -> str:
+    if payment.state not in {Payment.NEW, Payment.PENDING}:
+        return "payment_state"
+    if payment.repeat_id or "recurring_attempt" in payment.details:
+        return "recurring_attempt"
+    if payment.created > generated:
+        return "after_export"
     if row["customer_id"] is None:
         # A checkout without purchases does not establish a trial's payer.
         if (
@@ -398,10 +435,34 @@ def unpaid_attempt(payment: Payment, row: Row, inventory: Inventory) -> bool:
             or row["received"]
             or str(payment.extra.get("billing")) != str(row["id"])
         ):
-            return False
+            return "unconfirmed_billing"
     elif payment.customer_id != row["customer_id"]:
-        return False
-    return not (settlement_hold(payment) or protected_payment(payment))
+        return "customer_mismatch"
+    return (
+        "reconciliation_required"
+        if payment.extra.get("hosted_reconciliation_required")
+        else ""
+    )
+
+
+def ignored_attempt(payment: Payment, row: Row, evidence: Row) -> str:
+    if evidence["blocker"] or evidence["settlement_hold"]:
+        return ""
+    if evidence["initiation_only"] and not evidence["protection"]:
+        return "unpaid_legacy_checkout" if evidence["legacy_access"] else "unpaid"
+    # Only an empty terminated billing can be deferred on archival evidence.
+    # Never run the cleanup action or change the pending bank transfer.
+    if (
+        evidence.get("archive_status") in {CANCEL_FIO, CANCEL_MERGED}
+        and row["state"] == "terminated"
+        and not row["paid"]
+        and not any(
+            row[k] for k in ("invoices", "references", "received", "customer_id")
+        )
+        and not protected_reference(payment)
+    ):
+        return "unpaid_historical_transfer"
+    return ""
 
 
 def check_attempts(
@@ -411,8 +472,8 @@ def check_attempts(
     outstanding: set[UUID],
     result: Row,
 ) -> None:
-    candidates = {
-        pk for pk in missing | outstanding if initiation_only(row, pk, inventory)
+    candidates = outstanding | {
+        pk for pk in missing if initiation_only(row, pk, inventory)
     }
     if not candidates:
         return
@@ -421,12 +482,15 @@ def check_attempts(
     ignored = []
     for pk in sorted(candidates):
         if pk in attempts:
-            if pk not in outstanding or not unpaid_attempt(
-                attempts[pk], row, inventory
-            ):
+            if pk not in outstanding:
+                continue
+            payment = attempts[pk]
+            evidence = attempt_evidence(payment, row, inventory)
+            reason = ignored_attempt(payment, row, evidence)
+            if not reason:
+                result.setdefault("outstanding_attempts", []).append(evidence)
                 continue
             outstanding.remove(pk)
-            reason = "unpaid"
         else:
             if pk in outstanding or any(
                 datetime.fromisoformat(e["timestamp"])
@@ -877,7 +941,9 @@ def billing_service(
     return service, row
 
 
-def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -> None:
+def check_current_plan(
+    row: Row, history: list[Purchase], generated: datetime, decisions: Row
+) -> None:
     if row["plan"] in NONCOMMERCIAL:
         if history[-1].end > generated:
             raise Review(
@@ -887,7 +953,18 @@ def check_current_plan(row: Row, history: list[Purchase], generated: datetime) -
             )
         return
     if row["state"] == "trial":
-        raise Review("commercial_trial")
+        if (
+            history[-1].end > generated
+            or row["recurring_payment"]
+            or not row["expiry"]
+            or datetime.fromisoformat(row["expiry"]) <= history[-1].end
+            or row["plan"] != history[-1].slug
+        ):
+            raise Review("commercial_trial")
+        decisions["commercial_trial"] = {
+            "expires": row["expiry"],
+            "purchased_until": history[-1].end.isoformat(),
+        }
     try:
         current = package_to_hosted_plan(hosted_plan_to_package(row["plan"], "m"))
     except ValueError as exc:
@@ -1014,7 +1091,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     history = resolve_purchases(row, payments, inventory, decisions, result)
     result["purchases"] = [p.evidence() for p in history]
     if history:
-        check_current_plan(row, history, inventory.generated)
+        check_current_plan(row, history, inventory.generated, decisions)
     renewal = recurring(row, payments, history)
     groups = (
         episodes(
@@ -1118,6 +1195,8 @@ def projection(plan: Plan, now: datetime) -> Row:
 def readiness_findings(plan: Plan, entitlement: Row, now: datetime) -> list[Row]:
     """Hosted can already be enforcing a prepaid plan before its invoice starts."""
     findings = [plan.review] if plan.review else []
+    if trial := plan.evidence.get("commercial_trial"):
+        findings.append({"code": "commercial_trial", **trial})
     renewal = plan.evidence["recurring"]
     if renewal["status"] == "pending_cancellation":
         deadline = renewal["planned_disable"]

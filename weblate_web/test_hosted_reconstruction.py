@@ -40,6 +40,7 @@ from weblate_web.models import (
 )
 from weblate_web.packages import HOSTED_PACKAGE_LIMITS, LEGACY_HOSTED_PACKAGES
 from weblate_web.payments.backends import Backend
+from weblate_web.payments.cleanup import protected_payment
 from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN
 
@@ -2080,6 +2081,123 @@ class HistoricalCheckoutTest(ReconstructionTestCase):
             }
         ]
 
+    def test_legacy_checkout_access(self):
+        self.purchase()
+        attempt = Payment.objects.create(
+            customer=self.customer, amount=70, extra={"billing": 42}
+        )
+        key = str(attempt.pk)
+        self.checkout(key)
+        with self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(key,)):
+            self.assertEqual(protected_payment(attempt), "Review legacy exception")
+            result = self.execute("--apply")
+            self.assertEqual(
+                result["ignored_checkouts"],
+                [{"payment": key, "reason": "unpaid_legacy_checkout"}],
+            )
+            Payment.objects.filter(pk=attempt.pk).update(
+                state=Payment.PENDING, backend="thepay2-card"
+            )
+            self.assertEqual(self.execute("--verify")["status"], "synchronized")
+            self.assertEqual(self.execute("--apply")["status"], "synchronized")
+            self.assertFalse(Subscription.objects.get().past_payments.exists())
+            for fields, reason in (
+                ({"details": {"transaction": "transfer"}}, "settlement_hold"),
+                ({"invoice": "P202100012"}, "protection"),
+                ({"state": Payment.ACCEPTED}, "settlement_hold"),
+                (
+                    {"extra": {"billing": 42, "hosted_reconciliation_required": True}},
+                    "blocker",
+                ),
+            ):
+                with self.subTest(fields=fields):
+                    Payment.objects.filter(pk=attempt.pk).update(**fields)
+                    result = self.execute("--verify", blocked=True)
+                    info = result["outstanding_attempts"][0]
+                    self.assertTrue(info["legacy_access"])
+                    self.assertTrue(info[reason])
+                    self.assertEqual(
+                        result["findings"][0]["code"], "outstanding_payment"
+                    )
+                    Payment.objects.filter(pk=attempt.pk).update(
+                        state=Payment.PENDING,
+                        details={},
+                        invoice="",
+                        extra={"billing": 42},
+                    )
+            Payment.objects.filter(pk=attempt.pk).update(state=Payment.PROCESSED)
+            self.assertEqual(
+                self.execute("--verify", blocked=True)["findings"][0]["code"],
+                "missing_period",
+            )
+
+    def test_legacy_checkout_requires_manual_initiation(self):
+        attempt = Payment.objects.create(
+            customer=self.customer, amount=70, extra={"billing": 42}
+        )
+        key = str(attempt.pk)
+        self.checkout(key)
+        self.row["events"][0]["automatic"] = True
+        with self.settings(PAYMENT_LEGACY_PAYMENT_IDS=(key,)):
+            result = self.execute("--apply", blocked=True)
+            self.assertFalse(result["outstanding_attempts"][0]["initiation_only"])
+            self.assertEqual(result["findings"][0]["code"], "outstanding_payment")
+
+    def test_empty_terminated_bank_transfer(self):
+        self.row.update(
+            id=100,
+            customer_id=None,
+            state="terminated",
+            paid=False,
+            snapshot_at=None,
+            acknowledged_at=None,
+        )
+        payment = Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            extra={"billing": 100},
+            backend="fio-bank",
+            state=Payment.PENDING,
+            invoice="P202100013",
+        )
+        Payment.objects.filter(pk=payment.pk).update(
+            created=timezone.now() - timedelta(days=900)
+        )
+        before = list(Payment.objects.values())
+        directory = self.path.parent / "proforma"
+        with self.settings(PAYMENT_FAKTURACE=self.path.parent):
+            unavailable = self.execute("--apply", blocked=True)
+            self.assertEqual(
+                unavailable["outstanding_attempts"][0]["archive_status"],
+                "Historical archive unavailable",
+            )
+            directory.mkdir()
+            document = directory / "P202100013.ini"
+            document.write_text("[invoice]\ncontact=other\n")
+            conflict = self.execute("--apply", blocked=True)
+            self.assertEqual(
+                conflict["outstanding_attempts"][0]["archive_status"],
+                "Conflicting historical customer",
+            )
+            document.write_text(f"[invoice]\ncontact=web-{self.customer.pk}\n")
+            result = self.execute("--apply")
+            self.assertEqual(result["status"], "deferred")
+            self.assertEqual(
+                result["ignored_checkouts"][0]["reason"], "unpaid_historical_transfer"
+            )
+            self.execute("--verify")
+            self.row["state"] = "trial"
+            self.execute("--verify", blocked=True)
+            self.row["state"] = "terminated"
+            document.with_suffix(".paid").write_text("partial")
+            paid = self.execute("--verify", blocked=True)
+            self.assertEqual(
+                paid["outstanding_attempts"][0]["archive_status"],
+                "Historical payment marker found",
+            )
+        self.assertEqual(before, list(Payment.objects.values()))
+        self.assertFalse(HostedReconstruction.objects.exists())
+
     def test_removed_initiation_only(self):
         self.purchase()
         key = str(uuid4())
@@ -2749,4 +2867,66 @@ class HistoricalPaymentTest(ReconstructionTestCase):
             self.execute("--apply", option, blocked=True)["findings"][0]["code"],
             "payment_approval_conflict",
         )
+        self.assertFalse(Subscription.objects.exists())
+
+
+class CommercialTrialTest(ReconstructionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.row.update(state="trial", expiry="2090-01-02T00:00:00Z")
+        self.snapshot["state"] = "trial"
+        self.service.save(update_fields=["hosted_snapshot"])
+
+    def test_expired_history_then_renewal(self):
+        self.purchase()
+        result = self.execute("--apply", blocked=True)
+        self.assertEqual(result["status"], "created")
+        self.assertEqual(result["findings"][0]["code"], "commercial_trial")
+        self.assertEqual(result["entitlement"]["state"], "expired")
+        end = midnight(date(2024, 3, 1), HOSTED_ZONE)
+        self.assertEqual(Subscription.objects.get().expires, end)
+        self.assertEqual(
+            HostedReconstruction.objects.get().evidence["commercial_trial"],
+            {"expires": self.row["expiry"], "purchased_until": end.isoformat()},
+        )
+        self.assertEqual(
+            self.execute("--apply", blocked=True)["status"], "synchronized"
+        )
+        self.assertEqual(
+            self.execute("--verify", blocked=True)["findings"][0]["code"],
+            "commercial_trial",
+        )
+        self.row["state"] = self.snapshot["state"] = "active"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2024-03-01", "2024-03-31")
+        self.data.pop("generated_at")
+        self.assertEqual(self.execute("--apply")["status"], "updated")
+        self.assertNotIn(
+            "commercial_trial", HostedReconstruction.objects.get().evidence
+        )
+        self.assertEqual(
+            Subscription.objects.get().expires, midnight(date(2024, 4, 1), HOSTED_ZONE)
+        )
+        self.execute("--verify")
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
+
+    def test_trial_terminated(self):
+        self.purchase()
+        self.execute("--apply", blocked=True)
+        self.row["state"] = self.snapshot["state"] = "terminated"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.execute("--apply")
+        self.assertEqual(self.execute("--verify")["entitlement"]["state"], "terminated")
+        self.assertFalse(Subscription.objects.get().enabled)
+
+    def test_trial_recurring_pointer(self):
+        payment = self.purchase(recurring="m")
+        self.row["recurring_payment"] = str(payment.pk)
+        self.row["references"][str(payment.pk)].append("billing.recurring")
+        self.assertEqual(self.execute("--apply", blocked=True)["status"], "blocked")
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_trial_unexpired_coverage(self):
+        self.purchase("2089-01-01", "2089-01-31")
+        self.assertEqual(self.execute("--apply", blocked=True)["status"], "blocked")
         self.assertFalse(Subscription.objects.exists())
