@@ -294,6 +294,7 @@ def match_groups(
             or old != evidence["purchases"][: len(old)]
         ):
             raise Review("changed_history")
+    targets: list[Row] = []
     ids: list[int | None] = []
     for group in groups:
         target = desired(group)
@@ -313,6 +314,7 @@ def match_groups(
                 subscriptions=[s["id"] for s in matches],
             )
         if not matches:
+            targets.append(target)
             ids.append(None)
             continue
         state = matches[0]
@@ -327,6 +329,7 @@ def match_groups(
                 raise Review("existing_subscription_conflict", subscription=state["id"])
         elif not previous or state["managed"] != service.pk:
             raise Review("existing_subscription_conflict", subscription=state["id"])
+        targets.append({**state, **target})
         ids.append(state["id"])
     if unmatched := [s["id"] for s in states if s["id"] not in ids]:
         raise Review("existing_subscription_conflict", subscriptions=unmatched)
@@ -348,7 +351,7 @@ def match_groups(
     if previous and previous == {
         **evidence,
         "generated_at": previous["generated_at"],
-        "subscriptions": states,
+        "subscriptions": targets,
     }:
         action = "synchronized"
     else:
@@ -466,7 +469,7 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     if current not in applicable:
         raise Review("plan_conflict", plan=current, purchases=sorted(applicable))
     renewal = recurring(row, payments, history)
-    groups = episodes(row, history)
+    groups = episodes(row, history, inventory.generated)
     evidence = {
         "generated_at": inventory.generated.isoformat(),
         "customer": service.customer_id,
@@ -581,6 +584,10 @@ def verify(plan: Plan, now: datetime) -> Row:
     actual = (
         {"state": result.status} if isinstance(result, Outcome) else result.snapshot()
     )
+    if plan.evidence["terminated"] and actual["state"] == "active":
+        raise Review(
+            "entitlement_mismatch", expected={"state": "terminated"}, actual=actual
+        )
     if any(
         actual.get(key) != value
         for key, value in expected.items()
@@ -632,13 +639,10 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
         ]
     )
     past = SubscriptionPastPayment.objects.filter(subscription_id=pk)
-    if group.payment:
-        past.filter(payment_id=group.payment).delete()
-    missing = (
-        set(group.payments)
-        - {group.payment}
-        - set(past.values_list("payment_id", flat=True))
-    )
+    # A newly documented termination can split a previously continuous group.
+    wanted = set(group.payments) - {group.payment}
+    past.exclude(payment_id__in=wanted).delete()
+    missing = wanted - set(past.values_list("payment_id", flat=True))
     SubscriptionPastPayment.objects.bulk_create(
         [
             SubscriptionPastPayment(subscription_id=pk, payment_id=payment)
