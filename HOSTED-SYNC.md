@@ -391,6 +391,14 @@ preceding payment's plan across consecutive invoices. It still derives
 the period from the new invoice dates. Missing initial plans, unknown
 plan IDs and unresolved intervening changes require review.
 
+For a prepaid upgrade between string tiers, Hosted can raise the limits
+before the next invoice starts. Within continuous coverage, reconstruction
+uses the unique Hosted payment receipt timestamp during the preceding
+period when Hosted confirms the higher tier. Review `immediate_upgrades`
+for the payment, invoice, old and new plans and effective time. Only the
+package transition moves. Invoice dates, subscription start and final
+expiration stay unchanged. A checkout initiation cannot establish receipt.
+
 Gaps separate subscriptions. Evidence of termination followed by
 reactivation can also split consecutive purchases. A final termination
 keeps consecutive purchases together and disables all outstanding
@@ -457,9 +465,9 @@ service or unrelated subscription requires review of `discount_approval_conflict
 - `deferred` covers noncommercial history. `historical_migration` preserves
   completed Dedicated and Support migrations. Investigate any reactivation.
 - `effective_plan_mismatch` means Hosted already enforces a different plan
-  from the one covering the current invoice period. Prepaid upgrades and
-  downgrades can cause this. The command keeps purchased dates and saves
-  verified history. Compare both plans and the transition time. Recheck
+  from the reconstructed entitlement. Check prepaid upgrades without a
+  reliable receipt, downgrades and conflicting plan changes. The command
+  keeps purchased dates and saves verified history. Compare both plans and the transition time. Recheck
   with a fresh export after the transition or after correcting Hosted.
 - `pending_cancellation` identifies an inactivity cancellation that Hosted
   still controls. Check the notice, planned disablement and overdue flag.

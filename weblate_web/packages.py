@@ -93,6 +93,11 @@ HOSTED_NONPROFIT_PLANS = {
     "enterprise-for-non-profit": "enterprise",
 }
 HOSTED_PERIOD_SUFFIXES = {"m": MONTHLY_SUFFIX, "y": ""}
+HOSTED_PACKAGE_LIMITS = {
+    f"{HOSTED_PREFIX}{name.lower()}{suffix}": limit
+    for limit, name in PACKAGE_NAMES.items()
+    for suffix in HOSTED_PERIOD_SUFFIXES.values()
+}
 PACKAGE_HOSTED_PLANS = {
     f"{HOSTED_PREFIX}{name}{suffix}": slug
     for slug, name in HOSTED_PLAN_PACKAGES.items()

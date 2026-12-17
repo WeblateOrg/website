@@ -350,7 +350,9 @@ def desired(group: Episode) -> Row:
         "enabled": group.enabled,
         "payment": str(group.payment) if group.payment else None,
         "past": sorted(str(pk) for pk in group.payments if pk != group.payment),
-        "periods": [[until.isoformat(), package] for until, package in group.periods],
+        "periods": [
+            [until.isoformat(), package.pk] for until, package in group.periods
+        ],
     }
 
 
@@ -633,7 +635,19 @@ def plan_billing(row: Row, inventory: Inventory, result: Row) -> Plan | None:
     terminations, cutoff = termination_history(
         row, inventory.generated, record.evidence if record else None
     )
-    groups = episodes(row, history, terminations, cutoff)
+    groups = episodes(row, history, terminations, cutoff, inventory)
+    result["immediate_upgrades"] = [
+        {
+            "invoice": change.following.invoice,
+            "payment": str(change.following.payment),
+            "from_plan": change.previous.slug,
+            "to_plan": change.following.slug,
+            "effective_at": change.at.isoformat(),
+        }
+        for group in groups
+        for change in group.transitions
+        if change.at < change.following.start
+    ]
     evidence = {
         "generated_at": inventory.generated.isoformat(),
         "customer": service.customer_id,
@@ -667,11 +681,7 @@ def projection(plan: Plan, now: datetime) -> Row:
     candidates = []
     for group, pk in zip(plan.groups, plan.ids, strict=True):
         until, package = next(
-            (
-                (p.end, p.package)
-                for p, n in zip(group.purchases[:-1], group.purchases[1:], strict=True)
-                if p.end > now and p.package.pk != n.package.pk
-            ),
+            (period for period in group.periods if period[0] > now),
             (group.latest.end, group.latest.package),
         )
         candidates.append(
@@ -803,7 +813,7 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
         HostedPlanPeriod.objects.filter(subscription_id=pk).delete()
     HostedPlanPeriod.objects.bulk_create(
         [
-            HostedPlanPeriod(subscription_id=pk, package_id=package, until=until)
+            HostedPlanPeriod(subscription_id=pk, package=package, until=until)
             for until, package in group.periods
         ]
     )
