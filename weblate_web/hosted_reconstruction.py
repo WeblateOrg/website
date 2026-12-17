@@ -15,6 +15,7 @@ from django.db.models import Q
 from weblate_web.categories import ServiceCategory
 from weblate_web.crm.models import Interaction
 from weblate_web.hosted_association import (
+    FAILED_ATTEMPTS,
     HostedAssociationConflict,
     collect_history,
     validate_payment_tags,
@@ -80,6 +81,7 @@ class Inventory:
     deferred: set[int] = field(default_factory=set)
     invalid_merges: dict[int, Row] = field(default_factory=dict)
     merge_customers: dict[int, int | None] = field(default_factory=dict)
+    rejected_attempts: dict[int, set[UUID]] = field(default_factory=dict)
 
     def reject_merge(self, reason: str, *billings: int, **details: Any) -> None:
         for billing in billings:
@@ -144,6 +146,44 @@ def crm_merge_evidence(old: int, survivor: int, generated: datetime) -> Row:
     return {"customer": old, "survivor": survivor, "interaction": interaction.pk}
 
 
+def check_rejected_attempts(
+    source: int, target: int, inventory: Inventory, survivor: int | None
+) -> None:
+    """Require the shared database to confirm every residual rejection."""
+    attempts = inventory.rejected_attempts.get(source)
+    if not attempts:
+        return
+    if survivor is None:
+        raise Review(
+            "merge_conflict", reason="customer_mismatch", source=source, target=target
+        )
+    failed = Payment.objects.filter(
+        pk__in=attempts,
+        state__in=FAILED_ATTEMPTS,
+        paid_invoice=None,
+        customer_id=survivor,
+        created__lte=inventory.generated,
+    ).exclude(pk__in=unresolved_thepay_renewals().values("pk"))
+    payments = failed.in_bulk()
+    if (
+        payments.keys() != attempts
+        or any(
+            p.is_under_settlement_review
+            or p.extra.get("hosted_reconciliation_required")
+            for p in payments.values()
+        )
+        or unpaid_invoices(Q(pk__in=failed.values("draft_invoice_id"))).exists()
+    ):
+        raise Review(
+            "merge_conflict",
+            reason="source_has_remaining_history",
+            source=source,
+            target=target,
+            payments=sorted(map(str, attempts)),
+        )
+    validate_payment_tags(payments, inventory.billing_ids(target))
+
+
 def resolve_customer_merges(
     billing: int, inventory: Inventory, survivor: int | None
 ) -> list[Row]:
@@ -154,6 +194,7 @@ def resolve_customer_merges(
     target = inventory.merge_customers[destination]
     evidence = []
     for source in sorted(inventory.billing_ids(destination)):
+        check_rejected_attempts(source, destination, inventory, survivor)
         customer = inventory.merge_customers.get(source)
         if customer is None or (customer == survivor and target):
             continue
@@ -833,11 +874,10 @@ def write_group(record: HostedReconstruction, group: Episode, pk: int | None) ->
 @transaction.atomic
 def apply_plan(plan: Plan, row: Row, inventory: Inventory, now: datetime) -> Row:
     service = plan.service
-    list(
-        Payment.objects.select_for_update()
-        .filter(pk__in=[pk for g in plan.groups for pk in g.payments])
-        .order_by("pk")
-    )
+    payment_ids = {pk for group in plan.groups for pk in group.payments}
+    for source in inventory.sources.get(row["id"], ()):
+        payment_ids.update(inventory.rejected_attempts.get(source, ()))
+    list(Payment.objects.select_for_update().filter(pk__in=payment_ids).order_by("pk"))
     Customer.objects.select_for_update().get(pk=service.customer_id)
     if proofs := plan.evidence.get("crm_merges"):
         list(
