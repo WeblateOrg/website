@@ -490,8 +490,14 @@ service or unrelated subscription requires review of `discount_approval_conflict
 - For missing packages, run `sync_packages` and check historical plan IDs.
   Resolve ambiguous, overlapping or missing invoice periods against Hosted
   records. A receipt by itself cannot establish dates. Manual invoices need
-  independent plan evidence. Dates must cover a full calendar month or
-  year measured from the start. Metadata cannot authorize partial periods.
+  independent plan evidence. For `conflicting_period`, compare `start` and
+  `end` with `expected_ends` for monthly (`m`) and yearly (`y`) purchases.
+  Each pair lists the current and historical inclusive end dates. Hosted
+  originally ended a purchase exactly one calendar month or year after its
+  start. In February 2019 it began subtracting one day. Reconstruction
+  preserves the recorded final day in both cases. Payment and receipt
+  metadata must agree with the dates. Partial periods, negative amounts
+  and overlapping invoices still require review.
 - `discount_review` permits saving verified coverage but exits nonzero. Check
   the customer-wide discount, mixed services and rounding against original
   prices before any later billing transfer. This command never changes

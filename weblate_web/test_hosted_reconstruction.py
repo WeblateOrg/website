@@ -924,12 +924,72 @@ class ReconstructionEvidenceTest(ReconstructionTestCase):
             Subscription.objects.get().expires, datetime(2024, 4, 1, tzinfo=UTC)
         )
 
-    def test_partial_period(self):
-        self.purchase(end="2024-02-15")
+    def test_historical_monthly_period(self):
+        first = self.purchase("2019-01-31", "2019-02-28")
+        Payment.objects.filter(pk=first.pk).update(extra={"plan": 1})
+        self.purchase("2019-03-01", "2019-03-31")
+        result = self.execute("--apply")
+        self.assertEqual([p["period"] for p in result["purchases"]], ["m", "m"])
+        self.assertEqual(result["purchases"][0]["end"], "2019-02-28T23:00:00+00:00")
+        self.assertEqual(result["purchases"][0]["end"], result["purchases"][1]["start"])
+        self.assertEqual(
+            Subscription.objects.get().expires, datetime(2019, 3, 31, 22, tzinfo=UTC)
+        )
+        self.assertEqual(self.execute("--apply")["status"], "synchronized")
+        self.execute("--verify")
+
+    def test_historical_yearly_period(self):
+        self.row.update(plan_id=2, plan="basic")
+        self.snapshot["plan"] = "basic"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.purchase("2016-02-29", "2017-02-28", 2, "y")
+        result = self.execute("--apply")
+        self.assertEqual(result["purchases"][0]["period"], "y")
+        self.assertEqual(
+            Subscription.objects.get().expires, datetime(2017, 2, 28, 23, tzinfo=UTC)
+        )
+        self.execute("--verify")
+
+    def test_historical_period_conflicting_metadata(self):
+        self.purchase("2018-01-01", "2018-02-01", period="y")
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(finding["code"], "conflicting_period")
+        self.assertEqual(finding["derived"], "m")
+        self.assertEqual(finding["periods"], ["y"])
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_historical_negative_invoice(self):
+        self.purchase("2018-01-01", "2018-02-01")
+        self.row["invoices"][0]["amount"] = -70
+        finding = self.execute("--apply", blocked=True)["findings"][0]
+        self.assertEqual(finding["code"], "conflicting_period")
+        self.assertTrue(finding["negative_amount"])
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_historical_period_overlap(self):
+        self.purchase("2018-01-01", "2018-02-01")
+        self.purchase("2018-02-01", "2018-02-28")
         self.assertEqual(
             self.execute("--apply", blocked=True)["findings"][0]["code"],
-            "conflicting_period",
+            "overlapping_periods",
         )
+
+    def test_partial_period(self):
+        self.purchase(end="2024-02-15")
+        for end in ("2024-02-15", "2024-03-02"):
+            with self.subTest(end=end):
+                self.row["invoices"][0]["end"] = end
+                finding = self.execute("--apply", blocked=True)["findings"][0]
+                self.assertEqual(finding["code"], "conflicting_period")
+                self.assertIsNone(finding["derived"])
+                self.assertEqual(finding["start"], "2024-02-01")
+                self.assertEqual(finding["end"], end)
+                self.assertEqual(
+                    finding["expected_ends"]["m"], ["2024-02-29", "2024-03-01"]
+                )
+                self.assertEqual(
+                    finding["expected_ends"]["y"], ["2025-01-31", "2025-02-01"]
+                )
 
     def test_mysql_insert_without_returned_ids(self):
         self.purchase("2023-02-01", "2024-01-31", 2, "y")
