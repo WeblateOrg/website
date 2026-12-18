@@ -1555,6 +1555,24 @@ class SubscriptionQuerySet(models.QuerySet["Subscription"]):
         return self.filter(enabled=True, reconstruction_id=None).exclude(payment=None)
 
 
+class HostedCheckoutRelease(models.Model):
+    """Last acknowledged snapshot for one pre-activation release request."""
+
+    release_id = models.UUIDField(primary_key=True)
+    service = models.ForeignKey(Service, on_delete=models.PROTECT)
+    billing = models.PositiveIntegerField()
+    customer_id = models.PositiveBigIntegerField()
+    workspace_id = models.UUIDField()
+    reserved_at = models.DateTimeField()
+    snapshot_at = models.DateTimeField()
+    fingerprint = models.CharField(max_length=64)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f"Hosted release {self.billing} / {self.release_id}"
+
+
 class HostedCheckoutActivation(models.Model):
     """Permanent authority boundary, independent of temporary rollout switches."""
 

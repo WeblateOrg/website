@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import transaction
 from django.utils import timezone
 
-from weblate_web.hosted_obligations import REVIEW, customer_obligations
+from weblate_web.hosted_obligations import blocking_obligation
 from weblate_web.hosted_purchases import Review
 from weblate_web.hosted_reconstruction import check_snapshot
 from weblate_web.hosted_services import lock_hosted_sync
@@ -118,7 +118,8 @@ class Command(ReconstructionCommand):
             or result.get("discount", {}).get("action") == "apply_at_transfer"
         ):
             raise Review("activation_blocked")
-        self.check_obligations(service)
+        if item := blocking_obligation(service):
+            raise Review("ambiguous_obligation", obligation=item)
         result.update(status="would_activate", first_purchase=first)
         if self.activate:
             HostedCheckoutActivation.objects.create(
@@ -142,19 +143,3 @@ class Command(ReconstructionCommand):
                 subs.filter(reconstruction=record).update(reconstruction=None)
                 service.update_status()
             result["status"] = "activated"
-
-    @staticmethod
-    def check_obligations(service: Service) -> None:
-        # A customer match alone cannot attribute a pending payment on a mixed account.
-        associations = [
-            {"service": pk, "billing": billing, "customer": service.customer_id}
-            for pk, billing in Service.objects.filter(
-                customer_id=service.customer_id, hosted_billing__gt=0
-            ).values_list("pk", "hosted_billing")
-        ]
-        for item in customer_obligations(associations, {service.customer_id}):
-            if (
-                item["responsibility"] == REVIEW.responsibility
-                or item["billing"] == service.hosted_billing
-            ):
-                raise Review("ambiguous_obligation", obligation=item)

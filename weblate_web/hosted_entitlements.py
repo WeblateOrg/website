@@ -23,6 +23,7 @@ from weblate_web.categories import ServiceCategory
 from weblate_web.models import (
     ExternalSyncState,
     HostedCheckoutActivation,
+    HostedCheckoutRelease,
     HostedPlanPeriod,
     Package,
     Service,
@@ -241,7 +242,11 @@ def reconciliation_target(
     activation = HostedCheckoutActivation.objects.filter(
         Q(service=service) | Q(billing=service.hosted_billing)
     ).first()
-    if reservation is not None and (reservation != service.pk or not activation):
+    # A worker with stale rollout settings must not publish after release.
+    if (reservation is not None and (reservation != service.pk or not activation)) or (
+        not activation
+        and HostedCheckoutRelease.objects.filter(service=service).exists()
+    ):
         return Outcome("conflict", "checkout_reservation")
     missing_lock = (
         not reservation and service.hosted_snapshot.get("payment_mode") != "external"

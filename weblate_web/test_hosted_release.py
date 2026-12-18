@@ -1,0 +1,464 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier, Event
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.core.signing import dumps
+from django.db import connection, connections, transaction
+from django.test import Client, TestCase, TransactionTestCase, skipUnlessDBFeature
+from django.utils import timezone
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_checkout import authority
+from weblate_web.hosted_entitlements import refresh
+from weblate_web.hosted_services import lock_hosted_sync
+from weblate_web.invoices.models import Invoice, InvoiceKind
+from weblate_web.models import (
+    ExternalSyncState,
+    HostedCheckoutActivation,
+    HostedCheckoutRelease,
+    HostedEntitlementPublication,
+    HostedIdentity,
+    Package,
+    Report,
+    Service,
+    Subscription,
+)
+from weblate_web.payments.models import Payment
+from weblate_web.test_hosted_services import post_snapshot, snapshot_payload
+
+
+def signed(client, payload):
+    return client.post(
+        "/api/hosted/",
+        {"payload": dumps(payload, key=settings.PAYMENT_SECRET, salt="weblate.hosted")},
+    )
+
+
+def reserve(client):
+    service_id = post_snapshot(client).json()["service_id"]
+    stamp = timezone.now() - timedelta(seconds=5)
+    body = post_snapshot(
+        client, snapshot_at=stamp.isoformat(), website_checkout_service=service_id
+    ).json()
+    snapshot = snapshot_payload(snapshot_at=(stamp + timedelta(seconds=1)).isoformat())
+    request = {
+        "billing": 42,
+        "service_id": service_id,
+        "workspace_id": snapshot["workspace_id"],
+        "reserved_at": body["snapshot_at"],
+        "customer_id": body["customer_id"],
+    }
+    return (
+        Service.objects.get(pk=service_id),
+        request,
+        {
+            **request,
+            "release_id": str(uuid4()),
+            "snapshot": snapshot,
+        },
+    )
+
+
+class ReleaseTest(TestCase):
+    def setUp(self):
+        self.service, self.check, self.release = reserve(self.client)
+        self.snapshot = self.release["snapshot"]
+
+    def preflight(self, **changes):
+        return signed(
+            self.client, {"check_checkout_release": {**self.check, **changes}}
+        )
+
+    def send(self, **changes):
+        return signed(self.client, {"release_checkout": {**self.release, **changes}})
+
+    def blocked(self):
+        self.assertEqual(self.preflight().status_code, 409)
+        self.assertEqual(self.send().status_code, 409)
+        self.assertFalse(HostedCheckoutRelease.objects.exists())
+
+    def test_preflight_and_lost_acknowledgement(self):
+        self.assertEqual(self.preflight().json(), {"can_release": True})
+        self.assertFalse(HostedCheckoutRelease.objects.exists())
+        self.assertEqual(Report.objects.count(), 2)
+        expected = {
+            "released": True,
+            "release_id": self.release["release_id"],
+            "billing": 42,
+            "customer_id": self.service.customer_id,
+            "service_id": self.service.pk,
+            "snapshot_at": self.snapshot["snapshot_at"],
+        }
+        self.assertEqual(self.send().json(), expected)
+        self.assertEqual(self.send().json(), expected)
+        self.assertEqual(HostedCheckoutRelease.objects.count(), 1)
+        self.assertEqual(Report.objects.count(), 3)
+        self.service.refresh_from_db()
+        self.assertEqual(authority(self.service).state, "local")
+        self.assertNotIn("website_checkout_service", self.service.hosted_snapshot)
+        self.assertEqual(self.send(release_id=str(uuid4())).status_code, 409)
+        self.assertEqual(
+            self.send(snapshot={**self.snapshot, "administrators": []}).status_code, 409
+        )
+        self.assertEqual(
+            self.send(reserved_at=self.snapshot["snapshot_at"]).status_code, 409
+        )
+
+    def test_retry_replaces_administrators_and_rejects_stale_snapshot(self):
+        user = User.objects.create_user(username="admin")
+        HostedIdentity.objects.create(
+            provider=settings.HOSTED_IDENTITY_PROVIDER, external_id="123", user=user
+        )
+        self.assertEqual(self.send().status_code, 200)
+        self.assertTrue(self.service.customer.owners.filter(pk=user.pk).exists())
+        stamp = timezone.now().isoformat()
+        updated = {**self.snapshot, "snapshot_at": stamp, "administrators": []}
+        self.assertEqual(self.send(snapshot=updated).json()["snapshot_at"], stamp)
+        self.assertEqual(self.send(snapshot=updated).status_code, 200)
+        self.assertEqual(self.send().status_code, 409)
+        self.assertFalse(self.service.customer.owners.filter(pk=user.pk).exists())
+        self.assertFalse(self.service.hosted_administrators.exists())
+        self.assertEqual(Report.objects.count(), 4)
+        self.assertEqual(
+            HostedCheckoutRelease.objects.get().snapshot_at.isoformat(), stamp
+        )
+
+    def test_old_release_cannot_clear_new_reservation(self):
+        self.assertEqual(self.send().status_code, 200)
+        stamp = timezone.now().isoformat()
+        self.assertEqual(
+            post_snapshot(
+                self.client, website_checkout_service=self.service.pk, snapshot_at=stamp
+            ).status_code,
+            200,
+        )
+        newer = {**self.snapshot, "snapshot_at": timezone.now().isoformat()}
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.send(snapshot=newer).status_code, 409)
+        self.assertEqual(self.send(reserved_at=stamp, snapshot=newer).status_code, 409)
+        self.service.refresh_from_db()
+        self.assertEqual(
+            self.service.hosted_snapshot["website_checkout_service"], self.service.pk
+        )
+        self.assertEqual(
+            self.send(
+                reserved_at=stamp, snapshot=newer, release_id=str(uuid4())
+            ).status_code,
+            200,
+        )
+        self.assertEqual(HostedCheckoutRelease.objects.count(), 2)
+
+    def test_envelopes(self):
+        self.assertEqual(
+            self.client.post("/api/hosted/", {"payload": "unsigned"}).status_code, 400
+        )
+        with patch("django.core.signing.time") as clock:
+            clock.time.return_value = 100
+            old = dumps(
+                {"release_checkout": self.release},
+                key=settings.PAYMENT_SECRET,
+                salt="weblate.hosted",
+            )
+        self.assertEqual(
+            self.client.post("/api/hosted/", {"payload": old}).status_code, 400
+        )
+        for payload in [
+            {"check_checkout_release": self.check, "release_checkout": self.release},
+            {"lookup_billings": [42], "release_checkout": self.release},
+            {"lookup_billings": [42], **self.snapshot},
+            {"release_checkout": self.check},
+            {"check_checkout_release": self.release},
+        ]:
+            self.assertEqual(signed(self.client, payload).status_code, 400)
+        invalid_fields: list[dict[str, object]] = [
+            {"service_id": True},
+            {"customer_id": "1"},
+            {"billing": 0},
+            {"workspace_id": "bad"},
+            {"reserved_at": "2026-01-01"},
+            {"release_id": None},
+            {"snapshot": {}},
+            {"snapshot": {**self.snapshot, "service_id": self.service.pk + 1}},
+            {"snapshot": {**self.snapshot, "lookup_billings": [42]}},
+        ]
+        for invalid in invalid_fields:
+            self.assertEqual(self.send(**invalid).status_code, 400)
+
+    def test_identity(self):
+        for changes in [
+            {"service_id": self.service.pk + 1},
+            {"billing": 43},
+            {"workspace_id": str(uuid4())},
+            {"customer_id": self.service.customer_id + 1},
+            {"reserved_at": self.snapshot["snapshot_at"]},
+        ]:
+            self.assertEqual(self.preflight(**changes).status_code, 409)
+            self.assertEqual(self.send(**changes).status_code, 409)
+        mismatches: list[dict[str, object]] = [
+            {"billing": 43},
+            {"workspace_id": str(uuid4())},
+            {"snapshot_at": self.check["reserved_at"]},
+            {"website_checkout_service": self.service.pk},
+            {"payment_mode": "external"},
+            {
+                "deleted": True,
+                "registration": "existing",
+                "paid": False,
+                "state": "terminated",
+                "administrators": [],
+            },
+        ]
+        for changes in mismatches:
+            self.assertEqual(
+                self.send(snapshot={**self.snapshot, **changes}).status_code, 409
+            )
+        self.assertEqual(signed(self.client, self.snapshot).status_code, 409)
+        self.assertEqual(self.preflight().status_code, 200)
+
+    def test_only_activated_workspace_can_drop_lock_in_external_mode(self):
+        external = {**self.snapshot, "payment_mode": "external"}
+        self.assertEqual(signed(self.client, external).status_code, 409)
+        HostedCheckoutActivation.objects.create(
+            service=self.service,
+            billing=42,
+            customer_id=self.service.customer_id,
+            workspace_id=self.check["workspace_id"],
+            reason="test",
+            evidence={},
+        )
+        self.assertEqual(signed(self.client, external).status_code, 200)
+        self.blocked()
+
+    def test_unresolved_provider_attempt(self):
+        original = Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": 42},
+        )
+        Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.CANCELLED,
+            repeat=original,
+            backend="thepay2-card",
+            details={"recurring_attempt": True},
+        )
+        self.blocked()
+
+    def test_allowlists_and_deletion(self):
+        for setting in ["HOSTED_CHECKOUT_ALLOWLIST", "HOSTED_ENTITLEMENTS_ALLOWLIST"]:
+            with self.settings(**{setting: {(self.service.pk, 42)}}):
+                self.blocked()
+        ExternalSyncState.objects.create(key="hosted-deleted-42")
+        self.blocked()
+
+    def test_activation_or_publication_after_preflight(self):
+        self.assertEqual(self.preflight().status_code, 200)
+        publication = HostedEntitlementPublication.objects.create(
+            billing=42, service_id=self.service.pk, desired={}, status="failed"
+        )
+        self.blocked()
+        publication.delete()
+        HostedCheckoutActivation.objects.create(
+            service=self.service,
+            billing=42,
+            customer_id=self.service.customer_id,
+            workspace_id=self.check["workspace_id"],
+            reason="test",
+            evidence={},
+        )
+        self.blocked()
+
+    def test_payment_attempts(self):
+        for state, extra, details in [
+            (Payment.PROCESSED, {"billing": 42, "service": self.service.pk + 1}, {}),
+            (Payment.NEW, {}, {}),
+            (Payment.ACCEPTED, {"billing": "42"}, {}),
+            (Payment.PENDING, {"service": self.service.pk}, {}),
+            (Payment.CANCELLED, {"hosted_checkout": True, "hosted_billing": 42}, {}),
+            (Payment.REJECTED, {"billing": 42}, {"settlement_review": True}),
+            (Payment.CANCELLED, {"billing": 42}, {"response": {"state": "paid"}}),
+        ]:
+            payment = Payment.objects.create(
+                customer=self.service.customer,
+                amount=70,
+                state=state,
+                extra=extra,
+                details=details,
+            )
+            self.blocked()
+            payment.delete()
+
+    def test_open_documents(self):
+        for kind in InvoiceKind:
+            invoice = Invoice.objects.create(
+                kind=kind,
+                customer=self.service.customer,
+                category=ServiceCategory.SHARED,
+                extra={"service": self.service.pk},
+            )
+            self.blocked()
+            invoice.delete()
+
+    def test_foreign_payment_reference(self):
+        other = post_snapshot(self.client, billing=43).json()["customer_id"]
+        payment = Payment.objects.create(
+            customer_id=other, state=Payment.PROCESSED, amount=70
+        )
+        self.snapshot["payment_ids"] = [str(payment.pk)]
+        self.assertEqual(self.send().status_code, 409)
+        self.assertFalse(HostedCheckoutRelease.objects.exists())
+
+    def test_unrelated_obligation_and_paid_history(self):
+        customer = self.service.customer
+        other = Service.objects.create(customer=customer)
+        Package.objects.create(name="community", price=0)
+        package = Package.objects.create(
+            name="basic", price=600, category=ServiceCategory.SUPPORT
+        )
+        sub = Subscription.objects.create(
+            service=other, package=package, expires=timezone.now()
+        )
+        Payment.objects.create(
+            customer=customer,
+            state=Payment.PENDING,
+            amount=600,
+            extra={"subscription": sub.pk},
+        )
+        historical = Payment.objects.create(
+            customer=customer, state=Payment.PROCESSED, amount=70, extra={"billing": 42}
+        )
+        self.snapshot["payment_ids"] = [str(historical.pk)]
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_rollback(self):
+        with (
+            patch.object(HostedCheckoutRelease, "save", side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            self.send()
+        self.assertEqual(Report.objects.count(), 2)
+        self.assertEqual(self.preflight().status_code, 200)
+        self.assertEqual(self.send().status_code, 200)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentReleaseTest(TransactionTestCase):
+    def setUp(self):
+        self.service, self.check, self.release = reserve(self.client)
+
+    def send(self):
+        try:
+            return signed(Client(), {"release_checkout": self.release})
+        finally:
+            connections.close_all()
+
+    def test_duplicate_release(self):
+        barrier = Barrier(2, timeout=10)
+
+        def release():
+            barrier.wait()
+            return self.send()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(release) for _ in range(2)]
+            first, second = [job.result(timeout=20) for job in jobs]
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(HostedCheckoutRelease.objects.count(), 1)
+        self.assertEqual(Report.objects.count(), 3)
+
+    def compete(self, change, *, sync=False):
+        waiting = Event()
+
+        def signal(execute, sql, params, many, context):
+            operation, table = (
+                ("UPDATE", "externalsyncstate")
+                if sync
+                else ("FOR UPDATE", "weblate_web_service")
+            )
+            if operation in sql and table in sql:
+                waiting.set()
+            return execute(sql, params, many, context)
+
+        def release():
+            with connection.execute_wrapper(signal):
+                return self.send()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                if sync:
+                    lock_hosted_sync()
+                Service.objects.select_for_update().get(pk=self.service.pk)
+                job = pool.submit(release)
+                self.assertTrue(waiting.wait(timeout=10))
+                change()
+            self.assertEqual(job.result(timeout=20).status_code, 409)
+        self.assertFalse(HostedCheckoutRelease.objects.exists())
+
+    def test_payment_creation(self):
+        self.compete(
+            lambda: Payment.objects.create(
+                customer=self.service.customer,
+                amount=70,
+                extra={
+                    "service": self.service.pk,
+                    "hosted_billing": 42,
+                    "hosted_checkout": True,
+                },
+            )
+        )
+
+    def test_activation(self):
+        self.compete(
+            lambda: HostedCheckoutActivation.objects.create(
+                service=self.service,
+                billing=42,
+                customer_id=self.service.customer_id,
+                workspace_id=self.check["workspace_id"],
+                reason="test",
+                evidence={},
+            ),
+            sync=True,
+        )
+
+    def test_publication(self):
+        self.compete(
+            lambda: HostedEntitlementPublication.objects.create(
+                billing=42, service_id=self.service.pk, desired={}, status="pending"
+            )
+        )
+
+    def test_new_reservation(self):
+        def replace():
+            response = post_snapshot(
+                self.client,
+                website_checkout_service=self.service.pk,
+                snapshot_at=timezone.now().isoformat(),
+            )
+            self.assertEqual(response.status_code, 200)
+
+        self.compete(replace, sync=True)
+
+    def test_stale_worker_after_release(self):
+        with transaction.atomic():
+            self.assertEqual(
+                signed(self.client, {"release_checkout": self.release}).status_code, 200
+            )
+        with self.settings(
+            HOSTED_ENTITLEMENTS_ENABLED=True,
+            HOSTED_ENTITLEMENTS_ALLOWLIST={(self.service.pk, 42)},
+        ):
+            self.assertEqual(refresh(self.service.pk).status, "conflict")
+        self.assertFalse(HostedEntitlementPublication.objects.exists())
