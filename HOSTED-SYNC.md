@@ -1118,8 +1118,10 @@ and `process_payments` retries settlement automatically.
 Check the publication revision, acknowledgement and signed workspace
 snapshot. Allow normal delivery retries to run. For a failed publication,
 correct the cause and use the existing `--retry-failed` procedure. Once the
-states agree, verify that the next payment worker run clears the retry marker,
-processes the original payment once and publishes the purchased dates.
+states agree, verify that the next `process_payments` run clears the retry
+marker and processes the original payment once. Settlement queues entitlement
+reconciliation after commit. Separately verify that `reconcile_hosted_entitlements`
+delivers the purchased dates and that Hosted acknowledges the current revision.
 Keep the original invoice and payment intact throughout recovery.
 
 For late or inconsistent receipts, inspect accepted payments with

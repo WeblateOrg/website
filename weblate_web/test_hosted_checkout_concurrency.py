@@ -18,6 +18,7 @@ from django.test import (
     override_settings,
     skipUnlessDBFeature,
 )
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -101,17 +102,24 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         self,
         first: Callable[[Client], int | None],
         second: Callable[[Client], int | None],
+        *,
+        first_holds_lock: bool = False,
     ) -> list[int | None]:
         barrier = Barrier(2, timeout=15)
 
         def run(action, client):
-            # Rendezvous immediately before each transaction takes its first lock.
+            # Optionally let the first request acquire its lock before the
+            # contender tries, so we exercise a specific ordering without sleeps.
             first_lock = ""
 
             def synchronize(execute, sql, params, many, context):
                 nonlocal first_lock
                 if not first_lock and "FOR UPDATE" in sql:
                     first_lock = sql
+                    if first_holds_lock and client is self.clients[0]:
+                        result = execute(sql, params, many, context)
+                        barrier.wait()
+                        return result
                     barrier.wait()
                 return execute(sql, params, many, context)
 
@@ -185,11 +193,40 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         self.assertEqual(cancelled, 404)
         self.assertEqual(Subscription.objects.get().payment, self.payment)
 
-    def test_resume_during_settlement(self):
+    def test_paid_invoice_cannot_resume_during_settlement(self):
         self.prepare(InvoiceKind.INVOICE)
         self.accept()
         url = reverse("invoice-pay", args=[self.payment.draft_invoice_id])
         result, _ = self.race(lambda client: client.post(url).status_code, self.settle)
-        self.assertIn(result, {302, 404})
+        self.assertEqual(result, 404)
         self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(Subscription.objects.get().payment, self.payment)
+
+    def test_resume_during_settlement(self):
+        self.prepare(InvoiceKind.INVOICE)
+        self.assertEqual(self.initiate(self.clients[0]), 302)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.state, Payment.PENDING)
+        self.assertTrue(self.invoice.can_be_paid())
+
+        def resume(client: Client) -> int:
+            with CaptureQueriesContext(connection) as queries:
+                response = client.post(reverse("invoice-pay", args=[self.invoice.pk]))
+            locks = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+            self.assertIn("payments_payment", locks[1])
+            self.assertIn("weblate_web_service", locks[2])
+            self.assertRedirects(
+                response, self.payment.get_absolute_url(), fetch_redirect_response=False
+            )
+            return response.status_code
+
+        def complete(client: Client) -> int:
+            return client.get(
+                reverse("payment-complete", args=[self.payment.pk])
+            ).status_code
+
+        self.assertEqual(self.race(resume, complete, first_holds_lock=True), [302, 302])
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(self.payment.state, Payment.PROCESSED)
+        self.assertEqual(self.payment.paid_invoice, self.invoice)
         self.assertEqual(Subscription.objects.get().payment, self.payment)
