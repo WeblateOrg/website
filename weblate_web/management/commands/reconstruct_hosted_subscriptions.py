@@ -146,19 +146,19 @@ def validate_plan_approvals(entries: list[Row]) -> dict[int, Row]:
 
 
 def load_approvals(inventory: Inventory, options: Row) -> None:
-    if options["payment_approvals"]:
+    if options.get("payment_approvals"):
         inventory.payment_approvals.update(
             payment_approvals(options["payment_approvals"])
         )
-    if options["invoice_approvals"]:
+    if options.get("invoice_approvals"):
         inventory.invoice_approvals.update(
             invoice_approvals(options["invoice_approvals"])
         )
-    if options["discount_approvals"]:
+    if options.get("discount_approvals"):
         inventory.discount_approvals.update(
             discount_approvals(options["discount_approvals"])
         )
-    if options["plan_approvals"]:
+    if options.get("plan_approvals"):
         inventory.plan_approvals.update(plan_approvals(options["plan_approvals"]))
 
 

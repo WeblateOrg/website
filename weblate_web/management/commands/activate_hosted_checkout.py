@@ -52,12 +52,7 @@ class Command(ReconstructionCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         self.reason = options["reason"].strip()
         self.activate = options["apply"]
-        options.update(
-            verify=False,
-            batch_size=100,
-            discount_approvals=None,
-            plan_approvals=None,
-        )
+        options.update(verify=False, batch_size=100)
         super().handle(*args, **options)
 
     @transaction.atomic

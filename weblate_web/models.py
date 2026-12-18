@@ -599,6 +599,7 @@ def process_subscription(payment: Payment) -> Subscription:
     if marked(payment):
         if not valid_payment(payment, settling=True):
             raise UnprocessablePaymentError
+        payment.details.pop("hosted_checkout_retry", None)
     elif "billing" in payment.extra or targets_activation(payment):
         raise UnprocessablePaymentError
     if "subscription_upgrade" in payment.extra:
@@ -644,14 +645,21 @@ def process_payment(payment: Payment) -> None:
     payment = Payment.objects.filter(pk=payment.pk).select_for_update()[0]
     if payment.state == Payment.PROCESSED:
         return
-    from .hosted_checkout import marked  # ruff:ignore[import-outside-top-level]
+    from .hosted_checkout import PendingEntitlement, marked  # ruff:ignore[import-outside-top-level]
 
     if marked(payment):
         if payment.details.get("hosted_checkout_review"):
             return
         try:
             process_subscription(payment)
+        except PendingEntitlement:
+            from .hosted_entitlements import queue_service  # ruff:ignore[import-outside-top-level]
+
+            payment.details["hosted_checkout_retry"] = "entitlement_sync"
+            payment.save(update_fields=["details"])
+            queue_service(payment.extra["service"])
         except UnprocessablePaymentError:
+            payment.details.pop("hosted_checkout_retry", None)
             payment.details["hosted_checkout_review"] = "inconsistent_checkout"
             payment.save(update_fields=["details"])
         return

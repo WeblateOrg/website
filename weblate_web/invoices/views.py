@@ -175,6 +175,9 @@ def check_website_invoice(request: HttpRequest, invoice: Invoice) -> None:
         or not invoice.customer.owners.filter(pk=request.user.pk).exists()
     ):
         raise Http404
+    if request.method == "POST":
+        # The invoice is locked. Lock existing attempts before their service.
+        list(invoice.draft_payment_set.select_for_update().order_by("pk"))
     try:
         service = hosted_checkout.validate_invoice(
             invoice, lock=request.method == "POST"

@@ -381,7 +381,7 @@ class Backend:
         if self.payment.state != Payment.NEW:
             raise InvalidState(self.payment.get_state_display())
 
-        if self.payment.hosted_payment_blocked:
+        if self.payment.is_hosted_payment_blocked(lock=True):
             raise PaymentMethodUnavailable("Hosted payment is unavailable")
 
         if self.payment.repeat and not self.recurring:
