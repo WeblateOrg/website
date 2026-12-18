@@ -242,10 +242,16 @@ def reconciliation_target(
     activation = HostedCheckoutActivation.objects.filter(
         Q(service=service) | Q(billing=service.hosted_billing)
     ).first()
+    invalid_reservation = reservation is not None and (
+        reservation != service.pk or not activation
+    )
     # A worker with stale rollout settings must not publish after release.
-    if (reservation is not None and (reservation != service.pk or not activation)) or (
+    if invalid_reservation or (
         not activation
-        and HostedCheckoutRelease.objects.filter(service=service).exists()
+        and service.hosted_billing is not None
+        and HostedCheckoutRelease.objects.filter(
+            service=service, billing=service.hosted_billing
+        ).exists()
     ):
         return Outcome("conflict", "checkout_reservation")
     missing_lock = (

@@ -1137,6 +1137,29 @@ UUID `release_id` and a newer complete local `snapshot` omitting
 `website_checkout_service`. The website rechecks eligibility under lock
 and commits the snapshot and `HostedCheckoutRelease` receipt together.
 
+For a merged billing, select the final destination. Hosted verifies the
+merge chain from its structured events. The website accepts source IDs
+only from Step 05 `merged_billings` for the same service, destination,
+workspace and customer. Run reconstruction and verification again if
+subscriptions, payments or customer merge evidence have changed. Check
+open obligations on every source, including any remaining linked website
+service. Keep the original payment tags intact.
+
+The website retains payment IDs from the signed reservation snapshot for
+preflight. For older reservations without this evidence, synchronize a
+fresh reserved snapshot and confirm its acknowledgement before release.
+The website also checks reconstructed purchases and repeat-payment
+families. A website service, subscription or invoice link alone cannot
+establish Hosted ownership of an untagged processed payment.
+
+The [Hosted #2043](https://github.com/WeblateOrg/hosted/pull/2043)
+request format stays unchanged. Preflight cannot see changes that Hosted
+has not synchronized. Hosted must recheck the chain and obligations before
+marking release pending and before unlocking. The website also checks the
+final snapshot's payment references, including on pending release retries.
+After deploying both sides, verify single and chained releases end to end
+and update the Hosted compatibility warning and integration tests.
+
 Require HTTP 200 with `released: true`, the matching release UUID, billing,
 service and customer IDs and the exact accepted `snapshot_at`. Hosted must
 revalidate this acknowledgement before unlocking. Verify `release_pending`
