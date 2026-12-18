@@ -402,6 +402,7 @@ def response_error(code: int, data: Any) -> Outcome:
         "entitlements_disabled",
         "not_configured",
         "application_failed",
+        "merge_history_changed",
         "invalid_signature",
         "invalid_payload",
         "unsupported_version",

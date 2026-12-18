@@ -650,6 +650,31 @@ class EntitlementTest(TransactionTestCase):  # ruff:ignore[too-many-public-metho
         call_command(COMMAND, "--pending-only", stdout=StringIO())
         self.post.assert_called_once()
 
+    def test_merge_history_changed(self) -> None:
+        response = Mock(status_code=503)
+        response.json.return_value = {
+            "error": "merge_history_changed",
+            "retryable": True,
+        }
+        self.post.side_effect = [response, self.ack()]
+
+        self.assertEqual(
+            deliver(self.pk, 42), Outcome("retry", "merge_history_changed")
+        )
+        publication = Publication.objects.get()
+        self.assertEqual(publication.status, "pending")
+        self.assertEqual(publication.diagnostic, "merge_history_changed")
+        self.assertIsNotNone(publication.next_attempt)
+        self.assertEqual(publication.revision, 1)
+        self.assertIsNone(publication.acknowledged_revision)
+
+        Publication.objects.update(next_attempt=self.now)
+        call_command(COMMAND, "--pending-only", stdout=StringIO())
+        publication.refresh_from_db()
+        self.assertEqual(publication.acknowledged_revision, 1)
+        self.assertEqual(publication.diagnostic, "")
+        self.assertIsNone(publication.next_attempt)
+
     def test_receiver_diagnostics(self) -> None:
         for code, reason, status in (
             (400, "free_plan", "failed"),
