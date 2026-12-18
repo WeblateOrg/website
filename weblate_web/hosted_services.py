@@ -26,6 +26,7 @@ from weblate_web.hosted_users import get_default_hosted_provider, iter_chunks
 from weblate_web.models import (
     ExternalSyncState,
     HostedBillingAdministrator,
+    HostedCheckoutActivation,
     HostedIdentity,
     Report,
     Service,
@@ -93,10 +94,8 @@ def validate_lookup_billings(ids: object) -> list[int]:
     return [read_counter(value, minimum=1) for value in ids]
 
 
-def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
-    if not isinstance(payload, dict):
-        raise TypeError("Expected a snapshot object")
-    timestamp = read_string(payload["snapshot_at"], 32)
+def snapshot_timestamp(value: object) -> datetime:
+    timestamp = read_string(value, 32)
     if not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|\+00:00)",
         timestamp,
@@ -109,6 +108,13 @@ def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
     if parsed > timezone.now() + timedelta(minutes=5):
         raise ValueError("Snapshot timestamp is too far in the future")
 
+    return parsed
+
+
+def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
+    if not isinstance(payload, dict):
+        raise TypeError("Expected a snapshot object")
+    parsed = snapshot_timestamp(payload["snapshot_at"])
     payment_ids = payload["payment_ids"]
     if not isinstance(payment_ids, list):
         raise TypeError("Expected payment IDs as a list")
@@ -348,9 +354,30 @@ def synchronize_hosted_service(
             queue_service(service.pk)
     else:
         validate_linked_payments(service.customer_id, snapshot.payment_ids)
-
+        if (
+            "website_checkout_service" in service.hosted_snapshot
+            and "website_checkout_service" not in snapshot.metadata
+            and not snapshot.deleted
+            and (
+                snapshot.metadata["payment_mode"] != "external"
+                or not HostedCheckoutActivation.objects.filter(
+                    service=service,
+                    billing=snapshot.billing,
+                    customer_id=service.customer_id,
+                    workspace_id=str(snapshot.metadata["workspace_id"]),
+                ).exists()
+            )
+        ):
+            raise HostedAssociationConflict("checkout_release_required")
         migration = service.hosted_snapshot.get("historical_migration")
 
+    return apply_snapshot(service, snapshot, migration)
+
+
+def apply_snapshot(
+    service: Service, snapshot: HostedSnapshot, migration: HistoricalMigration | None
+) -> tuple[int, int, datetime]:
+    """Apply a newer snapshot after validating its association under the sync lock."""
     if snapshot.deleted:
         ExternalSyncState.objects.get_or_create(
             key=f"hosted-deleted-{snapshot.billing}"

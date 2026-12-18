@@ -92,6 +92,7 @@ from weblate_web.hosted_association import (
     HostedAssociationConflict,
     registration_evidence,
 )
+from weblate_web.hosted_release import checkout_release, parse_release
 from weblate_web.hosted_services import (
     synchronize_hosted_service,
     validate_hosted_snapshot,
@@ -319,7 +320,24 @@ def api_hosted(request: HttpRequest) -> JsonResponse:
         sentry_sdk.capture_exception()
         raise BadRequest("Invalid signature") from error
 
+    if isinstance(payload, dict) and {
+        "check_checkout_release",
+        "release_checkout",
+    }.intersection(payload):
+        try:
+            reservation, receipt, snapshot_data = parse_release(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            raise BadRequest("Invalid Hosted checkout release") from error
+        try:
+            return JsonResponse(checkout_release(reservation, receipt, snapshot_data))
+        except HostedAssociationConflict as error:
+            return JsonResponse(
+                {"billing": reservation.billing, **error.details}, status=409
+            )
+
     if isinstance(payload, dict) and "lookup_billings" in payload:
+        if len(payload) != 1:
+            raise BadRequest("Invalid Hosted lookup")
         try:
             ids = validate_lookup_billings(payload["lookup_billings"])
         except (TypeError, ValueError) as error:

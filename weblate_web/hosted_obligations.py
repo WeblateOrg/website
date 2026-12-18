@@ -16,15 +16,12 @@ from django.db.models.lookups import Exact
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_association import MIGRATION_CATEGORIES
 from weblate_web.hosted_reconciliation import unpaid_invoices
-from weblate_web.invoices.models import InvoiceKind
-from weblate_web.models import Package, ServiceKind, Subscription
+from weblate_web.invoices.models import Invoice, InvoiceKind, QuoteStatus
+from weblate_web.models import Package, Service, ServiceKind, Subscription
 from weblate_web.payments.models import Payment
 
 if TYPE_CHECKING:
     from uuid import UUID
-
-    from weblate_web.invoices.models import Invoice
-    from weblate_web.models import Service
 
 
 class Target(NamedTuple):
@@ -199,8 +196,32 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
     return customer_obligations(associations, customers)
 
 
+def blocking_obligation(
+    service: Service, *, include_quotes: bool = False
+) -> dict[str, Any] | None:
+    """Block ambiguous debts without blocking unrelated services on the payer."""
+    associations = [
+        {"service": pk, "billing": billing, "customer": service.customer_id}
+        for pk, billing in Service.objects.filter(
+            customer_id=service.customer_id, hosted_billing__gt=0
+        ).values_list("pk", "hosted_billing")
+    ]
+    for item in customer_obligations(
+        associations, {service.customer_id}, include_quotes=include_quotes
+    ):
+        if (
+            item["responsibility"] == REVIEW.responsibility
+            or item["billing"] == service.hosted_billing
+        ):
+            return item
+    return None
+
+
 def customer_obligations(
-    associations: list[dict[str, Any]], customers: set[int]
+    associations: list[dict[str, Any]],
+    customers: set[int],
+    *,
+    include_quotes: bool = False,
 ) -> list[dict[str, Any]]:
     if not customers:
         return []
@@ -238,7 +259,15 @@ def customer_obligations(
                     **destination._asdict(),
                 }
             )
-        for invoice in unpaid_invoices(Q(customer_id=customer)).order_by("pk"):
+        invoices = unpaid_invoices(Q(customer_id=customer))
+        if include_quotes:
+            invoices |= Invoice.objects.filter(
+                customer_id=customer,
+                kind=InvoiceKind.QUOTE,
+                quote_status=QuoteStatus.OPEN,
+                invoice__isnull=True,
+            )
+        for invoice in invoices.order_by("pk"):
             destination = resolve(
                 links.invoice(invoice) | documents[invoice.pk], invoice
             )

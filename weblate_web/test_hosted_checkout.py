@@ -87,11 +87,11 @@ class HostedCheckoutTest(ReconstructionTestCase):
             )
         )
 
-    def reserve(self, *, libre=False):
+    def reserve(self, *, libre=False, plan="libre"):
         if libre:
-            self.data["plans"]["4"] = "libre"
-            self.row.update(plan_id=4, plan="libre", is_libre=True)
-            self.snapshot["plan"] = "libre"
+            self.data["plans"]["4"] = plan
+            self.row.update(plan_id=4, plan=plan, is_libre=True)
+            self.snapshot["plan"] = plan
         else:
             self.row["state"] = self.snapshot["state"] = "trial"
         self.service.save(update_fields=["hosted_snapshot"])
@@ -190,6 +190,31 @@ class HostedCheckoutTest(ReconstructionTestCase):
         self.expire_reservation()
         self.assertFalse(Subscription.objects.exists())
         self.assertEqual(self.settle(payment).package, self.package)
+
+    def test_libre_cleanup_purchase(self):
+        self.reserve(libre=True)
+        self.snapshot["state"] = "trial"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.settle(self.buy(self.year)).package, self.year)
+
+    def test_libre_cleanup_during_payment(self):
+        self.reserve(libre=True, plan="libre-2-5m")
+        payment = self.buy(self.package)
+        self.snapshot["state"] = "trial"
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.buy(self.package), payment)
+        payment.state = Payment.PENDING
+        payment.save()
+        self.expire_reservation()
+        self.assertEqual(self.settle(payment).package, self.package)
+        self.assertEqual(
+            HostedCheckoutActivation.objects.get().evidence["state"], "active"
+        )
+
+    def test_trial_cannot_change_to_active(self):
+        self.reserve()
+        self.snapshot["state"] = "active"
+        self.assertFalse(authority(self.service).available)
 
     def test_expired_libre_requires_unchanged_plan_and_history(self):
         self.reserve(libre=True)

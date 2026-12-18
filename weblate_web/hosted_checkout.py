@@ -123,15 +123,16 @@ def first_purchase_reserved(
     snapshot = service.hosted_snapshot
     evidence = activation.evidence
     state = evidence.get("state")
-    if state not in {"trial", "terminated"} and not (
-        state == "active" and evidence.get("plan") in {"libre", "libre-2-5m"}
-    ):
+    allowed = {state, "terminated"}
+    if state == "active" and evidence.get("plan") in {"libre", "libre-2-5m"}:
+        allowed.add("trial")
+    elif state not in {"trial", "terminated"}:
         return False
     return (
         evidence.get("first_purchase") is True
         and snapshot.get("payment_mode") == "local"
         and snapshot.get("website_checkout_service") == service.pk
-        and snapshot.get("state") in {state, "terminated"}
+        and snapshot.get("state") in allowed
         and snapshot.get("plan") == evidence.get("plan")
         and not Subscription.objects.filter(service=service).exists()
         and not HostedReconstruction.objects.filter(service=service).exists()

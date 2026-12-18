@@ -969,7 +969,28 @@ service. Customer origin alone never authorizes checkout.
 
 ### Required Hosted integration
 
-Deploy these changes in WeblateOrg/hosted before authorizing any pair.
+Deploy [WeblateOrg/weblate#23769](https://github.com/WeblateOrg/weblate/pull/23769)
+before [WeblateOrg/hosted#2043](https://github.com/WeblateOrg/hosted/pull/2043).
+Verify that Weblate core exposes `weblate.billing.models.BILLING_POLICY_VERSION = 1`.
+Configure the following setting on every Hosted web, scheduler and worker
+process, apply the Hosted integrations migrations and drain older workers.
+
+```python
+BILLING_POLICY = "wlhosted.integrations.authority"
+```
+
+Reservation fails with `core_policy_required` without this interface and
+provider. The policy must guard local commercial writes, reminders and
+recurring authorization changes under the billing lock. Verify that invoice
+access, trial and Libre cleanup, paid expiry and removal checks still run.
+
+Apply website migration `0067_hosted_checkout_release` and update all website
+workers before reserving a workspace. Keep Hosted
+`PAYMENT_WEBSITE_CHECKOUT_ENABLED = False` in production. On staging configure
+`PAYMENT_WEBSITE_URL` and the separate legacy `PAYMENT_REDIRECT_URL` for the
+sandbox. Enable `PAYMENT_SNAPSHOT_ENABLED`, `PAYMENT_ENTITLEMENT_ENABLED` and
+`PAYMENT_WEBSITE_CHECKOUT_ENABLED` there. The global `PAYMENT_CHECKOUT_PAUSED`
+switch remains independent.
 
 - Reserve an individual billing for the website service ID returned by
   `/api/hosted/`. For a deferred workspace, synchronously register the complete
@@ -981,8 +1002,8 @@ Deploy these changes in WeblateOrg/hosted before authorizing any pair.
 - Include `"website_checkout_service": 123` in every signed snapshot while
   reserved. Use a positive JSON integer, the website service primary key.
   Omit the field when unreserved. A different ID or missing reservation
-  cannot authorize a first purchase. Do not release the reservation before
-  the first entitlement is applied and external mode is durable. Verify
+  cannot authorize a first purchase. After activation retain the reservation
+  until the first entitlement is applied and external mode is durable. Verify
   the reserved service ID against the incoming entitlement under the
   billing lock. Send a newer full snapshot immediately after applying it.
   The existing version 1 entitlement request and response remain unchanged.
@@ -997,8 +1018,6 @@ Deploy these changes in WeblateOrg/hosted before authorizing any pair.
   state during transition. Never route external billings to local checkout.
   The website requires sign-in and current customer ownership. GET is
   read-only. Actions use CSRF-protected website forms.
-- No WeblateOrg/weblate core change is expected. Verify trial expiry,
-  Libre access, paid expiry and grace in the coordinated test.
 
 ### Activate a test workspace
 
@@ -1080,8 +1099,10 @@ historical payments or prices to make a review pass.
 ### Unpaid reservations and expiration
 
 Keep sending the signed reservation when a trial or Libre workspace expires.
-A transition to `terminated` on the same plan preserves eligibility for a
-first purchase, including a draft or transfer already in progress. A workspace
+An active Libre workspace (`libre` or `libre-2-5m`) can enter a cleanup
+trial and then become `terminated`. Both this sequence and direct expiry
+on the same plan preserve first-purchase eligibility, including drafts
+and pending transfers. A workspace
 activated while terminated can also purchase while it remains terminated.
 The original activation evidence stays unchanged. Repeating activation
 does not refresh that evidence.
@@ -1090,6 +1111,45 @@ Verify the workspace, customer, service, billing and reservation still match,
 payment mode is local and there is no new commercial history or competing
 obligation. A changed plan, missing reservation or deleted workspace blocks
 checkout. Investigate the discrepancy before collecting payment.
+
+### Release an abandoned reservation before activation
+
+Remove the pair from both website allowlists on every worker. Check that
+there is no activation, attempted publication, payment initiation, unresolved
+receipt, pending payment, open quote or unpaid invoice. Compare the workspace
+UUID, billing, service, customer and acknowledged reservation timestamp.
+An activated workspace cannot use this procedure, even during a pause.
+
+Run on Hosted. The preview checks Hosted evidence only.
+
+```sh
+weblate hosted_checkout release --billing 42 --service 123 --reason "Sandbox abandoned"
+weblate hosted_checkout release --billing 42 --service 123 --reason "Sandbox abandoned" --apply
+weblate hosted_checkout status --billing 42 --format=json
+```
+
+Both requests use the signed `POST /api/hosted/` snapshot endpoint and
+`weblate.hosted` salt. Hosted sends `check_checkout_release` with `billing`,
+`service_id`, `customer_id`, `workspace_id` and `reserved_at`. Only HTTP 200
+with `{"can_release": true}` allows Hosted to persist a pending release.
+Hosted then sends `release_checkout` with the same fields, a persistent
+UUID `release_id` and a newer complete local `snapshot` omitting
+`website_checkout_service`. The website rechecks eligibility under lock
+and commits the snapshot and `HostedCheckoutRelease` receipt together.
+
+Require HTTP 200 with `released: true`, the matching release UUID, billing,
+service and customer IDs and the exact accepted `snapshot_at`. Hosted must
+revalidate this acknowledgement before unlocking. Verify `release_pending`
+is false, the timestamps agree, both systems show local authority and the
+administrator list is current.
+
+After a lost response repeat the same Hosted command with `--apply`. Hosted
+retains its release UUID. Identical retries return the receipt without
+duplicating reports. A newer complete retry can revoke administrators while
+the same release remains current. HTTP 400 indicates an invalid signed
+request. On HTTP 409 compare identities, reservation timestamps and financial
+evidence. A later reservation invalidates the old release. Keep Hosted
+locked until acknowledged and never delete receipts or clear locks by hand.
 
 ### Payment ownership, recovery and pause
 

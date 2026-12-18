@@ -44,8 +44,8 @@ from weblate_web.payments.models import Customer, Payment
 from weblate_web.utils import HOSTED_ORIGIN, PAYMENTS_ORIGIN
 
 
-def post_snapshot(client: Client, **changes):
-    payload = {
+def snapshot_payload(**changes):
+    return {
         "billing": 42,
         "payment_ids": [],
         "workspace_id": "a8171a76-f3fa-48aa-8082-89e010185d82",
@@ -61,6 +61,10 @@ def post_snapshot(client: Client, **changes):
         "usage": dict.fromkeys(USAGE_FIELDS, 10),
         **changes,
     }
+
+
+def post_snapshot(client: Client, **changes):
+    payload = snapshot_payload(**changes)
     return client.post(
         "/api/hosted/",
         {"payload": dumps(payload, key=settings.PAYMENT_SECRET, salt="weblate.hosted")},
