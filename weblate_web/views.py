@@ -130,6 +130,7 @@ from weblate_web.packages import (
     PACKAGES,
 )
 from weblate_web.payments.backends import (
+    HostedPaymentUnavailable,
     PaymentError,
     PaymentMethodUnavailable,
     get_backend,
@@ -533,6 +534,10 @@ def is_payment_customer_locked(payment: Payment) -> bool:
     return invoice is not None and (invoice.is_final or invoice.is_paid)
 
 
+def hosted_payment_unavailable_message() -> str:
+    return gettext("This Hosted payment is unavailable. Please contact support.")
+
+
 class PaymentView(FormView, PaymentObjectMixin):
     form_class: type[forms.BaseForm] = MethodForm
     template_name = "payment/payment.html"
@@ -696,12 +701,7 @@ class PaymentView(FormView, PaymentObjectMixin):
                 elif not owns_payment_customer(self.object, request.user):
                     return hosted_access_denied(request)
             if self.object.state == Payment.NEW and self.object.hosted_payment_blocked:
-                messages.error(
-                    request,
-                    gettext(
-                        "This Hosted payment is unavailable. Please contact support."
-                    ),
-                )
+                messages.error(request, hosted_payment_unavailable_message())
                 return redirect("home")
             if self.object.state == Payment.NEW and self.is_draft_invoice_paid():
                 return self.redirect_paid_draft_invoice()
@@ -727,8 +727,12 @@ class PaymentView(FormView, PaymentObjectMixin):
     @staticmethod
     def payment_error_message(error: PaymentError, fallback: str) -> str:
         if isinstance(error, PaymentMethodUnavailable):
-            return gettext(
-                "This payment method is unavailable. Please choose another payment method."
+            return (
+                hosted_payment_unavailable_message()
+                if isinstance(error, HostedPaymentUnavailable)
+                else gettext(
+                    "This payment method is unavailable. Please choose another payment method."
+                )
             )
         match error.status_code:
             case HTTPStatus.CONFLICT:

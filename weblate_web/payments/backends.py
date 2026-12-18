@@ -321,6 +321,10 @@ class PaymentMethodUnavailable(PaymentError):
     pass
 
 
+class HostedPaymentUnavailable(PaymentMethodUnavailable):
+    """Hosted validation prevents initiation with any payment method."""
+
+
 def register_backend(backend: type[Backend]) -> type[Backend]:
     BACKENDS[backend.name] = backend
     return backend
@@ -382,7 +386,7 @@ class Backend:
             raise InvalidState(self.payment.get_state_display())
 
         if self.payment.is_hosted_payment_blocked(lock=True):
-            raise PaymentMethodUnavailable("Hosted payment is unavailable")
+            raise HostedPaymentUnavailable("Hosted payment is unavailable")
 
         if self.payment.repeat and not self.recurring:
             raise InvalidState(self.payment.get_state_display())
