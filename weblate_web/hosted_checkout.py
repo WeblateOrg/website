@@ -63,7 +63,10 @@ class Authority:
         return self.state in {"external", "reserved"}
 
 
-def authority(service: Service, *, settling: bool = False) -> Authority:
+def authority(
+    service: Service, *, financial: bool = False, settling: bool = False
+) -> Authority:
+    """Check availability. Financial actions must also check shared payment tags."""
     billing = service.hosted_billing
     snapshot = service.hosted_snapshot
     mode = snapshot.get("payment_mode")
@@ -86,7 +89,13 @@ def authority(service: Service, *, settling: bool = False) -> Authority:
         if publication or reservation or enabled(service.pk, billing):
             return waiting
         return Authority("local") if mode == "local" or not snapshot else invalid
-    return activated_authority(service, activation, publication, settling=settling)
+    return activated_authority(
+        service,
+        activation,
+        publication,
+        financial=financial or settling,
+        settling=settling,
+    )
 
 
 def activated_authority(
@@ -94,6 +103,7 @@ def activated_authority(
     activation: HostedCheckoutActivation,
     publication: HostedEntitlementPublication | None,
     *,
+    financial: bool,
     settling: bool,
 ) -> Authority:
     billing = service.hosted_billing
@@ -113,7 +123,7 @@ def activated_authority(
         and enabled(service.pk, billing)
     ):
         return Authority("paused")
-    if billing_conflict(service, billing):
+    if billing_conflict(service, billing, financial=financial):
         return invalid
     if publication:
         return external_authority(service, publication, settling=settling)
@@ -122,7 +132,7 @@ def activated_authority(
     return waiting
 
 
-def billing_conflict(service: Service, billing: int) -> bool:
+def billing_conflict(service: Service, billing: int, *, financial: bool) -> bool:
     record = HostedReconstruction.objects.filter(
         Q(service=service) | Q(billing=billing)
     ).first()
@@ -132,7 +142,7 @@ def billing_conflict(service: Service, billing: int) -> bool:
         )
     except HostedAssociationConflict:
         return True
-    return has_billing_alias(billings)
+    return financial and has_billing_alias(billings)
 
 
 def first_purchase_reserved(
@@ -409,7 +419,7 @@ def renewal_invoice(
 ) -> Invoice:
     if obligations(service) != (None, None):
         raise ValueError
-    current = authority(service).subscription
+    current = authority(service, financial=True).subscription
     if current != subscription or current is None:
         raise ValueError
     for offer in offers(current):
@@ -527,7 +537,7 @@ def invoice_service(invoice: Invoice, *, lock: bool) -> Service:
 
 def validate_invoice(invoice: Invoice, *, lock: bool = True) -> Service:
     service = invoice_service(invoice, lock=lock)
-    check_invoice(invoice, service, authority(service), settling=False)
+    check_invoice(invoice, service, authority(service, financial=lock), settling=False)
     return service
 
 
@@ -634,7 +644,7 @@ def valid_payment(
         return False
     try:
         service = invoice_service(invoice, lock=lock)
-        decision = authority(service, settling=settling)
+        decision = authority(service, financial=lock, settling=settling)
         check_invoice(invoice, service, decision, settling=settling)
         _, current = obligations(service)
         if current != payment or not all(
