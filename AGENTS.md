@@ -24,6 +24,11 @@ This file captures agent-specific guidance for working in the Weblate website co
   document text in English without Django translation helpers or template tags.
 - In locale-aware templates, use `{% translate %}` / `{% blocktranslate %}` for
   translatable text.
+- Hosted Weblate updates `locale/django.pot` and the language-specific
+  `django.po` files in separate translation commits. Leave catalog updates
+  out of feature and bug-fix commits. When reviewing new strings, check
+  the translation helpers in the source and templates. A missing catalog
+  diff is expected.
 - Preserve accessibility and the existing Bootstrap/jQuery-based frontend
   patterns.
 - Write commit messages using the Conventional Commits format
