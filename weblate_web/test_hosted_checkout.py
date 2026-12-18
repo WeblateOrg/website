@@ -8,6 +8,7 @@ import json
 from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth.models import User
 from django.contrib.messages import get_messages
@@ -77,8 +78,10 @@ class CheckoutTestCase(ReconstructionTestCase):
         )
         return json.loads(output.getvalue())["results"][0]["status"]
 
-    def enable(self):
-        pairs = {(self.service.pk, 42)}
+    def enable(self, *others):
+        pairs = {
+            (service.pk, service.hosted_billing) for service in (self.service, *others)
+        }
         self.enterContext(
             self.settings(
                 HOSTED_CHECKOUT_ENABLED=True,
@@ -203,7 +206,7 @@ class BillingAliasTest(CheckoutTestCase):
         for tag in ("042", "４２", "٠4٢", "٠" * 5000 + "42"):
             legacy.extra = {"billing": tag}
             legacy.save(update_fields=["extra"])
-            self.assertTrue(payment.hosted_payment_blocked)
+            self.assertFalse(payment.hosted_payment_blocked)
             with self.assertRaises(PaymentMethodUnavailable):
                 FioBank(payment).initiate(None, "", "")
             legacy.refresh_from_db()
@@ -235,7 +238,93 @@ class BillingAliasTest(CheckoutTestCase):
             state=Payment.ACCEPTED,
             extra={"billing": "040"},
         )
-        self.assertTrue(payment.hosted_payment_blocked)
+        self.assertFalse(payment.hosted_payment_blocked)
+        with self.assertRaises(PaymentMethodUnavailable):
+            FioBank(payment).initiate(None, "", "")
+
+    def test_read_only_availability(self):
+        self.reserve()
+        self.customer.name = "Checkout owner"
+        self.customer.address = "Test 1"
+        self.customer.city = "Prague"
+        self.customer.postcode = "11000"
+        self.customer.country = "CZ"
+        self.customer.save()
+        payment = self.buy(self.package)
+        workspace = uuid4()
+        other = Service.objects.create(
+            customer=self.customer,
+            hosted_billing=43,
+            hosted_snapshot_at=timezone.now(),
+        )
+        other.hosted_snapshot = {
+            **self.snapshot,
+            "workspace_id": str(workspace),
+            "website_checkout_service": other.pk,
+        }
+        other.save(update_fields=["hosted_snapshot"])
+        HostedCheckoutActivation.objects.create(
+            service=other,
+            billing=43,
+            customer_id=self.customer.pk,
+            workspace_id=workspace,
+            reason="Test",
+            evidence=HostedCheckoutActivation.objects.get().evidence,
+        )
+        self.enable(other)
+        with patch("weblate_web.hosted_checkout.has_billing_alias") as scan:
+            self.assertEqual(self.service.hosted_checkout_state, "reserved")
+            self.assertEqual(other.hosted_checkout_state, "reserved")
+            self.assertEqual(self.client.get(reverse("user")).status_code, 200)
+            self.assertEqual(self.client.get(self.url).status_code, 200)
+            self.assertFalse(payment.hosted_payment_blocked)
+            for method in (self.client.get, self.client.head):
+                self.assertEqual(method(payment.get_absolute_url()).status_code, 200)
+            scan.assert_not_called()
+
+    def test_alias_during_invoice_checkout(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.year))
+        self.acknowledge()
+        legacy = Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PENDING,
+            extra={"billing": "042"},
+        )
+        with self.assertRaises(ValueError):
+            renewal_invoice(self.service, sub, InvoiceKind.QUOTE, "", "")
+        legacy.delete()
+        with patch.object(Invoice, "generate_files"):
+            invoice = renewal_invoice(self.service, sub, InvoiceKind.INVOICE, "", "")
+        url = reverse("invoice-pay", args=[invoice.pk])
+        self.assertEqual(self.client.get(url).status_code, 200)
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.ACCEPTED,
+            extra={"billing": "042"},
+        )
+        self.assertEqual(self.client.post(url).status_code, 404)
+        with self.assertRaises(ValueError):
+            invoice.create_payment()
+        self.assertFalse(invoice.draft_payment_set.exists())
+
+    def test_alias_before_settlement(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        self.accept(payment)
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PENDING,
+            extra={"billing": "042"},
+        )
+        process_payment(payment)
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.ACCEPTED)
+        self.assertIn("hosted_checkout_review", payment.details)
+        self.assertFalse(Subscription.objects.exists())
 
 
 class HostedCheckoutTest(CheckoutTestCase):
@@ -670,8 +759,12 @@ class HostedCheckoutTest(CheckoutTestCase):
         url = reverse("invoice-pay", args=[invoice.pk])
         self.assertContains(self.client.get(self.url), "Pay invoice")
         for method in (self.client.get, self.client.head):
-            with CaptureQueriesContext(connection) as queries:
+            with (
+                CaptureQueriesContext(connection) as queries,
+                patch("weblate_web.hosted_checkout.has_billing_alias") as scan,
+            ):
                 self.assertEqual(method(url).status_code, 200)
+                scan.assert_not_called()
             self.assertFalse(any("FOR UPDATE" in query["sql"] for query in queries))
         with self.settings(HOSTED_CHECKOUT_ENABLED=False):
             self.assertEqual(self.client.post(url).status_code, 404)

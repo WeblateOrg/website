@@ -1592,7 +1592,9 @@ def subscription_invoice_request(request: AuthenticatedHttpRequest, pk: int):
         service__customer__owners=request.user,
     )
     if subscription.service.is_hosted_workspace:
-        decision = hosted_checkout.authority(subscription.service)
+        decision = hosted_checkout.authority(
+            subscription.service, financial=request.method == "POST"
+        )
         if not decision.available or decision.subscription != subscription:
             return hosted_destination(subscription.service)
     if not subscription.can_request_invoice():
@@ -2082,7 +2084,7 @@ def subscription_hosted(
         hosted_billing=billing,
         customer__owners=request.user,
     )
-    decision = hosted_checkout.authority(service)
+    decision = hosted_checkout.authority(service, financial=request.method == "POST")
     if decision.state == "local":
         return hosted_destination(service)
     context: dict[str, object] = {
@@ -2184,7 +2186,7 @@ def cancel_hosted_draft(
         not owns_payment_customer(payment, request.user)
         or payment.extra.get("service") != service.pk
         or invoice.extra.get("service") != service.pk
-        or not hosted_checkout.authority(service).available
+        or not hosted_checkout.authority(service, financial=True).available
         or payment.is_under_settlement_review
     ):
         raise Http404

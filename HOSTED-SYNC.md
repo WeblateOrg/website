@@ -1124,8 +1124,19 @@ checkout and release in every payment state. Investigate the original
 payment and its repeat history. Preserve the tag and keep the reservation
 locked during reconciliation. Recovery can still revoke administrators.
 
+Service listings, checkout pages and payment and invoice previews show
+advisory availability. They skip the shared payment alias scan, so an
+action can still appear after an alias has been written. The website
+checks the destination and verified merge sources on submission, including
+changes without a charge, and checks again at payment creation, initiation
+and settlement. An alias discovered at settlement leaves the accepted
+payment for review without granting coverage. Activation and both release
+checks also scan for aliases.
+
 Both systems check the shared payments database for unusual tags using
-the same candidate predicate. Before adding an index, measure execution
+the same candidate predicate. Either system can write a new tag, so never
+cache a negative result across financial operations. The scan can slow
+checkout submissions. Before adding an index, measure execution
 time and buffers read on a production-sized staging copy with representative
 payment metadata. No schema change is required for alias detection.
 
