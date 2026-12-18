@@ -1077,6 +1077,20 @@ The original is retained as `previous_discount_approval`. A changed payer,
 plan, service or unrelated subscription requires separate review. Never edit
 historical payments or prices to make a review pass.
 
+### Unpaid reservations and expiration
+
+Keep sending the signed reservation when a trial or Libre workspace expires.
+A transition to `terminated` on the same plan preserves eligibility for a
+first purchase, including a draft or transfer already in progress. A workspace
+activated while terminated can also purchase while it remains terminated.
+The original activation evidence stays unchanged. Repeating activation
+does not refresh that evidence.
+
+Verify the workspace, customer, service, billing and reservation still match,
+payment mode is local and there is no new commercial history or competing
+obligation. A changed plan, missing reservation or deleted workspace blocks
+checkout. Investigate the discrepancy before collecting payment.
+
 ### Payment ownership, recovery and pause
 
 Website invoices and their payments carry `hosted_checkout: true`,
@@ -1093,6 +1107,20 @@ or resume the existing payment. A successful settlement commits once,
 then queues publication. A receiver outage cannot undo that settlement.
 Inspect the publication and use the retry procedure above. Do not create
 another payment because delivery failed.
+
+If coverage expires or a prepaid plan changes while a renewal is in flight,
+the current entitlement may still be awaiting publication, acknowledgement
+or an updated Hosted snapshot. A matching accepted payment retains
+`details["hosted_checkout_retry"] = "entitlement_sync"`. It grants no new
+coverage while waiting. The website schedules reconciliation after commit
+and `process_payments` retries settlement automatically.
+
+Check the publication revision, acknowledgement and signed workspace
+snapshot. Allow normal delivery retries to run. For a failed publication,
+correct the cause and use the existing `--retry-failed` procedure. Once the
+states agree, verify that the next payment worker run clears the retry marker,
+processes the original payment once and publishes the purchased dates.
+Keep the original invoice and payment intact throughout recovery.
 
 For late or inconsistent receipts, inspect accepted payments with
 `details["hosted_checkout_review"]` and compare the payment, original and

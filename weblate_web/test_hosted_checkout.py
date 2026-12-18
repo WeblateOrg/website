@@ -10,6 +10,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.contrib.messages import get_messages
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -114,12 +115,15 @@ class HostedCheckoutTest(ReconstructionTestCase):
         self.assertFalse(payment.hosted_payment_blocked)
         return payment
 
-    def settle(self, payment):
+    def accept(self, payment):
         payment.paid_invoice = payment.draft_invoice.duplicate(
             kind=InvoiceKind.INVOICE, prepaid=True
         )
         payment.state = Payment.ACCEPTED
         payment.save()
+
+    def settle(self, payment):
+        self.accept(payment)
         with self.captureOnCommitCallbacks(execute=True):
             process_payment(payment)
             process_payment(payment)
@@ -147,6 +151,196 @@ class HostedCheckoutTest(ReconstructionTestCase):
         call_command("cleanup_services", "--delete", stdout=StringIO())
         self.service.refresh_from_db()
         self.assertTrue(authority(self.service).available)
+
+    def expire_reservation(self):
+        self.snapshot.update(state="terminated", paid=False)
+        self.service.hosted_snapshot_at = timezone.now()
+        self.service.save(update_fields=["hosted_snapshot", "hosted_snapshot_at"])
+
+    def test_initially_terminated_purchase(self):
+        self.row.update(state="terminated", paid=False)
+        self.snapshot.update(state="terminated", paid=False)
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.activate(), "activated")
+        self.enable()
+        self.assertEqual(self.settle(self.buy(self.year)).package, self.year)
+
+    def test_expired_trial_purchase(self):
+        self.reserve()
+        self.expire_reservation()
+        self.assertEqual(self.activate(), "already_activated")
+        self.assertEqual(
+            HostedCheckoutActivation.objects.get().evidence["state"], "trial"
+        )
+        self.assertEqual(self.settle(self.buy(self.year)).package, self.year)
+
+    def test_trial_expires_during_checkout(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        self.expire_reservation()
+        self.assertFalse(payment.hosted_payment_blocked)
+        self.assertEqual(self.buy(self.package), payment)
+        self.assertEqual(self.settle(payment).package, self.package)
+
+    def test_trial_expires_during_pending_payment(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        payment.state = Payment.PENDING
+        payment.save()
+        self.expire_reservation()
+        self.assertFalse(Subscription.objects.exists())
+        self.assertEqual(self.settle(payment).package, self.package)
+
+    def test_expired_libre_requires_unchanged_plan_and_history(self):
+        self.reserve(libre=True)
+        self.expire_reservation()
+        self.assertTrue(authority(self.service).available)
+        self.snapshot["plan"] = "40k"
+        self.assertFalse(authority(self.service).available)
+        self.snapshot["plan"] = "libre"
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": 42},
+        )
+        self.assertFalse(authority(self.service).available)
+
+    def test_renewal_waits_for_expiry_reconciliation(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.package))
+        publication = self.acknowledge()
+        renewal = self.buy(self.year)
+        self.accept(renewal)
+        later = sub.expires + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=later):
+            with self.captureOnCommitCallbacks(execute=True):
+                process_payment(renewal)
+            publication.refresh_from_db()
+            self.assertEqual(publication.desired["state"], "expired")
+            self.assertEqual(publication.status, "pending")
+            with patch(
+                "weblate_web.hosted_entitlements.send_snapshot",
+                return_value=Outcome("retry", "timeout"),
+            ):
+                deliver(self.service.pk, 42)
+            call_command("process_payments")
+            renewal.refresh_from_db()
+            self.assertEqual(renewal.state, Payment.ACCEPTED)
+            self.assertNotIn("hosted_checkout_review", renewal.details)
+            self.assertEqual(
+                renewal.details["hosted_checkout_retry"], "entitlement_sync"
+            )
+            self.assertEqual(Subscription.objects.get().expires, sub.expires)
+            publication.refresh_from_db()
+            publication.next_attempt = later
+            publication.save()
+            with patch(
+                "weblate_web.hosted_entitlements.send_snapshot",
+                return_value=Outcome("acknowledged", "applied"),
+            ):
+                deliver(self.service.pk, 42)
+            with self.captureOnCommitCallbacks(execute=True):
+                call_command("process_payments")
+                process_payment(renewal)
+            renewal.refresh_from_db()
+            self.assertEqual(renewal.state, Payment.PROCESSED)
+            self.assertNotIn("hosted_checkout_retry", renewal.details)
+            self.assertEqual(renewal.start, timezone.localdate(sub.expires))
+            self.assertEqual(
+                Subscription.objects.get().expires, sub.expires + get_period_delta("y")
+            )
+            publication.refresh_from_db()
+            self.assertEqual(publication.desired["state"], "active")
+
+    def test_failed_publication_waits_until_acknowledged(self):
+        self.reserve()
+        self.settle(self.buy(self.package))
+        publication = self.acknowledge()
+        renewal = self.buy(self.year)
+        renewal.backend = "fio-bank"
+        self.accept(renewal)
+        publication.status = "failed"
+        publication.save()
+        response = self.client.get(reverse("payment-complete", args=[renewal.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(
+            "Your payment was received and is awaiting processing.",
+            [str(message) for message in get_messages(response.wsgi_request)],
+        )
+        publication.status = "acknowledged"
+        publication.acknowledged_revision = publication.revision - 1
+        publication.save()
+        call_command("process_payments")
+        renewal.refresh_from_db()
+        self.assertEqual(renewal.state, Payment.ACCEPTED)
+        self.assertIn("hosted_checkout_retry", renewal.details)
+        self.acknowledge()
+        call_command("process_payments")
+        renewal.refresh_from_db()
+        self.assertEqual(renewal.state, Payment.PROCESSED)
+
+    def test_conflict_after_retry_requires_review(self):
+        self.reserve()
+        self.settle(self.buy(self.package))
+        publication = self.acknowledge()
+        renewal = self.buy(self.year)
+        self.accept(renewal)
+        publication.status = "pending"
+        publication.save()
+        process_payment(renewal)
+        renewal.refresh_from_db()
+        self.assertIn("hosted_checkout_retry", renewal.details)
+        publication.status = "conflict"
+        publication.save()
+        process_payment(renewal)
+        self.acknowledge()
+        call_command("process_payments")
+        renewal.refresh_from_db()
+        self.assertEqual(renewal.state, Payment.ACCEPTED)
+        self.assertNotIn("hosted_checkout_retry", renewal.details)
+        self.assertIn("hosted_checkout_review", renewal.details)
+
+    def test_pending_publication_does_not_hide_conflicts(self):
+        self.reserve()
+        self.settle(self.buy(self.package))
+        publication = self.acknowledge()
+        renewal = self.buy(self.year)
+        self.accept(renewal)
+        publication.status = "pending"
+        publication.save()
+        renewal.amount += 1
+        renewal.save()
+        process_payment(renewal)
+        renewal.refresh_from_db()
+        self.assertIn("hosted_checkout_review", renewal.details)
+        self.assertNotIn("hosted_checkout_retry", renewal.details)
+
+    def test_renewal_waits_for_scheduled_plan_snapshot(self):
+        self.reserve()
+        sub = self.settle(self.buy(self.package))
+        self.acknowledge()
+        smaller = Package.objects.create(
+            name="hosted:10k-m", price=40, category=ServiceCategory.SHARED
+        )
+        self.settle(self.buy(smaller))
+        self.acknowledge()
+        renewal = self.buy(smaller)
+        self.accept(renewal)
+        with patch(
+            "django.utils.timezone.now", return_value=sub.expires + timedelta(hours=1)
+        ):
+            publication = self.acknowledge()
+            self.snapshot["plan"] = "40k"
+            self.service.save(update_fields=["hosted_snapshot"])
+            process_payment(renewal)
+            renewal.refresh_from_db()
+            self.assertIn("hosted_checkout_retry", renewal.details)
+            self.snapshot["plan"] = publication.desired["plan"]
+            self.service.save(update_fields=["hosted_snapshot"])
+            call_command("process_payments")
+            renewal.refresh_from_db()
+            self.assertEqual(renewal.state, Payment.PROCESSED)
 
     def test_trial(self):
         self.reserve()

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -33,6 +33,7 @@ from weblate_web.models import (
     ExternalSyncState,
     HostedCheckoutActivation,
     HostedEntitlementPublication,
+    HostedReconstruction,
     Package,
     Service,
     ServiceKind,
@@ -109,61 +110,125 @@ def activated_authority(
     ):
         return Authority("paused")
     if publication:
-        return external_authority(service, publication)
-    reserved = (
-        snapshot.get("payment_mode") == "local"
-        and snapshot.get("website_checkout_service") == service.pk
-        and activation.evidence.get("first_purchase") is True
-    )
-    if (
-        reserved
-        and snapshot.get("state") == activation.evidence.get("state")
-        and snapshot.get("plan") == activation.evidence.get("plan")
-        and not Subscription.objects.filter(service=service).exists()
-    ):
+        return external_authority(service, publication, settling=settling)
+    if first_purchase_reserved(service, activation):
         return Authority("reserved")
     return waiting
 
 
-def external_authority(
-    service: Service, publication: HostedEntitlementPublication
-) -> Authority:
+def first_purchase_reserved(
+    service: Service, activation: HostedCheckoutActivation
+) -> bool:
+    """Expiration does not release a signed reservation or rewrite its evidence."""
     snapshot = service.hosted_snapshot
-    mode = snapshot.get("payment_mode")
+    evidence = activation.evidence
+    state = evidence.get("state")
+    if state not in {"trial", "terminated"} and not (
+        state == "active" and evidence.get("plan") in {"libre", "libre-2-5m"}
+    ):
+        return False
+    return (
+        evidence.get("first_purchase") is True
+        and snapshot.get("payment_mode") == "local"
+        and snapshot.get("website_checkout_service") == service.pk
+        and snapshot.get("state") in {state, "terminated"}
+        and snapshot.get("plan") == evidence.get("plan")
+        and not Subscription.objects.filter(service=service).exists()
+        and not HostedReconstruction.objects.filter(service=service).exists()
+        and not Payment.objects.filter(
+            extra__billing__in=[activation.billing, str(activation.billing)],
+            state=Payment.PROCESSED,
+        ).exists()
+    )
+
+
+def external_authority(
+    service: Service, publication: HostedEntitlementPublication, *, settling: bool
+) -> Authority:
     invalid = Authority("inconsistent")
     waiting = Authority("transitioning")
-    if publication.service_id != service.pk or publication.status == "conflict":
-        return invalid
     if (
-        mode != "external"
-        or publication.status != "acknowledged"
-        or publication.acknowledged_revision != publication.revision
+        publication.service_id != service.pk
+        or publication.status == "conflict"
+        or not hosted_id(publication.desired.get("subscription"))
+    ):
+        return invalid
+    acknowledged = (
+        publication.status == "acknowledged"
+        and publication.acknowledged_revision == publication.revision
+    )
+    if service.hosted_snapshot.get("payment_mode") != "external" or (
+        not acknowledged and not settling
     ):
         return waiting
-    if not hosted_id(publication.desired.get("subscription")):
-        return invalid
-    current = calculate_entitlement(service, timezone.now(), publication)
-    if (
-        not isinstance(current, Entitlement)
-        or current.snapshot() != publication.desired
-        or current.plan != snapshot.get("plan")
-        or snapshot.get("state")
-        not in {
-            "active": {"active"},
-            "expired": {"active", "terminated"},
-            "terminated": {"terminated"},
-        }[current.state]
-    ):
+    now = timezone.now()
+    current = calculate_entitlement(service, now, publication)
+    if not isinstance(current, Entitlement):
         return invalid
     sub = service.shared_subscriptions.filter(pk=current.subscription).first()
     if (
         not sub
         or service.shared_subscriptions.exclude(pk=sub.pk)
-        .filter(enabled=True, expires__gt=timezone.now())
+        .filter(enabled=True, expires__gt=now)
         .exists()
     ):
         return invalid
-    return Authority("external", sub)
+    if (
+        acknowledged
+        and publication.desired == current.snapshot()
+        and snapshot_matches(service, current)
+    ):
+        return Authority("external", sub)
+    return (
+        Authority("reconciling", sub)
+        if settling and reconciling(service, publication, current, sub, now)
+        else invalid
+    )
+
+
+def snapshot_matches(service: Service, entitlement: Entitlement) -> bool:
+    states = {
+        "active": {"active"},
+        "expired": {"active", "terminated"},
+        "terminated": {"terminated"},
+    }
+    return (
+        service.hosted_snapshot.get("plan") == entitlement.plan
+        and service.hosted_snapshot.get("state") in states[entitlement.state]
+    )
+
+
+def reconciling(
+    service: Service,
+    publication: HostedEntitlementPublication,
+    current: Entitlement,
+    sub: Subscription,
+    now: datetime,
+) -> bool:
+    """Only allow lag explained by the same subscription's purchased periods."""
+    if (
+        publication.status not in {"acknowledged", "pending", "failed"}
+        or (publication.acknowledged_revision or 0) > publication.revision
+    ):
+        return False
+    possible = [current]
+    if current.state == "expired":
+        possible.append(replace(current, state="active"))
+    previous = (
+        sub.hostedplanperiod_set.filter(until__lte=now).order_by("-until").first()
+    )
+    if previous and sub.enabled:
+        possible.append(
+            replace(
+                current,
+                plan=PACKAGE_HOSTED_PLANS[previous.package.name],
+                state="active",
+                paid_until=previous.until,
+            )
+        )
+    return any(item.snapshot() == publication.desired for item in possible) and any(
+        snapshot_matches(service, item) for item in possible
+    )
 
 
 @dataclass(frozen=True)
@@ -440,14 +505,20 @@ def invoice_service(invoice: Invoice, *, lock: bool) -> Service:
     return service
 
 
-def validate_invoice(
-    invoice: Invoice, *, settling: bool = False, lock: bool = True
-) -> Service:
+def validate_invoice(invoice: Invoice, *, lock: bool = True) -> Service:
     service = invoice_service(invoice, lock=lock)
+    check_invoice(invoice, service, authority(service), settling=False)
+    return service
+
+
+def check_invoice(
+    invoice: Invoice, service: Service, decision: Authority, *, settling: bool
+) -> None:
     extra = invoice.extra
-    decision = authority(service, settling=settling)
     sub = decision.subscription
-    if not decision.available or baseline(sub) != extra.get("hosted_baseline"):
+    if not decision.available and not (settling and decision.state == "reconciling"):
+        raise ValueError
+    if baseline(sub) != extra.get("hosted_baseline"):
         raise ValueError
     items = list(invoice.invoiceitem_set.select_related("package")[:2])
     if len(items) != 1:
@@ -518,11 +589,16 @@ def validate_invoice(
             or start + get_period_delta(package.get_repeat()) <= timezone.now()
         ):
             raise ValueError
-    return service
+
+
+class PendingEntitlement(Exception):
+    """The accepted payment is valid but must wait for synchronization."""
 
 
 @transaction.atomic
-def valid_payment(payment: Payment, *, settling: bool = False) -> bool:
+def valid_payment(
+    payment: Payment, *, settling: bool = False, lock: bool = True
+) -> bool:
     invoice = payment.draft_invoice
     if payment.is_under_settlement_review or payment.details.get(
         "hosted_checkout_review"
@@ -537,11 +613,11 @@ def valid_payment(payment: Payment, *, settling: bool = False) -> bool:
     ):
         return False
     try:
-        service = validate_invoice(invoice, settling=settling)
+        service = invoice_service(invoice, lock=lock)
+        decision = authority(service, settling=settling)
+        check_invoice(invoice, service, decision, settling=settling)
         _, current = obligations(service)
-        if current != payment:
-            return False
-        if not all(
+        if current != payment or not all(
             matches_document(document, payment, invoice)
             for document in (invoice, payment.paid_invoice)
             if document
@@ -549,13 +625,16 @@ def valid_payment(payment: Payment, *, settling: bool = False) -> bool:
             return False
     except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError):
         return False
-    return all(
+    matched = all(
         type(payment.extra.get(key)) is type(value) and payment.extra.get(key) == value
         for key, value in invoice.extra.items()
     ) and all(
         payment.extra.get(key) == invoice.extra.get(key)
         for key in ("subscription", "subscription_upgrade", "package", "start_date")
     )
+    if matched and decision.state == "reconciling":
+        raise PendingEntitlement
+    return matched
 
 
 def targets_activation(payment: Payment) -> bool:

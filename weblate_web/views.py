@@ -526,6 +526,11 @@ class PaymentView(FormView, PaymentObjectMixin):
                     self.request,
                     gettext("Your payment was received and requires manual review."),
                 )
+            elif self.object.state == Payment.ACCEPTED:
+                messages.info(
+                    self.request,
+                    gettext("Your payment was received and is awaiting processing."),
+                )
             elif self.object.state == Payment.PROCESSED:
                 messages.success(
                     self.request, gettext("Thank you for your subscription.")
@@ -2116,27 +2121,43 @@ def cancel_hosted_draft(
     request: AuthenticatedHttpRequest, billing: int
 ) -> HttpResponse:
     """Release an abandoned draft before it has contacted a provider."""
+    # Match the backend's invoice → payment → service lock order. Recheck
+    # the draft link and eligibility after any concurrent initiation finishes.
     try:
-        payment = get_object_or_404(
-            Payment.objects.select_for_update(),
+        draft = get_object_or_404(
+            Payment,
             pk=request.POST["cancel_draft"],
-            state=Payment.NEW,
-            backend="",
-            paid_invoice=None,
-            draft_invoice__kind=InvoiceKind.DRAFT,
+            customer__owners=request.user,
             extra__hosted_checkout=True,
             extra__hosted_billing=billing,
-            customer__owners=request.user,
         )
     except ValidationError as error:
         raise Http404 from error
+    invoice = get_object_or_404(
+        Invoice.objects.select_for_update(),
+        pk=draft.draft_invoice_id,
+        kind=InvoiceKind.DRAFT,
+    )
+    payment = get_object_or_404(
+        Payment.objects.select_for_update(),
+        pk=draft.pk,
+        draft_invoice=invoice,
+        state=Payment.NEW,
+        backend="",
+        paid_invoice=None,
+        customer_id=invoice.customer_id,
+        extra__hosted_checkout=True,
+        extra__hosted_billing=billing,
+    )
     service = get_object_or_404(
         Service.objects.select_for_update(),
         hosted_billing=billing,
         customer=payment.customer,
     )
     if (
-        payment.extra.get("service") != service.pk
+        not owns_payment_customer(payment, request.user)
+        or payment.extra.get("service") != service.pk
+        or invoice.extra.get("service") != service.pk
         or not hosted_checkout.authority(service).available
         or payment.is_under_settlement_review
     ):

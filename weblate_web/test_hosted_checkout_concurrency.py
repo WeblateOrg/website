@@ -1,0 +1,195 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.contrib.auth.models import User
+from django.db import connection, connections
+from django.test import (
+    Client,
+    TransactionTestCase,
+    override_settings,
+    skipUnlessDBFeature,
+)
+from django.urls import reverse
+from django.utils import timezone
+
+from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_checkout import checkout_invoice, offers
+from weblate_web.invoices.models import InvoiceKind
+from weblate_web.models import (
+    HostedCheckoutActivation,
+    Package,
+    Service,
+    Subscription,
+    process_payment,
+)
+from weblate_web.payments.backends import DebugPending
+from weblate_web.payments.models import Customer, Payment
+from weblate_web.utils import HOSTED_ORIGIN
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+@override_settings(LANGUAGE_CODE="en")
+@skipUnlessDBFeature("has_select_for_update")
+class HostedCheckoutConcurrencyTest(TransactionTestCase):
+    def setUp(self) -> None:
+        user = User.objects.create_user(username="owner")
+        customer = Customer.objects.create(
+            user_id=-1,
+            origin=HOSTED_ORIGIN,
+            name="Owner",
+            address="Street",
+            city="Boston",
+            country="US",
+            postcode="02101",
+        )
+        customer.owners.add(user)
+        self.clients = [Client(), Client()]
+        for client in self.clients:
+            client.force_login(user)
+        service = Service.objects.create(customer=customer, hosted_billing=42)
+        workspace = uuid4()
+        service.hosted_snapshot = {
+            "workspace_id": str(workspace),
+            "website_checkout_service": service.pk,
+            "state": "trial",
+            "plan": "40k",
+            "payment_mode": "local",
+        }
+        service.hosted_snapshot_at = timezone.now()
+        service.save()
+        HostedCheckoutActivation.objects.create(
+            service=service,
+            billing=42,
+            workspace_id=workspace,
+            customer_id=customer.pk,
+            evidence={"state": "trial", "plan": "40k", "first_purchase": True},
+            reason="test",
+        )
+        pairs = {(service.pk, 42)}
+        self.enterContext(
+            self.settings(
+                PAYMENT_DEBUG=True,
+                HOSTED_CHECKOUT_ENABLED=True,
+                HOSTED_CHECKOUT_ALLOWLIST=pairs,
+                HOSTED_ENTITLEMENTS_ENABLED=True,
+                HOSTED_ENTITLEMENTS_ALLOWLIST=pairs,
+            )
+        )
+        Package.objects.create(name="community", price=0)
+        Package.objects.create(
+            name="hosted:40k-m", price=70, category=ServiceCategory.SHARED
+        )
+        self.service = service
+        self.url = reverse("subscription-hosted", args=[42])
+
+    def prepare(self, kind: InvoiceKind = InvoiceKind.DRAFT) -> None:
+        self.invoice = checkout_invoice(self.service, None, offers(None)[0], kind=kind)
+        self.payment = self.invoice.create_payment()
+
+    def race(
+        self,
+        first: Callable[[Client], int | None],
+        second: Callable[[Client], int | None],
+    ) -> list[int | None]:
+        barrier = Barrier(2, timeout=15)
+
+        def run(action, client):
+            # Rendezvous immediately before each transaction takes its first lock.
+            first_lock = ""
+
+            def synchronize(execute, sql, params, many, context):
+                nonlocal first_lock
+                if not first_lock and "FOR UPDATE" in sql:
+                    first_lock = sql
+                    barrier.wait()
+                return execute(sql, params, many, context)
+
+            try:
+                with connection.execute_wrapper(synchronize):
+                    result = action(client)
+                # The worker returns None. Browser requests return an HTTP status.
+                table = "payments_payment" if result is None else "invoices_invoice"
+                self.assertIn(table, first_lock)
+                return result
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run, (first, second), self.clients))
+        self.payment.refresh_from_db()
+        return results
+
+    def initiate(self, client: Client) -> int:
+        return client.post(
+            self.payment.get_absolute_url(), {"method": "pending"}
+        ).status_code
+
+    def cancel(self, client: Client) -> int:
+        return client.post(self.url, {"cancel_draft": self.payment.pk}).status_code
+
+    def settle(self, _client: Client) -> None:
+        process_payment(self.payment)
+
+    def accept(self) -> None:
+        self.payment.state = Payment.ACCEPTED
+        invoice = self.invoice
+        self.payment.paid_invoice = (
+            invoice.duplicate(kind=InvoiceKind.INVOICE, prepaid=True)
+            if invoice.kind == InvoiceKind.DRAFT
+            else invoice
+        )
+        self.payment.save()
+
+    def test_initiate_or_cancel(self):
+        self.prepare()
+        initiated, cancelled = self.race(self.initiate, self.cancel)
+        self.assertEqual(initiated, 302)
+        self.assertIn(self.payment.state, {Payment.CANCELLED, Payment.PENDING})
+        self.assertEqual(
+            cancelled, 302 if self.payment.state == Payment.CANCELLED else 404
+        )
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_duplicate_initiation(self):
+        self.prepare()
+        with patch.object(
+            DebugPending, "perform", autospec=True, side_effect=DebugPending.perform
+        ) as perform:
+            self.assertEqual(self.race(self.initiate, self.initiate), [302, 302])
+        perform.assert_called_once()
+        self.assertEqual(self.payment.state, Payment.PENDING)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_duplicate_settlement(self):
+        self.prepare()
+        self.accept()
+        self.race(self.settle, self.settle)
+        self.assertEqual(self.payment.state, Payment.PROCESSED)
+        self.assertEqual(Subscription.objects.get().payment, self.payment)
+
+    def test_cancel_during_settlement(self):
+        self.prepare()
+        self.accept()
+        cancelled, _ = self.race(self.cancel, self.settle)
+        self.assertEqual(cancelled, 404)
+        self.assertEqual(Subscription.objects.get().payment, self.payment)
+
+    def test_resume_during_settlement(self):
+        self.prepare(InvoiceKind.INVOICE)
+        self.accept()
+        url = reverse("invoice-pay", args=[self.payment.draft_invoice_id])
+        result, _ = self.race(lambda client: client.post(url).status_code, self.settle)
+        self.assertIn(result, {302, 404})
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(Subscription.objects.get().payment, self.payment)
