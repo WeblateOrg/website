@@ -19,6 +19,11 @@ from django.utils.crypto import salted_hmac
 from django.utils.translation import gettext_lazy as _
 
 from weblate_web.categories import ServiceCategory
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    has_billing_alias,
+    reconstructed_billings,
+)
 from weblate_web.hosted_entitlements import Entitlement, calculate_entitlement, enabled
 from weblate_web.hosted_obligations import renewal_obligations
 from weblate_web.hosted_reconciliation import unpaid_invoices
@@ -99,9 +104,8 @@ def activated_authority(
         not billing
         or not service.hosted_snapshot_at
         or snapshot.get("historical_migration")
+        or not activation.matches(service)
     ):
-        return invalid
-    if not activation.matches(service):
         return invalid
     if not settling and not (
         settings.HOSTED_CHECKOUT_ENABLED
@@ -109,11 +113,26 @@ def activated_authority(
         and enabled(service.pk, billing)
     ):
         return Authority("paused")
+    if billing_conflict(service, billing):
+        return invalid
     if publication:
         return external_authority(service, publication, settling=settling)
     if first_purchase_reserved(service, activation):
         return Authority("reserved")
     return waiting
+
+
+def billing_conflict(service: Service, billing: int) -> bool:
+    record = HostedReconstruction.objects.filter(
+        Q(service=service) | Q(billing=billing)
+    ).first()
+    try:
+        billings = (
+            reconstructed_billings(service, billing, record) if record else {billing}
+        )
+    except HostedAssociationConflict:
+        return True
+    return has_billing_alias(billings)
 
 
 def first_purchase_reserved(

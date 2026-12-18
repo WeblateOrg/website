@@ -1115,6 +1115,20 @@ payment mode is local and there is no new commercial history or competing
 obligation. A changed plan, missing reservation or deleted workspace blocks
 checkout. Investigate the discrepancy before collecting payment.
 
+### Historical billing aliases
+
+A legacy payment tagged `"042"` identifies billing 42 even without a
+service or invoice link. Leading zeroes and Unicode decimal digits can
+also identify a verified merge source. Such tags block activation,
+checkout and release in every payment state. Investigate the original
+payment and its repeat history. Preserve the tag and keep the reservation
+locked during reconciliation. Recovery can still revoke administrators.
+
+Both systems check the shared payments database for unusual tags using
+the same candidate predicate. Before adding an index, measure execution
+time and buffers read on a production-sized staging copy with representative
+payment metadata. No schema change is required for alias detection.
+
 ### Release an abandoned reservation before activation
 
 Remove the pair from both website allowlists on every worker. Check that

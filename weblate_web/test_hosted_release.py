@@ -309,6 +309,28 @@ class ReleaseTest(TestCase):
             self.blocked()
             payment.delete()
 
+    def test_other_linked_billing_alias(self):
+        Service.objects.create(customer=self.service.customer, hosted_billing=43)
+        Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PENDING,
+            extra={"billing": "043"},
+        )
+        self.assertEqual(self.preflight().status_code, 200)
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_legacy_billing_alias(self):
+        payment = Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": "042"},
+        )
+        self.blocked()
+        payment.refresh_from_db()
+        self.assertEqual(payment.extra, {"billing": "042"})
+
     def test_open_documents(self):
         for kind in InvoiceKind:
             invoice = Invoice.objects.create(
@@ -759,6 +781,34 @@ class MergedReleaseTest(ReconstructionTestCase):
         for change in changes:
             HostedReconstruction.objects.update(evidence={**record.evidence, **change})
             self.assert_release(409)
+
+    def test_merged_alias_blocks_release_and_allows_recovery(self):
+        self.merge()
+        self.prepare()
+        self.assertEqual(
+            signed(self.client, {"check_checkout_release": self.check}).status_code, 200
+        )
+        other = post_snapshot(self.client, billing=44).json()["customer_id"]
+        alias = Payment.objects.create(
+            customer_id=other,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": "０41"},
+        )
+        Payment.objects.create(
+            customer_id=other,
+            amount=70,
+            state=Payment.PENDING,
+            repeat=alias,
+            extra={"billing": 43},
+        )
+        self.assert_release(409)
+        self.release["snapshot"]["administrators"] = []
+        response = signed(self.client, recovery(self.release))
+        self.assertEqual(response.json()["outcome"], "rejected")
+        self.assertFalse(self.service.hosted_administrators.exists())
+        alias.refresh_from_db()
+        self.assertEqual(alias.extra, {"billing": "０41"})
 
     def test_source_obligation_recovery(self):
         self.merge()

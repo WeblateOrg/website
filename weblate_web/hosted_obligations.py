@@ -14,7 +14,7 @@ from django.db.models import CharField, Func, Prefetch, Q
 from django.db.models.lookups import Exact
 
 from weblate_web.categories import ServiceCategory
-from weblate_web.hosted_association import MIGRATION_CATEGORIES
+from weblate_web.hosted_association import MIGRATION_CATEGORIES, billing_alias
 from weblate_web.hosted_reconciliation import unpaid_invoices
 from weblate_web.invoices.models import Invoice, InvoiceKind, QuoteStatus
 from weblate_web.models import Package, Service, ServiceKind, Subscription
@@ -161,7 +161,12 @@ class CustomerLinks:
         return self.metadata(invoice.extra, invoice)
 
     def payment(self, payment: Payment) -> set[Target]:
-        targets = self.metadata(payment.extra, payment.draft_invoice)
+        # Attribute a legacy obligation to another known billing on this payer.
+        # Unknown IDs and conflicting service or invoice links still require review.
+        extra = payment.extra
+        if isinstance(extra, dict) and (billing := billing_alias(extra.get("billing"))):
+            extra = {**extra, "billing": billing}
+        targets = self.metadata(extra, payment.draft_invoice)
         targets.update(self.payments[payment.pk])
         if payment.repeat_id:
             targets.update(self.payments[payment.repeat_id])

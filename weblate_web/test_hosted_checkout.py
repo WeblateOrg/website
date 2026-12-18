@@ -20,6 +20,7 @@ from django.utils.translation import override
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.crm.renewals import reconcile_renewal_follow_ups
+from weblate_web.hosted_association import billing_alias, payment_billing_id
 from weblate_web.hosted_checkout import authority, renewal_invoice
 from weblate_web.hosted_entitlements import Outcome, deliver, refresh
 from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
@@ -35,13 +36,13 @@ from weblate_web.models import (
     get_period_delta,
     process_payment,
 )
-from weblate_web.payments.backends import FioBank
+from weblate_web.payments.backends import FioBank, PaymentMethodUnavailable
 from weblate_web.payments.models import CustomerFollowUp, Payment
 from weblate_web.test_hosted_reconstruction import ReconstructionTestCase
 from weblate_web.test_hosted_services import post_snapshot
 
 
-class HostedCheckoutTest(ReconstructionTestCase):
+class CheckoutTestCase(ReconstructionTestCase):
     def setUp(self):
         super().setUp()
         self.enterContext(override("en"))
@@ -143,6 +144,101 @@ class HostedCheckoutTest(ReconstructionTestCase):
         self.service.save(update_fields=["hosted_snapshot"])
         return publication
 
+
+class BillingAliasTest(CheckoutTestCase):
+    def test_payment_billing_id(self):
+        for tag in (42, "42", "042", "0000000042", "４２", "٠4٢"):
+            self.assertEqual(payment_billing_id(tag), 42)
+            self.assertEqual(billing_alias(tag), None if tag in {42, "42"} else 42)
+        for invalid in (
+            None,
+            True,
+            0,
+            -1,
+            42.0,
+            " 42",
+            "+42",
+            "42.0",
+            "²",
+            2**31,
+            "00000000042",
+        ):
+            self.assertIsNone(payment_billing_id(invalid))
+        self.assertEqual(billing_alias("٠" * 5000 + "42"), 42)
+        self.assertIsNone(billing_alias("10000000042"))
+
+    def test_legacy_payment_after_activation(self):
+        self.reserve()
+        version = self.client.get(self.url).context["version"]
+        for state in (Payment.PENDING, Payment.ACCEPTED):
+            with self.subTest(state=state):
+                legacy = Payment.objects.create(
+                    customer=self.customer,
+                    amount=70,
+                    state=state,
+                    extra={"billing": "042"},
+                )
+                response = self.client.post(
+                    self.url, {"plan": self.package.name, "version": version}
+                )
+                self.assertContains(response, "temporarily unavailable")
+                self.assertFalse(Invoice.objects.exists())
+                self.assertEqual(Payment.objects.count(), 1)
+                legacy.refresh_from_db()
+                self.assertEqual(legacy.extra, {"billing": "042"})
+                self.assertEqual(legacy.state, state)
+                legacy.delete()
+
+    def test_alias_before_initiation(self):
+        self.reserve()
+        payment = self.buy(self.package)
+        other = post_snapshot(self.client, billing=43).json()["customer_id"]
+        legacy = Payment.objects.create(
+            customer_id=other,
+            amount=70,
+            state=Payment.PENDING,
+            extra={"billing": "043"},
+        )
+        self.assertFalse(payment.hosted_payment_blocked)
+        for tag in ("042", "４２", "٠4٢", "٠" * 5000 + "42"):
+            legacy.extra = {"billing": tag}
+            legacy.save(update_fields=["extra"])
+            self.assertTrue(payment.hosted_payment_blocked)
+            with self.assertRaises(PaymentMethodUnavailable):
+                FioBank(payment).initiate(None, "", "")
+            legacy.refresh_from_db()
+            self.assertEqual(legacy.extra, {"billing": tag})
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.NEW)
+        self.assertFalse(Subscription.objects.exists())
+
+    def test_merged_alias(self):
+        self.merge()
+        self.execute("--apply")
+        alias = Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": "041"},
+        )
+        with self.assertRaises(CommandError):
+            self.activate()
+        self.assertFalse(HostedCheckoutActivation.objects.exists())
+        alias.delete()
+        self.assertEqual(self.activate(), "activated")
+        self.enable()
+        self.acknowledge()
+        payment = self.buy(self.year)
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.ACCEPTED,
+            extra={"billing": "040"},
+        )
+        self.assertTrue(payment.hosted_payment_blocked)
+
+
+class HostedCheckoutTest(CheckoutTestCase):
     def test_cleanup_preserves_reservation(self):
         self.reserve()
         Service.objects.filter(pk=self.service.pk).update(

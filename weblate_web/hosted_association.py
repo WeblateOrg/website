@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
+from unicodedata import decimal
 
 from django.db.models import Q
 
@@ -12,10 +13,12 @@ from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.models import Service, ServiceKind, Subscription
 from weblate_web.payments.models import Customer, Payment
-from weblate_web.utils import HOSTED_ORIGIN
+from weblate_web.utils import HOSTED_ORIGIN, hosted_id
 
 if TYPE_CHECKING:
     from uuid import UUID
+
+    from weblate_web.models import HostedReconstruction
 
 BATCH_SIZE = 400
 FAILED_ATTEMPTS = (Payment.REJECTED, Payment.CANCELLED)
@@ -55,6 +58,62 @@ class BillingConflict(HostedAssociationConflict):
             payment_id=str(first.pk),
             payment_billing=first.extra["billing"],
         )
+
+
+def payment_billing_id(value: object) -> int | None:
+    """Match Hosted historical IDs for detection only, never for authorization."""
+    if type(value) not in {int, str}:
+        return None
+    if isinstance(value, str):
+        if len(value) > 10 or not value.isdecimal():
+            return None
+        value = int(value)
+    return value if isinstance(value, int) and 0 < value < 2**31 else None
+
+
+def billing_alias(value: object) -> int | None:
+    """Identify noncanonical decimal tags for review only, never for routing."""
+    if not isinstance(value, str) or not value.isdecimal():
+        return None
+    # Long zero-padded aliases are evidence only. Bound the integer conversion.
+    if len(value) > 10 and any(map(decimal, value[:-10])):
+        return None
+    billing = payment_billing_id(value[-10:])
+    return billing if str(billing) != value else None
+
+
+def has_billing_alias(billings: set[int]) -> bool:
+    """Check every state so an aliased parent blocks even untagged repeats."""
+    # Use the same candidate predicate as Hosted, without casting arbitrary JSON.
+    candidates = Payment.objects.filter(
+        extra__billing__regex=r"^0|[^0123456789]"
+    ).order_by()
+    tags = candidates.values_list("extra__billing", flat=True)
+    return any(billing_alias(tag) in billings for tag in tags.iterator())
+
+
+def reconstructed_billings(
+    service: Service, billing: int, record: HostedReconstruction
+) -> set[int]:
+    """Validate immutable merge evidence even after subscriptions are promoted."""
+    evidence = record.evidence
+    if (
+        record.service_id != service.pk
+        or record.billing != billing
+        or not isinstance(evidence, dict)
+        or hosted_id(evidence.get("customer")) != service.customer_id
+    ):
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    sources = evidence.get("merged_billings", [])
+    if (
+        evidence.get("workspace_id") != service.hosted_snapshot.get("workspace_id")
+        or not isinstance(sources, list)
+        or any(not hosted_id(pk) or pk >= 2**31 for pk in sources)
+        or sources != sorted(set(sources))
+        or billing in sources
+    ):
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    return {billing, *sources}
 
 
 def registration_evidence(billings: list[int]) -> dict[str, str]:
