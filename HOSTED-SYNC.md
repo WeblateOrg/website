@@ -984,8 +984,11 @@ provider. The policy must guard local commercial writes, reminders and
 recurring authorization changes under the billing lock. Verify that invoice
 access, trial and Libre cleanup, paid expiry and removal checks still run.
 
-Apply website migration `0067_hosted_checkout_release` and update all website
-workers before reserving a workspace. Keep Hosted
+Apply website migrations through `0068_hosted_release_outcome` and update all
+website workers before reserving a workspace or starting releases. Existing
+release receipts become `released` decisions. Keep signed synchronization
+enabled during a checkout pause. Once recovery has recorded invalidations,
+rolling back the migration would erase that evidence. Keep Hosted
 `PAYMENT_WEBSITE_CHECKOUT_ENABLED = False` in production. On staging configure
 `PAYMENT_WEBSITE_URL` and the separate legacy `PAYMENT_REDIRECT_URL` for the
 sandbox. Enable `PAYMENT_SNAPSHOT_ENABLED`, `PAYMENT_ENTITLEMENT_ENABLED` and
@@ -1131,7 +1134,9 @@ weblate hosted_checkout status --billing 42 --format=json
 Both requests use the signed `POST /api/hosted/` snapshot endpoint and
 `weblate.hosted` salt. Hosted sends `check_checkout_release` with `billing`,
 `service_id`, `customer_id`, `workspace_id` and `reserved_at`. Only HTTP 200
-with `{"can_release": true}` allows Hosted to persist a pending release.
+with `{"can_release": true, "release_recovery": 1}` allows Hosted to persist
+a pending release. The version is an integer. If it is absent, upgrade
+the website before starting a release.
 Hosted then sends `release_checkout` with the same fields, a persistent
 UUID `release_id` and a newer complete local `snapshot` omitting
 `website_checkout_service`. The website rechecks eligibility under lock
@@ -1152,13 +1157,15 @@ The website also checks reconstructed purchases and repeat-payment
 families. A website service, subscription or invoice link alone cannot
 establish Hosted ownership of an untagged processed payment.
 
-The [Hosted #2043](https://github.com/WeblateOrg/hosted/pull/2043)
-request format stays unchanged. Preflight cannot see changes that Hosted
+With [Hosted #2043 at 70f1fd24](https://github.com/WeblateOrg/hosted/blob/70f1fd24/README.rst),
+preflight cannot see changes that Hosted
 has not synchronized. Hosted must recheck the chain and obligations before
 marking release pending and before unlocking. The website also checks the
 final snapshot's payment references, including on pending release retries.
-After deploying both sides, verify single and chained releases end to end
-and update the Hosted compatibility warning and integration tests.
+Test a named workspace with billing 40 merged into 41 and then 42.
+Confirm that an outstanding payment on 41 blocks release, reconcile it,
+then repeat preflight and release with a fresh UUID. Replay the final
+request and verify a single successful receipt and the unchanged tag on 40.
 
 Require HTTP 200 with `released: true`, the matching release UUID, billing,
 service and customer IDs and the exact accepted `snapshot_at`. Hosted must
@@ -1166,13 +1173,57 @@ revalidate this acknowledgement before unlocking. Verify `release_pending`
 is false, the timestamps agree, both systems show local authority and the
 administrator list is current.
 
-After a lost response repeat the same Hosted command with `--apply`. Hosted
-retains its release UUID. Identical retries return the receipt without
-duplicating reports. A newer complete retry can revoke administrators while
-the same release remains current. HTTP 400 indicates an invalid signed
-request. On HTTP 409 compare identities, reservation timestamps and financial
-evidence. A later reservation invalidates the old release. Keep Hosted
-locked until acknowledged and never delete receipts or clear locks by hand.
+### Recover a pending release
+
+After a timeout, lost acknowledgement or HTTP conflict, keep the Hosted
+reservation locked. Check `release_pending`, `release_id` and `release_outcome`
+against the website decision and the original reservation identity.
+Run these commands on Hosted. Preview checks local state only. Applying
+recovery can permanently invalidate a release that has not committed.
+
+```sh
+weblate hosted_checkout status --billing 42 --format json
+weblate hosted_checkout recover --billing 42 --service 123 --reason "Verify abandoned checkout" --format json
+weblate hosted_checkout recover --billing 42 --service 123 --reason "Verify abandoned checkout" --format json --apply
+```
+
+Hosted sends `resolve_checkout_release` on the same signed endpoint after a
+final release conflict or during pending synchronization. Use the original
+`reserved_at` and `release_id` and a complete local snapshot newer than the
+reservation. Unlike final release, the snapshot retains
+`website_checkout_service` equal to the service ID. HTTP 200 returns exactly
+`billing`, `service_id`, `customer_id`, `workspace_id`, `reserved_at`,
+`release_id`, the accepted `snapshot_at`, `outcome` and boolean `invalidated`.
+
+The website commits the decision and workspace update together. It can
+replace administrators during financial holds. Identical retries produce
+no duplicate reports. A newer snapshot can update the same decision while
+the generation remains current. A conflicting payload at the same timestamp
+or a superseded generation fails closed.
+
+| Website outcome | Invalidated | Operator action |
+| --- | --- | --- |
+| `released` | `false` | Verify the website marker is absent. Hosted rechecks finances before unlocking. If `release_outcome` is `confirmed`, reconcile the hold and repeat recovery with the same UUID. |
+| `rejected` | `true` | Verify Hosted cleared only the pending intent and retained the reservation. Fix the blocker before starting a new preflight and release with a fresh UUID. |
+| `activated` or `published` | `true` | Keep local checkout disabled and the marker in place. Check website activation and publication records and reconcile entitlement delivery. |
+
+A matching publication takes precedence over activation when both exist.
+Only an accepted entitlement transfers Hosted authority. On the website run
+`./manage.py reconcile_hosted_entitlements --dry-run --billing 42` and
+inspect failures before retrying with `--billing 42 --retry-failed`.
+
+If the outcome remains unknown, keep checkout paused. HTTP 400 indicates
+a malformed or invalidly signed request. On HTTP 409 compare identities,
+timestamps, generation and authority records. Restore connectivity and
+retry recovery. Neither a conflict nor a missing receipt proves rejection.
+Never delete decisions, manually clear UUIDs or edit payment tags.
+
+For a revocation test remove a Hosted administrator during recovery and
+run `weblate sync_hosted_billings 42`. Verify the acknowledged timestamp,
+workspace administrators and removal of access derived from this workspace.
+Check independent grants separately. For deletion verify the empty
+administrator list and website tombstone. Hosted retains its lock and
+must never resume checkout for a deleted workspace.
 
 ### Payment ownership, recovery and pause
 

@@ -1556,7 +1556,11 @@ class SubscriptionQuerySet(models.QuerySet["Subscription"]):
 
 
 class HostedCheckoutRelease(models.Model):
-    """Last acknowledged snapshot for one pre-activation release request."""
+    """Terminal decision and latest accepted snapshot for one release UUID."""
+
+    outcome = models.CharField(
+        max_length=9, default="released", db_default="released", editable=False
+    )
 
     release_id = models.UUIDField(primary_key=True)
     service = models.ForeignKey(Service, on_delete=models.PROTECT)
@@ -1568,6 +1572,16 @@ class HostedCheckoutRelease(models.Model):
     fingerprint = models.CharField(max_length=64)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(
+                    outcome__in=["released", "rejected", "activated", "published"]
+                ),
+                name="hosted_release_outcome",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"Hosted release {self.billing} / {self.release_id}"
