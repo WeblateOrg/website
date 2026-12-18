@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_checkout import authority
-from weblate_web.hosted_entitlements import refresh
+from weblate_web.hosted_entitlements import Outcome, reconciliation_target, refresh
 from weblate_web.hosted_services import lock_hosted_sync
 from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import (
@@ -28,12 +28,14 @@ from weblate_web.models import (
     HostedCheckoutRelease,
     HostedEntitlementPublication,
     HostedIdentity,
+    HostedReconstruction,
     Package,
     Report,
     Service,
     Subscription,
 )
 from weblate_web.payments.models import Payment
+from weblate_web.test_hosted_reconstruction import ReconstructionTestCase
 from weblate_web.test_hosted_services import post_snapshot, snapshot_payload
 
 
@@ -342,6 +344,85 @@ class ReleaseTest(TestCase):
         self.snapshot["payment_ids"] = [str(historical.pk)]
         self.assertEqual(self.send().status_code, 200)
 
+    def test_website_payment_links_do_not_prove_history(self):
+        for extra in ({"service": self.service.pk}, {}):
+            invoice = Invoice.objects.create(
+                kind=InvoiceKind.INVOICE,
+                customer=self.service.customer,
+                category=ServiceCategory.SHARED,
+                extra={"service": self.service.pk} if not extra else {},
+            )
+            payment = Payment.objects.create(
+                customer=self.service.customer,
+                amount=70,
+                state=Payment.PROCESSED,
+                extra=extra,
+                paid_invoice=invoice,
+            )
+            self.blocked()
+            payment.delete()
+            invoice.delete()
+
+    def test_old_reservation_requires_refresh_before_preflight(self):
+        self.service.hosted_snapshot.pop("reservation_payments")
+        self.service.save(update_fields=["hosted_snapshot"])
+        self.assertEqual(self.preflight().status_code, 409)
+        # A release that was already pending before the update can still finish.
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_untagged_repeat_of_tagged_history(self):
+        original = Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": "42"},
+        )
+        Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            repeat=original,
+            extra={"service": self.service.pk},
+        )
+        self.assertEqual(self.preflight().status_code, 200)
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_signed_untagged_history(self):
+        payment = Payment.objects.create(
+            customer=self.service.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"service": self.service.pk},
+        )
+        self.blocked()
+        stamp = timezone.now() - timedelta(seconds=2)
+        self.snapshot["payment_ids"] = [str(payment.pk)]
+        response = post_snapshot(
+            self.client,
+            snapshot_at=stamp.isoformat(),
+            website_checkout_service=self.service.pk,
+            payment_ids=self.snapshot["payment_ids"],
+        )
+        self.check["reserved_at"] = self.release["reserved_at"] = response.json()[
+            "snapshot_at"
+        ]
+        self.snapshot["snapshot_at"] = timezone.now().isoformat()
+        self.assertEqual(self.preflight().status_code, 200)
+        self.snapshot["payment_ids"] = []
+        self.assertEqual(self.send().status_code, 200)
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_previous_release_does_not_block_reassignment(self):
+        self.assertEqual(self.send().status_code, 200)
+        self.service.refresh_from_db()
+        self.assertEqual(
+            reconciliation_target(self.service, None),
+            Outcome("conflict", "checkout_reservation"),
+        )
+        Service.objects.filter(pk=self.service.pk).update(hosted_billing=43)
+        self.service.refresh_from_db()
+        self.assertEqual(reconciliation_target(self.service, None), Outcome("missing"))
+
     def test_rollback(self):
         with (
             patch.object(HostedCheckoutRelease, "save", side_effect=RuntimeError),
@@ -351,6 +432,167 @@ class ReleaseTest(TestCase):
         self.assertEqual(Report.objects.count(), 2)
         self.assertEqual(self.preflight().status_code, 200)
         self.assertEqual(self.send().status_code, 200)
+
+
+class MergedReleaseTest(ReconstructionTestCase):
+    def prepare(self, *, reconstruct=True):
+        if reconstruct:
+            self.execute("--apply")
+        stamp = timezone.now()
+        snapshot = snapshot_payload(
+            **self.snapshot,
+            payment_ids=list(self.row["references"]),
+            snapshot_at=stamp.isoformat(),
+        )
+        response = post_snapshot(
+            self.client, **snapshot, website_checkout_service=self.service.pk
+        )
+        self.check = {
+            "billing": 42,
+            "service_id": self.service.pk,
+            "customer_id": self.customer.pk,
+            "workspace_id": self.snapshot["workspace_id"],
+            "reserved_at": response.json()["snapshot_at"],
+        }
+        self.release = {
+            **self.check,
+            "release_id": str(uuid4()),
+            "snapshot": {
+                **snapshot,
+                "snapshot_at": (stamp + timedelta(seconds=1)).isoformat(),
+            },
+        }
+
+    def assert_release(self, status):
+        for key, body in (
+            ("check_checkout_release", self.check),
+            ("release_checkout", self.release),
+        ):
+            response = signed(self.client, {key: body})
+            self.assertEqual(response.status_code, status, response.content)
+        self.assertEqual(HostedCheckoutRelease.objects.count(), int(status == 200))
+
+    def test_single_merge(self):
+        self.merge()
+        self.row["events"] = [self.row["events"][0]]
+        self.row["events"][0]["target_billing_id"] = 42
+        Payment.objects.update(extra={"billing": "40", "plan": 1, "period": "m"})
+        self.prepare()
+        self.assert_release(200)
+        self.assertEqual(Payment.objects.get().extra["billing"], "40")
+
+    def test_chained_merge(self):
+        self.merge()
+        self.prepare()
+        self.assert_release(200)
+        self.assertEqual(
+            signed(self.client, {"release_checkout": self.release}).status_code, 200
+        )
+
+    def test_unproven_alias(self):
+        self.merge()
+        self.prepare(reconstruct=False)
+        self.assert_release(409)
+
+    def test_recovered_untagged_history(self):
+        self.purchase()
+        self.execute("--apply")
+        self.row["references"] = {}
+        self.prepare(reconstruct=False)
+        self.assert_release(200)
+
+    def test_stale_evidence(self):
+        self.merge()
+        self.prepare()
+        record = HostedReconstruction.objects.get()
+        changes: list[dict[str, object]] = [
+            {"customer": self.customer.pk + 1},
+            {"workspace_id": str(uuid4())},
+            {"merged_billings": [41]},
+            {"merged_billings": [40, True]},
+            {"subscriptions": []},
+        ]
+        for change in changes:
+            HostedReconstruction.objects.update(evidence={**record.evidence, **change})
+            self.assert_release(409)
+
+    def test_source_finances(self):
+        self.merge()
+        self.prepare()
+        source = Service.objects.create(customer=self.customer, hosted_billing=41)
+        for extra in ({"billing": 40}, {"billing": "41"}, {"service": source.pk}):
+            for kind in (InvoiceKind.QUOTE, InvoiceKind.INVOICE):
+                invoice = Invoice.objects.create(
+                    customer=self.customer,
+                    kind=kind,
+                    category=ServiceCategory.SHARED,
+                    extra=extra,
+                )
+                self.assert_release(409)
+                invoice.delete()
+            payment = Payment.objects.create(
+                customer=self.customer, amount=70, state=Payment.PENDING, extra=extra
+            )
+            self.assert_release(409)
+            payment.delete()
+        self.assert_release(200)
+
+    def test_processed_source_payment_after_export(self):
+        self.merge()
+        self.prepare()
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"billing": 41},
+        )
+        self.assert_release(409)
+
+    def test_source_repeat_awaiting_settlement(self):
+        self.merge()
+        self.prepare()
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PENDING,
+            repeat=Payment.objects.get(),
+        )
+        self.assert_release(409)
+
+    def test_source_customer_conflict(self):
+        self.merge()
+        self.prepare()
+        Service.objects.create(
+            customer_id=post_snapshot(self.client, billing=44).json()["customer_id"],
+            hosted_billing=40,
+        )
+        self.assert_release(409)
+
+    def test_subscription_payment_outside_history(self):
+        self.merge()
+        self.prepare()
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            extra={"subscription": Subscription.objects.get().pk},
+        )
+        self.assert_release(409)
+
+    def test_family_conflict_after_preflight(self):
+        self.merge()
+        self.prepare()
+        self.assertEqual(
+            signed(self.client, {"check_checkout_release": self.check}).status_code, 200
+        )
+        Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PROCESSED,
+            repeat=Payment.objects.get(),
+            extra={"billing": 39},
+        )
+        self.assert_release(409)
 
 
 @skipUnlessDBFeature("has_select_for_update")

@@ -281,10 +281,8 @@ def customer_obligations(
     return result
 
 
-def renewal_obligations(service: Service) -> tuple[set[UUID], Q]:
-    """Find outstanding website invoices and payment links before Hosted changes."""
-    subscriptions = list(Subscription.objects.filter(service=service))
-    ids = [sub.pk for sub in subscriptions]
+def renewal_metadata(service: Service, ids: list[int]) -> Q:
+    """Match payment and invoice metadata for this service and its subscriptions."""
     renewal = Q(extra__subscription__in=ids)
     if connection.vendor == "mysql":
         # MariaDB also compares numeric JSON strings equal to integers.
@@ -298,9 +296,16 @@ def renewal_obligations(service: Service) -> tuple[set[UUID], Q]:
                 "INTEGER",
             )
         )
-    match = (
+    return (
         Q(extra__service=service.pk) | renewal | Q(extra__subscription_upgrade__in=ids)
     )
+
+
+def renewal_obligations(service: Service) -> tuple[set[UUID], Q]:
+    """Find outstanding website invoices and payment links before Hosted changes."""
+    subscriptions = list(Subscription.objects.filter(service=service))
+    ids = [sub.pk for sub in subscriptions]
+    match = renewal_metadata(service, ids)
     invoices = set(unpaid_invoices(match).values_list("pk", flat=True))
     for sub in subscriptions:
         invoices.update(

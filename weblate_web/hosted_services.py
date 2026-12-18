@@ -375,7 +375,11 @@ def synchronize_hosted_service(
 
 
 def apply_snapshot(
-    service: Service, snapshot: HostedSnapshot, migration: HistoricalMigration | None
+    service: Service,
+    snapshot: HostedSnapshot,
+    migration: HistoricalMigration | None,
+    *,
+    release: bool = False,
 ) -> tuple[int, int, datetime]:
     """Apply a newer snapshot after validating its association under the sync lock."""
     if snapshot.deleted:
@@ -383,7 +387,15 @@ def apply_snapshot(
             key=f"hosted-deleted-{snapshot.billing}"
         )
         queue_service(service.pk)
+    previous = service.hosted_snapshot
     update_workspace_access(service, snapshot, migration)
+    if release or "website_checkout_service" in snapshot.metadata:
+        # Preflight carries only the timestamp. Keep the same proof across
+        # release retries, but never inherit it on a new reservation.
+        references = set(map(str, snapshot.payment_ids))
+        if release:
+            references.update(previous.get("reservation_payments", []))
+        service.hosted_snapshot["reservation_payments"] = sorted(references)
     service.hosted_snapshot_at = snapshot.timestamp
     service.hosted_synced_at = timezone.now()
     service.site_title = str(snapshot.metadata["workspace_name"])

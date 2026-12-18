@@ -9,15 +9,32 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
-from weblate_web.hosted_association import HostedAssociationConflict, validated_history
-from weblate_web.hosted_obligations import blocking_obligation, renewal_obligations
+from weblate_web.hosted_association import (
+    HostedAssociationConflict,
+    collect_history,
+    validate_payment_tags,
+)
+from weblate_web.hosted_obligations import (
+    blocking_obligation,
+    renewal_metadata,
+    renewal_obligations,
+)
+from weblate_web.hosted_purchases import Review
+from weblate_web.hosted_reconciliation import unpaid_invoices
+from weblate_web.hosted_reconstruction import (
+    check_payment,
+    crm_merge_evidence,
+    existing,
+)
 from weblate_web.hosted_services import (
     apply_snapshot,
     lock_hosted_sync,
@@ -26,7 +43,7 @@ from weblate_web.hosted_services import (
     snapshot_timestamp,
     validate_hosted_snapshot,
 )
-from weblate_web.invoices.models import Invoice
+from weblate_web.invoices.models import Invoice, InvoiceKind, QuoteStatus
 from weblate_web.management.commands.recurring_payments import (
     unresolved_thepay_renewals,
 )
@@ -35,15 +52,15 @@ from weblate_web.models import (
     HostedCheckoutActivation,
     HostedCheckoutRelease,
     HostedEntitlementPublication,
+    HostedReconstruction,
     Service,
     ServiceKind,
+    Subscription,
 )
 from weblate_web.payments.cleanup import settlement_hold, with_cleanup_evidence
 from weblate_web.payments.models import Payment
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from weblate_web.hosted_services import HostedSnapshot
 
 
@@ -129,44 +146,171 @@ def check_authority(reservation: Reservation, service: Service) -> None:
         raise HostedAssociationConflict("checkout_authority_conflict")
 
 
-def check_finances(service: Service, references: list[UUID]) -> None:
-    if blocking_obligation(service, include_quotes=True):
-        raise HostedAssociationConflict("outstanding_obligation")
-    billing = service.hosted_billing
-    if not billing:
-        raise HostedAssociationConflict("checkout_identity_conflict")
-    history = validated_history(billing, references)
-    tags = [billing, str(billing)]
-    invoices, match = renewal_obligations(service)
-    tagged = Q(extra__billing__in=tags) | Q(extra__hosted_billing__in=tags)
-    linked = Invoice.objects.filter(tagged | Q(extra__service=service.pk))
+def reconstruction_history(
+    service: Service, billing: int
+) -> tuple[set[int], set[UUID], datetime | None]:
+    """Only Step 05 can authorize source billing IDs and recovered purchases."""
+    record = HostedReconstruction.objects.filter(
+        Q(service=service) | Q(billing=billing)
+    ).first()
+    if not record:
+        return {billing}, set(), None
+    if record.service_id != service.pk or record.billing != billing:
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    try:
+        return verified_history(service, billing, record.evidence)
+    except (AttributeError, KeyError, TypeError, ValueError, Review) as exc:
+        raise HostedAssociationConflict("checkout_reconstruction_conflict") from exc
+
+
+def verified_history(
+    service: Service, billing: int, evidence: dict[str, Any]
+) -> tuple[set[int], set[UUID], datetime | None]:
+    sources = evidence.get("merged_billings", [])
     if (
-        invoices
-        or linked.filter(
+        read_counter(evidence["customer"], minimum=1) != service.customer_id
+        or evidence["workspace_id"] != service.hosted_snapshot["workspace_id"]
+        or evidence["subscriptions"] != existing(service)
+    ):
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    if (
+        not isinstance(sources, list)
+        or sources != sorted({read_counter(pk, minimum=1) for pk in sources})
+        or billing in sources
+    ):
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    billings = {billing, *sources}
+    generated = datetime.fromisoformat(evidence["generated_at"])
+    if timezone.is_naive(generated) or generated > timezone.now():
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    for proof in evidence.get("crm_merges", []):
+        customer = read_counter(proof["customer"], minimum=1)
+        if proof["billing"] not in billings or proof != {
+            "billing": proof["billing"],
+            **crm_merge_evidence(customer, service.customer_id, generated),
+        }:
+            raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    purchases = {
+        UUID(item["payment"]) for item in evidence["purchases"] if item["payment"]
+    }
+    purchases.update(
+        UUID(pk) for pk in evidence.get("payment_exclusions", {}).get("payments", [])
+    )
+    return billings, purchases, generated
+
+
+def financial_targets(service: Service, billings: set[int], tags: list[int | str]) -> Q:
+    """Discover obligations independently of the proof of payment ownership."""
+    sources = Service.objects.filter(hosted_billing__in=billings).exclude(pk=service.pk)
+    if HostedReconstruction.objects.filter(
+        Q(service__in=sources) | Q(billing__in=billings - {service.hosted_billing})
+    ).exists():
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    tagged = Q(extra__billing__in=tags) | Q(extra__hosted_billing__in=tags)
+    documents = tagged
+    targets = tagged
+    for linked in [service, *sources]:
+        if (
+            linked.customer_id != service.customer_id
+            or linked.kind != ServiceKind.SERVICE
+        ):
+            raise HostedAssociationConflict("checkout_identity_conflict")
+        if blocking_obligation(linked, include_quotes=True):
+            raise HostedAssociationConflict("outstanding_obligation")
+        invoices, match = renewal_obligations(linked)
+        if invoices:
+            raise HostedAssociationConflict("invoice_conflict")
+        targets |= match
+        ids = list(
+            Subscription.objects.filter(service=linked).values_list("pk", flat=True)
+        )
+        documents |= renewal_metadata(linked, ids)
+    linked_invoices = Invoice.objects.filter(documents)
+    if (
+        unpaid_invoices(documents).exists()
+        or linked_invoices.filter(
             ~Q(customer_id=service.customer_id)
             | Q(extra__has_key="hosted_checkout")
             | Q(extra__has_key="hosted_billing")
+            | Q(
+                kind=InvoiceKind.QUOTE,
+                quote_status=QuoteStatus.OPEN,
+                invoice__isnull=True,
+            )
         ).exists()
     ):
         raise HostedAssociationConflict("invoice_conflict")
+    return (
+        targets
+        | Q(draft_invoice__in=linked_invoices)
+        | Q(paid_invoice__in=linked_invoices)
+    )
+
+
+def check_ownership(
+    payment: Payment,
+    service: Service,
+    history: dict[UUID, Payment],
+    tags: list[int | str],
+) -> None:
+    if payment.customer_id != service.customer_id or (
+        payment.state == Payment.PROCESSED and payment.pk not in history
+    ):
+        raise HostedAssociationConflict("payment_ownership_conflict")
+    for item in (payment, payment.draft_invoice, payment.paid_invoice):
+        if not item:
+            continue
+        extra = item.extra
+        if not isinstance(extra, dict) or {
+            "hosted_checkout",
+            "hosted_billing",
+        }.intersection(extra):
+            raise HostedAssociationConflict("payment_ownership_conflict")
+        if "billing" in extra:
+            tag = extra["billing"]
+            if type(tag) not in {int, str} or tag not in tags:
+                raise HostedAssociationConflict("payment_ownership_conflict")
+    try:
+        check_payment(payment, service)
+    except Review as exc:
+        raise HostedAssociationConflict("payment_ownership_conflict") from exc
+
+
+def check_finances(service: Service, snapshot: HostedSnapshot | None) -> None:
+    billing = service.hosted_billing
+    if not billing:
+        raise HostedAssociationConflict("checkout_identity_conflict")
+    billings, purchases, generated = reconstruction_history(service, billing)
+    stored = service.hosted_snapshot.get("reservation_payments")
+    if stored is None and not snapshot and not purchases:
+        raise HostedAssociationConflict("reservation_snapshot_required")
+    try:
+        references = {UUID(pk) for pk in stored or []}
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise HostedAssociationConflict("reservation_snapshot_required") from exc
+    if snapshot:
+        references.update(snapshot.payment_ids)
+    history, missing = collect_history(billings, list(references | purchases))
+    if missing or not purchases.issubset(history):
+        raise HostedAssociationConflict("payment_unavailable")
+    validate_payment_tags(history, billings)
+    if generated and any(payment.created > generated for payment in history.values()):
+        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    tags: list[int | str] = [*billings, *map(str, billings)]
     targets = (
-        match
-        | tagged
+        financial_targets(service, billings, tags)
         | Q(pk__in=references)
         | Q(pk__in=history)
         | Q(repeat_id__in=history)
     )
     if unresolved_thepay_renewals().filter(targets).exists():
         raise HostedAssociationConflict("outstanding_payment")
-    for payment in with_cleanup_evidence().filter(targets):
-        if (
-            payment.customer_id != service.customer_id
-            or not isinstance(payment.extra, dict)
-            or payment.extra.get("billing", billing) not in tags
-            or payment.extra.get("service", service.pk) != service.pk
-            or {"hosted_checkout", "hosted_billing"}.intersection(payment.extra)
-        ):
-            raise HostedAssociationConflict("payment_ownership_conflict")
+    for payment in (
+        with_cleanup_evidence()
+        .filter(targets)
+        .select_related("draft_invoice", "paid_invoice")
+    ):
+        check_ownership(payment, service, history, tags)
         if (
             payment.extra.get("hosted_reconciliation_required")
             or payment.is_under_settlement_review
@@ -229,7 +373,7 @@ def store_release(
         or snapshot.timestamp <= service.hosted_snapshot_at
     ):
         raise HostedAssociationConflict("stale_snapshot")
-    apply_snapshot(service, snapshot, None)
+    apply_snapshot(service, snapshot, None, release=True)
     if previous:
         previous.snapshot_at = snapshot.timestamp
         previous.fingerprint = receipt.fingerprint
@@ -259,13 +403,22 @@ def checkout_release(
                 .order_by("pk")
                 .values_list("pk", flat=True)
             )
-        services = services.select_for_update()
+        # Lock possible source services in the same order as reconstruction.
+        list(
+            Service.objects.select_for_update()
+            .filter(customer_id=reservation.customer_id, hosted_billing__isnull=False)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        HostedReconstruction.objects.select_for_update().filter(
+            service_id=reservation.service_id
+        ).first()
     service = services.first()
     if not service:
         raise HostedAssociationConflict("checkout_identity_conflict")
     check_authority(reservation, service)
     previous = check_generation(service, reservation, receipt)
-    check_finances(service, snapshot.payment_ids if snapshot else [])
+    check_finances(service, snapshot)
     if not receipt or not snapshot:
         return {"can_release": True}
     store_release(service, snapshot, receipt, previous)
