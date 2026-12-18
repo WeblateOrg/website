@@ -304,13 +304,13 @@ def synchronize_hosted_service(
     ):
         return service.pk, service.customer_id, service.hosted_snapshot_at
     terminated = snapshot.metadata["state"] == "terminated"
+    tombstone = f"hosted-deleted-{snapshot.billing}"
+    if (
+        not snapshot.deleted
+        and ExternalSyncState.objects.filter(key=tombstone).exists()
+    ):
+        raise HostedAssociationConflict("billing_deleted")
     if service is None:
-        tombstone = f"hosted-deleted-{snapshot.billing}"
-        if (
-            not snapshot.deleted
-            and ExternalSyncState.objects.filter(key=tombstone).exists()
-        ):
-            raise HostedAssociationConflict("billing_deleted")
         service, customer_id, migration = historical_service(
             snapshot.billing, snapshot.payment_ids, terminated=terminated
         )

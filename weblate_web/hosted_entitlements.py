@@ -250,7 +250,7 @@ def reconciliation_target(
         not activation
         and service.hosted_billing is not None
         and HostedCheckoutRelease.objects.filter(
-            service=service, billing=service.hosted_billing
+            service=service, billing=service.hosted_billing, outcome="released"
         ).exists()
     ):
         return Outcome("conflict", "checkout_reservation")

@@ -323,13 +323,21 @@ def api_hosted(request: HttpRequest) -> JsonResponse:
     if isinstance(payload, dict) and {
         "check_checkout_release",
         "release_checkout",
+        "resolve_checkout_release",
     }.intersection(payload):
         try:
             reservation, receipt, snapshot_data = parse_release(payload)
         except (KeyError, TypeError, ValueError) as error:
             raise BadRequest("Invalid Hosted checkout release") from error
         try:
-            return JsonResponse(checkout_release(reservation, receipt, snapshot_data))
+            return JsonResponse(
+                checkout_release(
+                    reservation,
+                    receipt,
+                    snapshot_data,
+                    resolve="resolve_checkout_release" in payload,
+                )
+            )
         except HostedAssociationConflict as error:
             return JsonResponse(
                 {"billing": reservation.billing, **error.details}, status=409

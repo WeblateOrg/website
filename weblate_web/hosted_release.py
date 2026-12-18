@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -80,7 +80,7 @@ def parse_release(
         raise ValueError
     action, data = next(iter(payload.items()))
     keys = {"billing", "service_id", "customer_id", "workspace_id", "reserved_at"}
-    if action == "release_checkout":
+    if action in {"release_checkout", "resolve_checkout_release"}:
         keys.update({"release_id", "snapshot"})
     if not isinstance(data, dict) or set(data) != keys:
         raise ValueError
@@ -91,6 +91,8 @@ def parse_release(
         workspace_id=UUID(read_string(data["workspace_id"], 36)),
         reserved_at=snapshot_timestamp(data["reserved_at"]),
     )
+    if str(reservation.workspace_id) != data["workspace_id"]:
+        raise ValueError
     if action == "check_checkout_release":
         return reservation, None, None
     release_id = UUID(read_string(data["release_id"], 36))
@@ -101,13 +103,18 @@ def parse_release(
         "lookup_billings",
         "check_checkout_release",
         "release_checkout",
+        "resolve_checkout_release",
+        "release_id",
+        "reserved_at",
         "service_id",
         "customer_id",
     }.intersection(data["snapshot"]):
         raise ValueError
-    encoded = json.dumps(
-        data["snapshot"], sort_keys=True, separators=(",", ":")
-    ).encode()
+    # Hosted restores the marker when resolving a lost acknowledgement.
+    # Validate it separately so the original final request has the same digest.
+    content = data["snapshot"].copy()
+    content.pop("website_checkout_service", None)
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
     receipt = HostedCheckoutRelease(
         release_id=release_id,
         billing=reservation.billing,
@@ -121,7 +128,9 @@ def parse_release(
     return reservation, receipt, snapshot
 
 
-def check_authority(reservation: Reservation, service: Service) -> None:
+def check_identity(
+    reservation: Reservation, service: Service, *, deleting: bool
+) -> None:
     billing = reservation.billing
     snapshot = service.hosted_snapshot
     if (
@@ -129,9 +138,16 @@ def check_authority(reservation: Reservation, service: Service) -> None:
         or snapshot.get("workspace_id") != str(reservation.workspace_id)
         or snapshot.get("payment_mode") != "local"
         or snapshot.get("historical_migration")
-        or ExternalSyncState.objects.filter(key=f"hosted-deleted-{billing}").exists()
     ):
         raise HostedAssociationConflict("checkout_identity_conflict")
+    if (
+        not deleting
+        and ExternalSyncState.objects.filter(key=f"hosted-deleted-{billing}").exists()
+    ):
+        raise HostedAssociationConflict("checkout_identity_conflict")
+
+
+def check_authority(service: Service, billing: int) -> None:
     pair = (service.pk, billing)
     if (
         pair in settings.HOSTED_CHECKOUT_ALLOWLIST
@@ -342,12 +358,43 @@ def check_generation(
             )
             != reservation
             or previous.snapshot_at != service.hosted_snapshot_at
-            or marker is not None
+            or marker != (None if previous.outcome == "released" else service.pk)
         ):
             raise HostedAssociationConflict("checkout_release_conflict")
     elif marker != service.pk or service.hosted_snapshot_at != reservation.reserved_at:
         raise HostedAssociationConflict("stale_reservation")
     return previous
+
+
+def recovery_outcome(service: Service, billing: int) -> str:
+    """Fence an uncommitted request at the furthest established authority step."""
+    match = Q(service_id=service.pk) | Q(billing=billing)
+    activation = HostedCheckoutActivation.objects.filter(match).first()
+    publications = HostedEntitlementPublication.objects.filter(match)
+    if (activation and not activation.matches(service)) or publications.exclude(
+        service_id=service.pk, billing=billing
+    ).exists():
+        raise HostedAssociationConflict("checkout_authority_conflict")
+    if publications.exists():
+        return "published"
+    return "activated" if activation else "rejected"
+
+
+def validate_release_snapshot(
+    snapshot: HostedSnapshot, reservation: Reservation, *, resolve: bool
+) -> None:
+    if (
+        snapshot.billing != reservation.billing
+        or snapshot.metadata["workspace_id"] != str(reservation.workspace_id)
+        or snapshot.metadata["payment_mode"] != "local"
+        or snapshot.timestamp <= reservation.reserved_at
+    ):
+        raise HostedAssociationConflict("checkout_snapshot_conflict")
+    marker = snapshot.metadata.get("website_checkout_service")
+    if marker != (reservation.service_id if resolve else None) or (
+        snapshot.deleted and not resolve
+    ):
+        raise HostedAssociationConflict("checkout_snapshot_conflict")
 
 
 def store_release(
@@ -356,14 +403,6 @@ def store_release(
     receipt: HostedCheckoutRelease,
     previous: HostedCheckoutRelease | None,
 ) -> None:
-    if (
-        snapshot.deleted
-        or snapshot.billing != receipt.billing
-        or snapshot.metadata["workspace_id"] != str(receipt.workspace_id)
-        or snapshot.metadata["payment_mode"] != "local"
-        or "website_checkout_service" in snapshot.metadata
-    ):
-        raise HostedAssociationConflict("checkout_snapshot_conflict")
     if previous and previous.snapshot_at == snapshot.timestamp:
         if previous.fingerprint != receipt.fingerprint:
             raise HostedAssociationConflict("checkout_release_conflict")
@@ -373,6 +412,10 @@ def store_release(
         or snapshot.timestamp <= service.hosted_snapshot_at
     ):
         raise HostedAssociationConflict("stale_snapshot")
+    if receipt.outcome == "released":
+        metadata = snapshot.metadata.copy()
+        metadata.pop("website_checkout_service", None)
+        snapshot = replace(snapshot, metadata=metadata)
     apply_snapshot(service, snapshot, None, release=True)
     if previous:
         previous.snapshot_at = snapshot.timestamp
@@ -382,18 +425,13 @@ def store_release(
         receipt.save(force_insert=True)
 
 
-@transaction.atomic
-def checkout_release(
-    reservation: Reservation,
-    receipt: HostedCheckoutRelease | None,
-    snapshot: HostedSnapshot | None,
-) -> dict[str, Any]:
+def release_service(reservation: Reservation, *, lock: bool) -> Service:
     services = Service.objects.filter(
         pk=reservation.service_id,
         hosted_billing=reservation.billing,
         customer_id=reservation.customer_id,
     )
-    if receipt:
+    if lock:
         lock_hosted_sync()
         # Financial writes lock invoices, payments and then the service.
         for model in (Invoice, Payment):
@@ -416,17 +454,50 @@ def checkout_release(
     service = services.first()
     if not service:
         raise HostedAssociationConflict("checkout_identity_conflict")
-    check_authority(reservation, service)
+    return service
+
+
+@transaction.atomic
+def checkout_release(
+    reservation: Reservation,
+    receipt: HostedCheckoutRelease | None,
+    snapshot: HostedSnapshot | None,
+    *,
+    resolve: bool,
+) -> dict[str, Any]:
+    service = release_service(reservation, lock=receipt is not None)
+    check_identity(
+        reservation, service, deleting=bool(resolve and snapshot and snapshot.deleted)
+    )
     previous = check_generation(service, reservation, receipt)
-    check_finances(service, snapshot)
+    if not resolve:
+        if previous and previous.outcome != "released":
+            raise HostedAssociationConflict("checkout_release_invalidated")
+        check_authority(service, reservation.billing)
+        check_finances(service, snapshot)
     if not receipt or not snapshot:
-        return {"can_release": True}
+        return {"can_release": True, "release_recovery": 1}
+    validate_release_snapshot(snapshot, reservation, resolve=resolve)
+    if resolve:
+        receipt.outcome = (
+            previous.outcome
+            if previous
+            else recovery_outcome(service, reservation.billing)
+        )
     store_release(service, snapshot, receipt, previous)
-    return {
-        "released": True,
+    response = {
         "release_id": str(receipt.pk),
         "billing": reservation.billing,
         "service_id": service.pk,
         "customer_id": service.customer_id,
         "snapshot_at": snapshot.timestamp.isoformat(),
     }
+    if resolve:
+        return {
+            **response,
+            "workspace_id": str(reservation.workspace_id),
+            "reserved_at": reservation.reserved_at.isoformat(),
+            "outcome": receipt.outcome,
+            "invalidated": receipt.outcome != "released",
+        }
+    return {**response, "released": True}
