@@ -37,7 +37,7 @@ from weblate_web.models import (
     get_period_delta,
     process_payment,
 )
-from weblate_web.payments.backends import FioBank, PaymentMethodUnavailable
+from weblate_web.payments.backends import FioBank, HostedPaymentUnavailable
 from weblate_web.payments.models import CustomerFollowUp, Payment
 from weblate_web.test_hosted_reconstruction import ReconstructionTestCase
 from weblate_web.test_hosted_services import post_snapshot
@@ -207,7 +207,7 @@ class BillingAliasTest(CheckoutTestCase):
             legacy.extra = {"billing": tag}
             legacy.save(update_fields=["extra"])
             self.assertFalse(payment.hosted_payment_blocked)
-            with self.assertRaises(PaymentMethodUnavailable):
+            with self.assertRaises(HostedPaymentUnavailable):
                 FioBank(payment).initiate(None, "", "")
             legacy.refresh_from_db()
             self.assertEqual(legacy.extra, {"billing": tag})
@@ -239,10 +239,10 @@ class BillingAliasTest(CheckoutTestCase):
             extra={"billing": "040"},
         )
         self.assertFalse(payment.hosted_payment_blocked)
-        with self.assertRaises(PaymentMethodUnavailable):
+        with self.assertRaises(HostedPaymentUnavailable):
             FioBank(payment).initiate(None, "", "")
 
-    def test_read_only_availability(self):
+    def prepare_payment(self) -> Payment:
         self.reserve()
         self.customer.name = "Checkout owner"
         self.customer.address = "Test 1"
@@ -250,7 +250,39 @@ class BillingAliasTest(CheckoutTestCase):
         self.customer.postcode = "11000"
         self.customer.country = "CZ"
         self.customer.save()
-        payment = self.buy(self.package)
+        return self.buy(self.package)
+
+    def test_alias_after_payment_preview(self):
+        payment = self.prepare_payment()
+        url = payment.get_absolute_url()
+        self.assertContains(self.client.get(url), 'id="pay-fio-bank"')
+        legacy = Payment.objects.create(
+            customer=self.customer,
+            amount=70,
+            state=Payment.PENDING,
+            extra={"billing": "042"},
+        )
+        with patch("weblate_web.hosted_checkout.has_billing_alias") as scan:
+            for method in (self.client.get, self.client.head):
+                self.assertEqual(method(url).status_code, 200)
+            scan.assert_not_called()
+        with patch.object(FioBank, "perform") as perform:
+            response = self.client.post(url, {"method": "fio-bank"})
+            perform.assert_not_called()
+        self.assertContains(
+            response, "This Hosted payment is unavailable. Please contact support."
+        )
+        self.assertNotContains(response, "Please choose another payment method.")
+        payment.refresh_from_db()
+        self.assertEqual(payment.state, Payment.NEW)
+        self.assertFalse(payment.backend)
+        self.assertFalse(Subscription.objects.exists())
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.extra, {"billing": "042"})
+        self.assertEqual(legacy.state, Payment.PENDING)
+
+    def test_read_only_availability(self):
+        payment = self.prepare_payment()
         workspace = uuid4()
         other = Service.objects.create(
             customer=self.customer,
