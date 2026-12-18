@@ -21,6 +21,8 @@ from django.utils import timezone
 from weblate_web.hosted_association import (
     HostedAssociationConflict,
     collect_history,
+    has_billing_alias,
+    reconstructed_billings,
     validate_payment_tags,
 )
 from weblate_web.hosted_obligations import (
@@ -171,31 +173,18 @@ def reconstruction_history(
     ).first()
     if not record:
         return {billing}, set(), None
-    if record.service_id != service.pk or record.billing != billing:
-        raise HostedAssociationConflict("checkout_reconstruction_conflict")
+    billings = reconstructed_billings(service, billing, record)
     try:
-        return verified_history(service, billing, record.evidence)
+        return verified_history(service, billings, record.evidence)
     except (AttributeError, KeyError, TypeError, ValueError, Review) as exc:
         raise HostedAssociationConflict("checkout_reconstruction_conflict") from exc
 
 
 def verified_history(
-    service: Service, billing: int, evidence: dict[str, Any]
+    service: Service, billings: set[int], evidence: dict[str, Any]
 ) -> tuple[set[int], set[UUID], datetime | None]:
-    sources = evidence.get("merged_billings", [])
-    if (
-        read_counter(evidence["customer"], minimum=1) != service.customer_id
-        or evidence["workspace_id"] != service.hosted_snapshot["workspace_id"]
-        or evidence["subscriptions"] != existing(service)
-    ):
+    if evidence["subscriptions"] != existing(service):
         raise HostedAssociationConflict("checkout_reconstruction_conflict")
-    if (
-        not isinstance(sources, list)
-        or sources != sorted({read_counter(pk, minimum=1) for pk in sources})
-        or billing in sources
-    ):
-        raise HostedAssociationConflict("checkout_reconstruction_conflict")
-    billings = {billing, *sources}
     generated = datetime.fromisoformat(evidence["generated_at"])
     if timezone.is_naive(generated) or generated > timezone.now():
         raise HostedAssociationConflict("checkout_reconstruction_conflict")
@@ -297,6 +286,8 @@ def check_finances(service: Service, snapshot: HostedSnapshot | None) -> None:
     if not billing:
         raise HostedAssociationConflict("checkout_identity_conflict")
     billings, purchases, generated = reconstruction_history(service, billing)
+    if has_billing_alias(billings):
+        raise HostedAssociationConflict("noncanonical_billing_tag")
     stored = service.hosted_snapshot.get("reservation_payments")
     if stored is None and not snapshot and not purchases:
         raise HostedAssociationConflict("reservation_snapshot_required")

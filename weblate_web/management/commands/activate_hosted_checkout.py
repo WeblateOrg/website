@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import transaction
 from django.utils import timezone
 
+from weblate_web.hosted_association import has_billing_alias
 from weblate_web.hosted_obligations import blocking_obligation
 from weblate_web.hosted_purchases import Review
 from weblate_web.hosted_reconstruction import check_snapshot
@@ -118,6 +119,8 @@ class Command(ReconstructionCommand):
             or result.get("discount", {}).get("action") == "apply_at_transfer"
         ):
             raise Review("activation_blocked")
+        if has_billing_alias(inventory.billing_ids(billing)):
+            raise Review("noncanonical_billing_tag")
         if item := blocking_obligation(service):
             raise Review("ambiguous_obligation", obligation=item)
         result.update(status="would_activate", first_purchase=first)
