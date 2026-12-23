@@ -26,11 +26,11 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-20 19:51+0000\n"
 "Last-Translator: Fjuro <fjuro@users.noreply.hosted.weblate.org>\n"
-"Language-Team: Czech <https://hosted.weblate.org/projects/weblate/website/"
-"cs/>\n"
+"Language-Team: Czech <https://hosted.weblate.org/projects/weblate/website/cs/"
+">\n"
 "Language: cs\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -149,6 +149,45 @@ msgstr "Adresa URL serveru musí používat HTTPS."
 
 msgid "Invalid server URL."
 msgstr "Neplatná adresa URL serveru."
+
+#, fuzzy
+#| msgid "Purchases"
+msgid "Purchase"
+msgstr "Nákupy"
+
+#, fuzzy
+#| msgid "Renewal"
+msgid "Renew"
+msgstr "Obnova"
+
+#, fuzzy
+#| msgid "Switch to yearly"
+msgid "Switch to yearly billing"
+msgstr "Přepnout na roční"
+
+msgid "Upgrade"
+msgstr "Upgradovat"
+
+msgid "Change plan"
+msgstr "Změnit balíček"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -308,6 +347,9 @@ msgstr "Po splatnosti"
 
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "Na českých fakturách nelze použít nulovou sazbu DPH."
+
+msgid "This Hosted renewal is unavailable. Please contact support."
+msgstr ""
 
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr ""
@@ -471,9 +513,6 @@ msgstr "Zálohujte denně"
 
 msgid "Increase service limits to translate more content."
 msgstr "Zvýšit limity služby pro vice překladů obsahu."
-
-msgid "Upgrade"
-msgstr "Upgradovat"
 
 msgid "Hosted words"
 msgstr "Hostovaných slov"
@@ -1083,8 +1122,22 @@ msgstr "překládání"
 msgid "Sign out"
 msgstr "Odhlásit se"
 
+#, fuzzy
+#| msgid "Bank account"
+msgid "My account"
+msgstr "Bankovní účet"
+
+msgid "Sign in"
+msgstr "Přihlásit se"
+
 msgid "Go Weblate!"
 msgstr "Weblatuj!"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "Stav služby"
@@ -2478,6 +2531,18 @@ msgstr "<strong>Ušetřete 20%%</strong> s ročním předplatným!"
 msgid "<b>Ask</b> for options"
 msgstr "<b>Objevte</b> možnosti"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "Platba"
 
@@ -2918,9 +2983,6 @@ msgstr "Blog o Weblate"
 
 msgid "View older articles"
 msgstr "Zobrazit starší články"
-
-msgid "Sign in"
-msgstr "Přihlásit se"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr "Budete přesměrováni na přihlašovací stránku SSO."
@@ -3490,8 +3552,15 @@ msgstr "Platby"
 msgid "Manage Hosted payments"
 msgstr "Spravovat vaše platby"
 
-msgid "Change plan"
-msgstr "Změnit balíček"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "Spravovat vaše přeplatná"
+
+#, fuzzy
+#| msgid "VIES was temporarily unavailable."
+msgid "Checkout is temporarily unavailable."
+msgstr "Systém VIES byl dočasně nedostupný."
 
 msgid "Get more Weblate"
 msgstr "Získejte víc Weblate"
@@ -3615,6 +3684,69 @@ msgstr "Registrace"
 
 msgid "Customize Discover Weblate listing"
 msgstr "Přizpůsobení výpisu Objevte Weblate"
+
+#, fuzzy
+#| msgid "Disable subscription"
+msgid "Hosted Weblate subscription"
+msgstr "Zrušit předplatné"
+
+#, python-format
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr ""
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "New service purchase"
+msgid "Cancel this purchase"
+msgstr "Nákup nové služby"
+
+msgid "Your payment was received and requires manual review."
+msgstr ""
+
+#, fuzzy
+#| msgid "Translation processing"
+msgid "Your payment is awaiting processing."
+msgstr "Zpracování překladů"
+
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr ""
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Issue invoice"
+msgid "Request an invoice"
+msgstr "Vystavit fakturu"
+
+#, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr ""
+"Služba ověření DPH není dostupná pro {}, prosím, opakujte akci později."
 
 msgid "Weblate support"
 msgstr "Podpora pro Weblate"
@@ -3902,9 +4034,30 @@ msgid ""
 msgstr ""
 
 #, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr ""
+"Služba ověření DPH není dostupná pro {}, prosím, opakujte akci později."
+
+#, fuzzy
 #| msgid "Payment cancelled"
 msgid "This payment has been cancelled."
 msgstr "Platba zrušena"
+
+msgid "Your payment was received and is awaiting processing."
+msgstr ""
+
+msgid "Thank you for your subscription."
+msgstr "Děkujeme vám za vaše předplatné."
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "Platba byla zamítnuta: {}"
+
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr ""
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr ""
@@ -3991,9 +4144,6 @@ msgstr ""
 "Platba byla zpracována, ale nepodařilo se aktualizovat předplatné. Prosíme, "
 "kontaktujte nás."
 
-msgid "Thank you for your subscription."
-msgstr "Děkujeme vám za vaše předplatné."
-
 msgid "You can not remove yourself."
 msgstr "Nemůžete odebrat sami sebe."
 
@@ -4056,6 +4206,16 @@ msgstr "S tímto předplatným nelze přejít na zvolený balíček."
 
 msgid "Please confirm the upgrade from your account page."
 msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
+
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr ""
+"Vaše předplatné na weblate.org brzy vyprší. Prosím přihlaste se na webu pro "
+"její obnovení."
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
@@ -4127,9 +4287,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 
 #~ msgid "A customer can not be merged into itself."
 #~ msgstr "Zákazníka nelze sloučit sám se sebou."
-
-#~ msgid "Renewal"
-#~ msgstr "Obnova"
 
 #~ msgid "Missing action."
 #~ msgstr "Chybějící akce."
@@ -4298,9 +4455,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ msgid "Error code"
 #~ msgstr "Chybový kód"
 
-#~ msgid "VIES was temporarily unavailable."
-#~ msgstr "Systém VIES byl dočasně nedostupný."
-
 #~ msgid "Error message"
 #~ msgstr "Chybová zpráva"
 
@@ -4333,9 +4487,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 
 #~ msgid "Toggle navigation"
 #~ msgstr "Přepnout navigaci"
-
-#~ msgid "Menu"
-#~ msgstr "Menu"
 
 #~ msgid "CRM navigation"
 #~ msgstr "Navigace v systému CRM"
@@ -4941,9 +5092,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ "Tím se vytvoří konečná faktura za novou službu. Pokud potřebujete pouze "
 #~ "cenovou nabídku, použijte možnost „Cenová nabídka“."
 
-#~ msgid "New service purchase"
-#~ msgstr "Nákup nové služby"
-
 #~ msgid "Create"
 #~ msgstr "Vytvořit"
 
@@ -5127,9 +5275,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ msgid "Edit subscription in admin"
 #~ msgstr "Upravit předplatné v administraci"
 
-#~ msgid "Purchases"
-#~ msgstr "Nákupy"
-
 #~ msgid ""
 #~ "This creates a final invoice for the renewal. Use Quote if you only need "
 #~ "an offer."
@@ -5150,9 +5295,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ msgstr ""
 #~ "Tím se vytvoří konečná faktura za upgrade. Pokud potřebujete pouze "
 #~ "cenovou nabídku, použijte možnost „Cenová nabídka“."
-
-#~ msgid "Disable subscription"
-#~ msgstr "Zrušit předplatné"
 
 #~ msgid ""
 #~ "Disable the subscription, no payments will be reminded or triggered, "
@@ -6205,9 +6347,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ msgid "See documentation on subscription management."
 #~ msgstr "Viz dokumentace o správě předplatného."
 
-#~ msgid "Switch to yearly"
-#~ msgstr "Přepnout na roční"
-
 #~ msgid "Mailing lists"
 #~ msgstr "E-mailové konference"
 
@@ -7245,9 +7384,6 @@ msgstr "Potvrďte prosím upgrade ze stránky vašeho účtu."
 #~ msgid "Liberapay allows you to send a weekly amount using a credit card."
 #~ msgstr ""
 #~ "Liberapay vám umožní posílat příspěvek každý týden pomocí kreditní karty."
-
-#~ msgid "Translation processing"
-#~ msgstr "Zpracování překladů"
 
 #~ msgid "Minimal support for self hosted Weblate"
 #~ msgstr "Minimální podpora pro váš Weblate"
