@@ -15,7 +15,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-09 13:52+0000\n"
 "Last-Translator: Automatic translation add-on <noreply-addon-"
 "autotranslate@weblate.org>\n"
@@ -158,6 +158,45 @@ msgstr ""
 #| msgid "Server URL"
 msgid "Invalid server URL."
 msgstr "URL сервера"
+
+#, fuzzy
+#| msgid "Merchandise"
+msgid "Purchase"
+msgstr "Продавница"
+
+#, fuzzy
+#| msgid "No renewal"
+msgid "Renew"
+msgstr "Без обнове"
+
+#, fuzzy
+#| msgid "Switch to yearly"
+msgid "Switch to yearly billing"
+msgstr "Пређи на годишње"
+
+msgid "Upgrade"
+msgstr "Надогради"
+
+msgid "Change plan"
+msgstr "Измени план"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -310,6 +349,9 @@ msgid "Overdue"
 msgstr ""
 
 msgid "Czech invoices cannot use a zero VAT rate."
+msgstr ""
+
+msgid "This Hosted renewal is unavailable. Please contact support."
 msgstr ""
 
 msgid "This invoice has already been paid. Please sign in to view details."
@@ -479,9 +521,6 @@ msgstr "Резервне копије"
 
 msgid "Increase service limits to translate more content."
 msgstr ""
-
-msgid "Upgrade"
-msgstr "Надогради"
 
 msgid "Hosted words"
 msgstr "Смештене речи"
@@ -1123,8 +1162,22 @@ msgstr "преведи"
 msgid "Sign out"
 msgstr "Одјава"
 
+#, fuzzy
+#| msgid "Payment amount"
+msgid "My account"
+msgstr "Износ за плаћање"
+
+msgid "Sign in"
+msgstr "Пријава"
+
 msgid "Go Weblate!"
 msgstr "Иди на Weblate!"
+
+msgid "Menu"
+msgstr ""
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "Стање услуге"
@@ -2541,6 +2594,18 @@ msgstr "<strong>Уштедите више</strong> са дужом претпл�
 msgid "<b>Ask</b> for options"
 msgstr "<b>Питајте</b> за опције"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "Плаћање"
 
@@ -2994,9 +3059,6 @@ msgstr "Weblate блог"
 
 msgid "View older articles"
 msgstr "Погледај старије текстове"
-
-msgid "Sign in"
-msgstr "Пријава"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr ""
@@ -3559,8 +3621,13 @@ msgstr "Плаћања"
 msgid "Manage Hosted payments"
 msgstr "Управљајте плаћањима"
 
-msgid "Change plan"
-msgstr "Измени план"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "Управљајте претплатама"
+
+msgid "Checkout is temporarily unavailable."
+msgstr ""
 
 msgid "Get more Weblate"
 msgstr "Набавите више Weblate-а"
@@ -3680,6 +3747,68 @@ msgstr "Региструј се"
 
 msgid "Customize Discover Weblate listing"
 msgstr "Прилагодите листу истраживања Weblate-а"
+
+#, fuzzy
+#| msgid "Description"
+msgid "Hosted Weblate subscription"
+msgstr "Опис"
+
+#, python-format
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr ""
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "Service Status"
+msgid "Cancel this purchase"
+msgstr "Стање услуге"
+
+msgid "Your payment was received and requires manual review."
+msgstr ""
+
+#, fuzzy
+#| msgid "Translation processing"
+msgid "Your payment is awaiting processing."
+msgstr "Обрада превода"
+
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr ""
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Download invoice"
+msgid "Request an invoice"
+msgstr "Преузми рачун"
+
+#, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr "Услуга за проверу ПДВ ID-а није доступна за {}. Покушајте касније."
 
 msgid "Weblate support"
 msgstr "Weblate подршка"
@@ -3981,9 +4110,29 @@ msgid ""
 msgstr ""
 
 #, fuzzy
+#| msgid ""
+#| "VAT ID validation service unavailable for {}, please try again later."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr "Услуга за проверу ПДВ ID-а није доступна за {}. Покушајте касније."
+
+#, fuzzy
 #| msgid "Payment cancelled"
 msgid "This payment has been cancelled."
 msgstr "Плаћање отказано"
+
+msgid "Your payment was received and is awaiting processing."
+msgstr ""
+
+msgid "Thank you for your subscription."
+msgstr "Хвала вам на претплати."
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "Плаћање је одбијено: {}"
+
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr ""
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr ""
@@ -4060,9 +4209,6 @@ msgid ""
 "contact us."
 msgstr ""
 
-msgid "Thank you for your subscription."
-msgstr "Хвала вам на претплати."
-
 msgid "You can not remove yourself."
 msgstr ""
 
@@ -4123,6 +4269,16 @@ msgstr ""
 msgid "Please confirm the upgrade from your account page."
 msgstr ""
 
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr ""
+"Ваша претплата на weblate.org истиче ускоро. Пријавите се на веб сајту да је "
+"обновите."
+
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
 #~ "still failing, cancelled."
@@ -4134,11 +4290,6 @@ msgstr ""
 #~| msgid "Next steps"
 #~ msgid "Next step"
 #~ msgstr "Следећи кораци"
-
-#, fuzzy
-#~| msgid "No renewal"
-#~ msgid "Renewal"
-#~ msgstr "Без обнове"
 
 #, fuzzy
 #~| msgid "Git integration"
@@ -4647,11 +4798,6 @@ msgstr ""
 #~ msgid "Version"
 #~ msgstr "Контрола верзије"
 
-#, fuzzy
-#~| msgid "Service Status"
-#~ msgid "New service purchase"
-#~ msgstr "Стање услуге"
-
 #~ msgid "Create"
 #~ msgstr "Креирај"
 
@@ -4805,20 +4951,10 @@ msgstr ""
 #~ msgid "Service is terminated"
 #~ msgstr "Стање услуге"
 
-#, fuzzy
-#~| msgid "Merchandise"
-#~ msgid "Purchases"
-#~ msgstr "Продавница"
-
 #, fuzzy, python-format
 #~| msgid "Current subscription: %(package)s"
 #~ msgid "Upgrade to %(package)s"
 #~ msgstr "Тренутна претплата: %(package)s"
-
-#, fuzzy
-#~| msgid "Description"
-#~ msgid "Disable subscription"
-#~ msgstr "Опис"
 
 #~ msgid "Disable"
 #~ msgstr "Онемогући"
@@ -5613,9 +5749,6 @@ msgstr ""
 #~ msgid "See documentation on subscription management."
 #~ msgstr "Погледајте документацију за управљање претплатом."
 
-#~ msgid "Switch to yearly"
-#~ msgstr "Пређи на годишње"
-
 #~ msgid "Mailing lists"
 #~ msgstr "Дописне листе"
 
@@ -6399,9 +6532,6 @@ msgstr ""
 #~ msgid "Liberapay allows you to send a weekly amount using a credit card."
 #~ msgstr ""
 #~ "Либерапеј омогућава да недељно шаљете одређени износ са кредитне картице."
-
-#~ msgid "Translation processing"
-#~ msgstr "Обрада превода"
 
 #~ msgid "Minimal support for self hosted Weblate"
 #~ msgstr "Минимална подршка за сопствени хостинг Веблејта"

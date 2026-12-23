@@ -27,7 +27,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-16 12:43+0000\n"
 "Last-Translator: Peter Vančo <peva@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Slovak <https://hosted.weblate.org/projects/weblate/website/"
@@ -138,6 +138,45 @@ msgstr "URL adresa servera musí používať HTTPS."
 
 msgid "Invalid server URL."
 msgstr "Neplatná URL adresa servera."
+
+#, fuzzy
+#| msgid "Purchases"
+msgid "Purchase"
+msgstr "Nákupy"
+
+#, fuzzy
+#| msgid "Renewal"
+msgid "Renew"
+msgstr "Obnova"
+
+#, fuzzy
+#| msgid "Switch to yearly"
+msgid "Switch to yearly billing"
+msgstr "Prepnúť na ročný"
+
+msgid "Upgrade"
+msgstr "Prepnúť"
+
+msgid "Change plan"
+msgstr "Zmeniť plán"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -292,6 +331,12 @@ msgstr "Po splatnosti"
 
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "České faktúry nemôžu používať nulovú sadzbu DPH."
+
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted renewal is unavailable. Please contact support."
+msgstr "Tento spôsob platby nie je dostupný. Zvoľte iný spôsob platby."
 
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr ""
@@ -448,9 +493,6 @@ msgstr "Zálohujte denne"
 
 msgid "Increase service limits to translate more content."
 msgstr "Zvýšiť limity služby pre viac prekladov obsahu."
-
-msgid "Upgrade"
-msgstr "Prepnúť"
 
 msgid "Hosted words"
 msgstr "Hosťované slová"
@@ -1043,8 +1085,22 @@ msgstr "prekladanie"
 msgid "Sign out"
 msgstr "Odhlásiť sa"
 
+#, fuzzy
+#| msgid "Bank account"
+msgid "My account"
+msgstr "Bankový účet"
+
+msgid "Sign in"
+msgstr "Prihlásiť sa"
+
 msgid "Go Weblate!"
 msgstr "Weblatuj!"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "Stav služby"
@@ -2509,6 +2565,18 @@ msgstr "<strong>Ušetrite 20%%</strong> s ročným predplatným!"
 msgid "<b>Ask</b> for options"
 msgstr "<b>Pýtajte sa</b> na možnosti"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "Platba"
 
@@ -2932,9 +3000,6 @@ msgstr "Blog Weblate"
 
 msgid "View older articles"
 msgstr "Zobraziť staršie články"
-
-msgid "Sign in"
-msgstr "Prihlásiť sa"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr "Budete presmerovaní na prihlasovaciu stránku SSO."
@@ -3490,8 +3555,15 @@ msgstr "Platby"
 msgid "Manage Hosted payments"
 msgstr "Spravovať platby Hosted"
 
-msgid "Change plan"
-msgstr "Zmeniť plán"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "Spravujte svoje predplatné"
+
+#, fuzzy
+#| msgid "VIES was temporarily unavailable."
+msgid "Checkout is temporarily unavailable."
+msgstr "Systém VIES bol dočasne nedostupný."
 
 msgid "Get more Weblate"
 msgstr "Získajte z Weblate viac"
@@ -3608,6 +3680,77 @@ msgstr "Registrovať"
 
 msgid "Customize Discover Weblate listing"
 msgstr "Prispôsobte zoznam Objavte Weblate"
+
+#, fuzzy
+#| msgid "Disable subscription"
+msgid "Hosted Weblate subscription"
+msgstr "Zakázať predplatné"
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr "Hosťovaná fakturácia č. %(billing)s"
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "New service purchase"
+msgid "Cancel this purchase"
+msgstr "Nákup novej služby"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and requires manual review."
+msgstr "Vaša platba za obnovenie bola prijatá a čaká na spracovanie."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment is awaiting processing."
+msgstr "Vaša platba za obnovenie bola prijatá a čaká na spracovanie."
+
+#, fuzzy
+#| msgid ""
+#| "Please pay outstanding invoice %(invoice)s before switching to annual "
+#| "billing."
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr ""
+"Pred prepnutím na ročnú fakturáciu zaplaťte prosím nezaplatenú faktúru %"
+"(invoice)s."
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Request invoice"
+msgid "Request an invoice"
+msgstr "Požiadať o faktúru"
+
+#, fuzzy
+#| msgid ""
+#| "The payment service is temporarily unavailable. Please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr "Platobná služba je dočasne nedostupná. Skúste to znova neskôr."
 
 msgid "Weblate support"
 msgstr "Podpora Weblate"
@@ -3892,8 +4035,32 @@ msgstr ""
 "Vyžaduje sa vlastníctvo zákazníckeho účtu. Ak sa váš prístup k Hosted práve "
 "zmenil, skúste to znova po synchronizácii."
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr "Tento spôsob platby nie je dostupný. Zvoľte iný spôsob platby."
+
 msgid "This payment has been cancelled."
 msgstr "Táto platba bola zrušená."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and is awaiting processing."
+msgstr "Vaša platba za obnovenie bola prijatá a čaká na spracovanie."
+
+msgid "Thank you for your subscription."
+msgstr "Ďakujeme vám za predplatné."
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "Platba bola zamietnutá: {}"
+
+#, fuzzy
+#| msgid "Payment received. Hosted Weblate is processing your renewal."
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr "Platba prijatá. Hosted Weblate spracováva vaše obnovenie."
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr "Platba prijatá. Hosted Weblate spracováva vaše obnovenie."
@@ -3971,9 +4138,6 @@ msgstr ""
 "Platba bola spracovaná ale predplatné sa nepodarilo aktualizovať. Prosím, "
 "kontaktujte nás."
 
-msgid "Thank you for your subscription."
-msgstr "Ďakujeme vám za predplatné."
-
 msgid "You can not remove yourself."
 msgstr "Nemôžete sa odstrániť."
 
@@ -4036,6 +4200,16 @@ msgstr "Toto predplatné nie je možné prepnúť na vybraný balík."
 
 msgid "Please confirm the upgrade from your account page."
 msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
+
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr ""
+"Vaše predplatné na weblate.org čoskoro vyprší. Prihláste sa na webovej "
+"stránke a obnovte si ho."
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
@@ -4108,9 +4282,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 
 #~ msgid "A customer can not be merged into itself."
 #~ msgstr "Zákazník nemôže byť zlúčený sám so sebou."
-
-#~ msgid "Renewal"
-#~ msgstr "Obnova"
 
 #~ msgid "Missing action."
 #~ msgstr "Chýbajúca akcia."
@@ -4279,9 +4450,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 #~ msgid "Error code"
 #~ msgstr "Kód chyby"
 
-#~ msgid "VIES was temporarily unavailable."
-#~ msgstr "Systém VIES bol dočasne nedostupný."
-
 #~ msgid "Error message"
 #~ msgstr "Chybová správa"
 
@@ -4314,9 +4482,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 
 #~ msgid "Toggle navigation"
 #~ msgstr "Prepnúť navigáciu"
-
-#~ msgid "Menu"
-#~ msgstr "Menu"
 
 #~ msgid "CRM navigation"
 #~ msgstr "Navigácia CRM"
@@ -4924,9 +5089,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 #~ "Toto vytvorí konečnú faktúru pre novú službu. Použite Cenovú ponuku, ak "
 #~ "potrebujete iba ponuku."
 
-#~ msgid "New service purchase"
-#~ msgstr "Nákup novej služby"
-
 #~ msgid "Create"
 #~ msgstr "Vytvoriť"
 
@@ -5103,9 +5265,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 #~ msgid "Edit subscription in admin"
 #~ msgstr "Upraviť predplatné v správcovskom rozhraní"
 
-#~ msgid "Purchases"
-#~ msgstr "Nákupy"
-
 #~ msgid ""
 #~ "This creates a final invoice for the renewal. Use Quote if you only need "
 #~ "an offer."
@@ -5126,9 +5285,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 #~ msgstr ""
 #~ "Toto vytvorí konečnú faktúru pre rozšírenie. Použite Cenovú ponuku, ak "
 #~ "potrebujete iba ponuku."
-
-#~ msgid "Disable subscription"
-#~ msgstr "Zakázať predplatné"
 
 #~ msgid ""
 #~ "Disable the subscription, no payments will be reminded or triggered, "
@@ -6153,9 +6309,6 @@ msgstr "Prosím, potvrďte rozšírenie na stránke vášho účtu."
 
 #~ msgid "See documentation on subscription management."
 #~ msgstr "Pozrite si dokumentáciu o správe predplatného."
-
-#~ msgid "Switch to yearly"
-#~ msgstr "Prepnúť na ročný"
 
 #~ msgid "Mailing lists"
 #~ msgstr "E-mailové konferencie"

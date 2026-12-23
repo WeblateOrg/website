@@ -26,7 +26,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-09 19:22+0000\n"
 "Last-Translator: Ulrik <ulrik@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Danish <https://hosted.weblate.org/projects/weblate/website/"
@@ -138,6 +138,43 @@ msgstr "Serverens URL skal bruge HTTPS."
 
 msgid "Invalid server URL."
 msgstr "Ugyldig server-URL."
+
+#, fuzzy
+#| msgid "Purchases"
+msgid "Purchase"
+msgstr "Køb"
+
+#, fuzzy
+#| msgid "Renewal"
+msgid "Renew"
+msgstr "Fornyelse"
+
+msgid "Switch to yearly billing"
+msgstr ""
+
+msgid "Upgrade"
+msgstr "Opgradér"
+
+msgid "Change plan"
+msgstr "Skift plan"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -297,6 +334,13 @@ msgstr "Forfalden"
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "Tjekkiske fakturaer må ikke have en momssats på nul."
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted renewal is unavailable. Please contact support."
+msgstr ""
+"Denne betalingsmetode er ikke tilgængelig. Vælg en anden betalingsmetode."
+
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr "Denne faktura er allerede betalt. Log ind for at se detaljerne."
 
@@ -451,9 +495,6 @@ msgstr "Sikkerhedskopiér dagligt"
 
 msgid "Increase service limits to translate more content."
 msgstr "Hæv tjenestens grænser, så du kan oversætte mere indhold."
-
-msgid "Upgrade"
-msgstr "Opgradér"
 
 msgid "Hosted words"
 msgstr "Ord på serveren"
@@ -1064,8 +1105,22 @@ msgstr "oversæt"
 msgid "Sign out"
 msgstr "Log ud"
 
+#, fuzzy
+#| msgid "Bank account"
+msgid "My account"
+msgstr "Bankkonto"
+
+msgid "Sign in"
+msgstr "Log ind"
+
 msgid "Go Weblate!"
 msgstr "Gå til Weblate!"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "Driftsstatus"
@@ -2512,6 +2567,18 @@ msgstr "<strong>Spar 20%%</strong> med årligt abonnement!"
 msgid "<b>Ask</b> for options"
 msgstr "<b>Spørg</b> om muligheder"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "Betaling"
 
@@ -2936,9 +3003,6 @@ msgstr "Weblate-blog"
 
 msgid "View older articles"
 msgstr "Se ældre artikler"
-
-msgid "Sign in"
-msgstr "Log ind"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr "Du omdirigeres til en SSO-loginside."
@@ -3509,8 +3573,13 @@ msgstr "Betalinger"
 msgid "Manage Hosted payments"
 msgstr "Administrér betalinger på Hosted Weblate"
 
-msgid "Change plan"
-msgstr "Skift plan"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "Administrér dine abonnementer"
+
+msgid "Checkout is temporarily unavailable."
+msgstr ""
 
 msgid "Get more Weblate"
 msgstr "Få mere Weblate"
@@ -3628,6 +3697,77 @@ msgstr "Tilmeld"
 
 msgid "Customize Discover Weblate listing"
 msgstr "Tilpas opslag i Opdag Weblate"
+
+#, fuzzy
+#| msgid "Disable subscription"
+msgid "Hosted Weblate subscription"
+msgstr "Deaktivér abonnement"
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr "Fakturering på Hosted Weblate nr. %(billing)s"
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "New service purchase"
+msgid "Cancel this purchase"
+msgstr "Køb af ny tjeneste"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and requires manual review."
+msgstr "Vi har modtaget betalingen for din fornyelse. Den afventer behandling."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment is awaiting processing."
+msgstr "Vi har modtaget betalingen for din fornyelse. Den afventer behandling."
+
+#, fuzzy
+#| msgid ""
+#| "Please pay outstanding invoice %(invoice)s before switching to annual "
+#| "billing."
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr ""
+"Betal den udestående faktura %(invoice)s, før du skifter til årlig "
+"fakturering."
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Request invoice"
+msgid "Request an invoice"
+msgstr "Anmod om en faktura"
+
+#, fuzzy
+#| msgid ""
+#| "The payment service is temporarily unavailable. Please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr "Betalingstjenesten er midlertidigt utilgængelig. Prøv igen senere."
 
 msgid "Weblate support"
 msgstr "Weblate-support"
@@ -3906,8 +4046,33 @@ msgid ""
 "after synchronization."
 msgstr ""
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr ""
+"Denne betalingsmetode er ikke tilgængelig. Vælg en anden betalingsmetode."
+
 msgid "This payment has been cancelled."
 msgstr "Denne betaling er annulleret."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and is awaiting processing."
+msgstr "Vi har modtaget betalingen for din fornyelse. Den afventer behandling."
+
+msgid "Thank you for your subscription."
+msgstr "Tak for dit abonnement."
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "Betalingen blev afvist: {}"
+
+#, fuzzy
+#| msgid "Payment received. Hosted Weblate is processing your renewal."
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr "Betalingen er modtaget. Hosted Weblate behandler din fornyelse."
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr "Betalingen er modtaget. Hosted Weblate behandler din fornyelse."
@@ -3988,9 +4153,6 @@ msgid ""
 msgstr ""
 "Betalingen er gennemført, men abonnementet kunne ikke opdateres. Kontakt os."
 
-msgid "Thank you for your subscription."
-msgstr "Tak for dit abonnement."
-
 msgid "You can not remove yourself."
 msgstr "Du kan ikke fjerne dig selv."
 
@@ -4056,6 +4218,16 @@ msgstr "Dette abonnement kan ikke opgraderes til den valgte pakke."
 
 msgid "Please confirm the upgrade from your account page."
 msgstr "Bekræft opgraderingen fra din kontoside."
+
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr ""
+"Dit abonnement på weblate.org udløber snart. Log ind på webstedet for at "
+"forny det."
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
@@ -4126,9 +4298,6 @@ msgstr "Bekræft opgraderingen fra din kontoside."
 
 #~ msgid "A customer can not be merged into itself."
 #~ msgstr "En kunde kan ikke flettes med sig selv."
-
-#~ msgid "Renewal"
-#~ msgstr "Fornyelse"
 
 #~ msgid "Missing action."
 #~ msgstr "Manglende handling."
@@ -4305,9 +4474,6 @@ msgstr "Bekræft opgraderingen fra din kontoside."
 
 #~ msgid "Toggle navigation"
 #~ msgstr "Navigation til/fra"
-
-#~ msgid "Menu"
-#~ msgstr "Menu"
 
 #~ msgid "CRM navigation"
 #~ msgstr "CRM-navigation"
@@ -4871,9 +5037,6 @@ msgstr "Bekræft opgraderingen fra din kontoside."
 #~ "Dette opretter en endelig faktura for den nye ydelse. Brug »Tilbud«, hvis "
 #~ "du kun har brug for et tilbud."
 
-#~ msgid "New service purchase"
-#~ msgstr "Køb af ny tjeneste"
-
 #~ msgid "Create"
 #~ msgstr "Opret"
 
@@ -5040,9 +5203,6 @@ msgstr "Bekræft opgraderingen fra din kontoside."
 #~ msgid "Edit subscription in admin"
 #~ msgstr "Redigér abonnement i admin"
 
-#~ msgid "Purchases"
-#~ msgstr "Køb"
-
 #~ msgid ""
 #~ "This creates a final invoice for the renewal. Use Quote if you only need "
 #~ "an offer."
@@ -5063,9 +5223,6 @@ msgstr "Bekræft opgraderingen fra din kontoside."
 #~ msgstr ""
 #~ "Dette genererer en endelig faktura for opgraderingen. Brug »Tilbud«, hvis "
 #~ "du kun har brug for et tilbud."
-
-#~ msgid "Disable subscription"
-#~ msgstr "Deaktivér abonnement"
 
 #~ msgid ""
 #~ "Disable the subscription, no payments will be reminded or triggered, "

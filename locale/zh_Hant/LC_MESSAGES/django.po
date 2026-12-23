@@ -40,7 +40,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-20 19:51+0000\n"
 "Last-Translator: Lee Vincent <leevincent@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Chinese (Traditional Han script) <https://hosted.weblate.org/"
@@ -150,6 +150,45 @@ msgstr "伺服器 URL 必須使用 HTTPS。"
 
 msgid "Invalid server URL."
 msgstr "無效的伺服器 URL。"
+
+#, fuzzy
+#| msgid "Purchases"
+msgid "Purchase"
+msgstr "購買記錄"
+
+#, fuzzy
+#| msgid "Renewal"
+msgid "Renew"
+msgstr "續約"
+
+#, fuzzy
+#| msgid "Switch to yearly"
+msgid "Switch to yearly billing"
+msgstr "切換成每年"
+
+msgid "Upgrade"
+msgstr "升級"
+
+msgid "Change plan"
+msgstr "變更方案"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -292,6 +331,12 @@ msgstr "已逾期"
 
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "捷克發票不得使用零加值稅率。"
+
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted renewal is unavailable. Please contact support."
+msgstr "這個付款方式無法使用。請選擇其他付款方式。"
 
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr "本發票已付款。請登入檢視詳細資訊。"
@@ -446,9 +491,6 @@ msgstr "每日備份"
 
 msgid "Increase service limits to translate more content."
 msgstr "提高服務限制以翻譯更多內容。"
-
-msgid "Upgrade"
-msgstr "升級"
 
 msgid "Hosted words"
 msgstr "託管單字"
@@ -1009,8 +1051,22 @@ msgstr "翻譯"
 msgid "Sign out"
 msgstr "登出"
 
+#, fuzzy
+#| msgid "Bank account"
+msgid "My account"
+msgstr "銀行帳戶"
+
+msgid "Sign in"
+msgstr "登入"
+
 msgid "Go Weblate!"
 msgstr "開始使用 Weblate！"
+
+msgid "Menu"
+msgstr "選單"
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "服務狀態"
@@ -2362,6 +2418,18 @@ msgstr "採用年繳訂閱可<strong>節省 20%%</strong>！"
 msgid "<b>Ask</b> for options"
 msgstr "<b>詢問</b>選項"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "付款"
 
@@ -2743,9 +2811,6 @@ msgstr "Weblate 網誌"
 
 msgid "View older articles"
 msgstr "檢視舊文章"
-
-msgid "Sign in"
-msgstr "登入"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr "系統正在將您重新導向 SSO 登入頁面。"
@@ -3264,8 +3329,15 @@ msgstr "付款"
 msgid "Manage Hosted payments"
 msgstr "管理 Hosted Weblate 付款"
 
-msgid "Change plan"
-msgstr "變更方案"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "管理您的訂閱"
+
+#, fuzzy
+#| msgid "VIES was temporarily unavailable."
+msgid "Checkout is temporarily unavailable."
+msgstr "VIES 暫時無法使用。"
 
 msgid "Get more Weblate"
 msgstr "更多 Weblate"
@@ -3374,6 +3446,75 @@ msgstr "註冊"
 
 msgid "Customize Discover Weblate listing"
 msgstr "自訂 Discover Weblate 清單項目"
+
+#, fuzzy
+#| msgid "Disable subscription"
+msgid "Hosted Weblate subscription"
+msgstr "停用訂閱"
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr "Hosted Weblate 帳務 #%(billing)s"
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "New service purchase"
+msgid "Cancel this purchase"
+msgstr "新購服務"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and requires manual review."
+msgstr "已收到您的續訂款項，正在等待處理。"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment is awaiting processing."
+msgstr "已收到您的續訂款項，正在等待處理。"
+
+#, fuzzy
+#| msgid ""
+#| "Please pay outstanding invoice %(invoice)s before switching to annual "
+#| "billing."
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr "改為年繳前，請先支付未結清的發票 %(invoice)s。"
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Request invoice"
+msgid "Request an invoice"
+msgstr "申請發票"
+
+#, fuzzy
+#| msgid ""
+#| "The payment service is temporarily unavailable. Please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr "付款服務暫時無法使用，請稍後再試。"
 
 msgid "Weblate support"
 msgstr "Weblate 技術支援"
@@ -3647,8 +3788,32 @@ msgstr ""
 "您必須是客戶帳號的擁有者。若您的 Hosted Weblate 存取權剛有變更，請等同步完成"
 "後再試。"
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr "這個付款方式無法使用。請選擇其他付款方式。"
+
 msgid "This payment has been cancelled."
 msgstr "這筆付款已取消。"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and is awaiting processing."
+msgstr "已收到您的續訂款項，正在等待處理。"
+
+msgid "Thank you for your subscription."
+msgstr "感謝您的訂閱。"
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "付款遭拒：{}"
+
+#, fuzzy
+#| msgid "Payment received. Hosted Weblate is processing your renewal."
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr "已收到付款。Hosted Weblate 正在處理您的續約。"
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr "已收到付款。Hosted Weblate 正在處理您的續約。"
@@ -3719,9 +3884,6 @@ msgid ""
 "contact us."
 msgstr "款項已處理，但無法更新訂閱。請聯絡我們。"
 
-msgid "Thank you for your subscription."
-msgstr "感謝您的訂閱。"
-
 msgid "You can not remove yourself."
 msgstr "您無法移除自己。"
 
@@ -3776,6 +3938,14 @@ msgstr "此訂閱無法升級至所選取的套件。"
 
 msgid "Please confirm the upgrade from your account page."
 msgstr "請在帳號頁面確認升級。"
+
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr "您在 weblate.org 的訂閱即將到期。請登入網站續訂。"
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
@@ -3838,9 +4008,6 @@ msgstr "請在帳號頁面確認升級。"
 
 #~ msgid "A customer can not be merged into itself."
 #~ msgstr "客戶不能與自己合併。"
-
-#~ msgid "Renewal"
-#~ msgstr "續約"
 
 #~ msgid "Missing action."
 #~ msgstr "缺少動作。"
@@ -4004,9 +4171,6 @@ msgstr "請在帳號頁面確認升級。"
 #~ msgid "Error code"
 #~ msgstr "錯誤碼"
 
-#~ msgid "VIES was temporarily unavailable."
-#~ msgstr "VIES 暫時無法使用。"
-
 #~ msgid "Error message"
 #~ msgstr "錯誤訊息"
 
@@ -4039,9 +4203,6 @@ msgstr "請在帳號頁面確認升級。"
 
 #~ msgid "Toggle navigation"
 #~ msgstr "切換導覽選單"
-
-#~ msgid "Menu"
-#~ msgstr "選單"
 
 #~ msgid "CRM navigation"
 #~ msgstr "CRM 導覽"
@@ -4628,9 +4789,6 @@ msgstr "請在帳號頁面確認升級。"
 #~ "need an offer."
 #~ msgstr "這會為新服務開立正式發票。如果只需要報價，請使用 [報價單]。"
 
-#~ msgid "New service purchase"
-#~ msgstr "新購服務"
-
 #~ msgid "Create"
 #~ msgstr "建立"
 
@@ -4806,9 +4964,6 @@ msgstr "請在帳號頁面確認升級。"
 #~ msgid "Edit subscription in admin"
 #~ msgstr "在管理後台編輯訂閱"
 
-#~ msgid "Purchases"
-#~ msgstr "購買記錄"
-
 #~ msgid ""
 #~ "This creates a final invoice for the renewal. Use Quote if you only need "
 #~ "an offer."
@@ -4825,9 +4980,6 @@ msgstr "請在帳號頁面確認升級。"
 #~ "This creates a final invoice for the upgrade. Use Quote if you only need "
 #~ "an offer."
 #~ msgstr "這會為升級開立正式發票。如果只需要報價，請使用 [報價單]。"
-
-#~ msgid "Disable subscription"
-#~ msgstr "停用訂閱"
 
 #~ msgid ""
 #~ "Disable the subscription, no payments will be reminded or triggered, "
@@ -5821,9 +5973,6 @@ msgstr "請在帳號頁面確認升級。"
 
 #~ msgid "Regenerate"
 #~ msgstr "重新生成"
-
-#~ msgid "Switch to yearly"
-#~ msgstr "切換成每年"
 
 #~ msgid "Mailing lists"
 #~ msgstr "郵遞清單"

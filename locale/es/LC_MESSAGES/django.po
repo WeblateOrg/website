@@ -29,7 +29,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:56-0600\n"
 "PO-Revision-Date: 2026-12-18 14:51+0000\n"
 "Last-Translator: \"Fco. Javier F. Serrador\" "
 "<fserrador@users.noreply.hosted.weblate.org>\n"
@@ -143,6 +143,45 @@ msgstr "URL del servidor debe utilizar HTTPS."
 
 msgid "Invalid server URL."
 msgstr "URL no válida del servidor."
+
+#, fuzzy
+#| msgid "Purchases"
+msgid "Purchase"
+msgstr "Compras"
+
+#, fuzzy
+#| msgid "Renewal"
+msgid "Renew"
+msgstr "Renovación"
+
+#, fuzzy
+#| msgid "Switch to yearly"
+msgid "Switch to yearly billing"
+msgstr "Cambiar a anual"
+
+msgid "Upgrade"
+msgstr "Migración"
+
+msgid "Change plan"
+msgstr "Cambiar de plan"
+
+msgid "Merge into the Dedicated or Support customer instead."
+msgstr ""
+
+msgid ""
+"Resolve the mixed Hosted and website service associations before merging."
+msgstr ""
+
+msgid ""
+"Synchronize the Hosted services and confirm that all are terminated before "
+"merging."
+msgstr ""
+
+msgid "Select two distinct existing customers."
+msgstr ""
+
+msgid "Review the Hosted ownership changes and confirm the migration."
+msgstr ""
 
 #, python-format
 msgid ""
@@ -303,6 +342,12 @@ msgstr "Atrasado"
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "Las facturas checas no pueden utilizar un tipo de IVA del 0%."
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted renewal is unavailable. Please contact support."
+msgstr "Este método de pago no está disponible. Elija otro método de pago."
+
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr "Este ingreso ya ha sido abonado. Acceda para ver los detalles."
 
@@ -459,9 +504,6 @@ msgstr "Respaldo a diario"
 
 msgid "Increase service limits to translate more content."
 msgstr "Incremente límites del servicio para traducir más contenido."
-
-msgid "Upgrade"
-msgstr "Migración"
 
 msgid "Hosted words"
 msgstr "Palabras alojadas"
@@ -1073,8 +1115,22 @@ msgstr "traducir"
 msgid "Sign out"
 msgstr "Cerrar sesión"
 
+#, fuzzy
+#| msgid "Bank account"
+msgid "My account"
+msgstr "Cuenta bancaria"
+
+msgid "Sign in"
+msgstr "Acceder"
+
 msgid "Go Weblate!"
 msgstr "¡Ir a Weblate!"
+
+msgid "Menu"
+msgstr "Menú"
+
+msgid "Mobile menu"
+msgstr ""
 
 msgid "Service Status"
 msgstr "Estado del servicio"
@@ -2559,6 +2615,18 @@ msgstr "¡<strong>Ahorre un 20%%</strong> con la suscripción anual!"
 msgid "<b>Ask</b> for options"
 msgstr "<b>Pregunte</b> por las opciones"
 
+msgid "Multi-year commitment"
+msgstr ""
+
+#, python-format
+msgid ""
+"Plan your budget with a fixed subscription price for the entire length of a "
+"multi-year commitment. This option is available for all annual "
+"subscriptions, including shared hosting, dedicated hosting, and self-hosted "
+"support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
+"options."
+msgstr ""
+
 msgid "Payment"
 msgstr "Pago"
 
@@ -2704,7 +2772,8 @@ msgstr ""
 "La factura en XML no pudo ser adjuntada. Contacte con cargos para una copia."
 
 msgid "The invoice could not be attached. Please contact billing for a copy."
-msgstr "La factura no pudo ser adjuntada. Contacte con el cargo para una copia."
+msgstr ""
+"La factura no pudo ser adjuntada. Contacte con el cargo para una copia."
 
 msgid "Weblate, the libre continuous localization system."
 msgstr "Weblate, el sistema libre de regionalización continua."
@@ -2984,9 +3053,6 @@ msgstr "Blog de Weblate"
 
 msgid "View older articles"
 msgstr "Ver artículos anteriores"
-
-msgid "Sign in"
-msgstr "Acceder"
 
 msgid "You're being redirected to a SSO sign-in page."
 msgstr "Está por ver una página de acceso con cuenta unificada."
@@ -3554,8 +3620,15 @@ msgstr "Pagos"
 msgid "Manage Hosted payments"
 msgstr "Gestionar pagos hospedados"
 
-msgid "Change plan"
-msgstr "Cambiar de plan"
+#, fuzzy
+#| msgid "Manage your subscriptions"
+msgid "Manage subscription"
+msgstr "Gestionar sus suscripciones"
+
+#, fuzzy
+#| msgid "VIES was temporarily unavailable."
+msgid "Checkout is temporarily unavailable."
+msgstr "VIES estuvo indisponible temporalmente."
 
 msgid "Get more Weblate"
 msgstr "Obtenga más de Weblate"
@@ -3677,6 +3750,81 @@ msgstr "Registrarse"
 
 msgid "Customize Discover Weblate listing"
 msgstr "Personalizar catalogación en Descubrir Weblate"
+
+#, fuzzy
+#| msgid "Disable subscription"
+msgid "Hosted Weblate subscription"
+msgstr "Deshabilitar suscripción"
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
+msgstr "Cargos hospedados nº %(billing)s"
+
+#, python-format
+msgid "%(package)s applies until %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Purchased coverage ends on %(end)s · %(package)s"
+msgstr ""
+
+#, python-format
+msgid "Your customer discount is %(discount)s%%."
+msgstr ""
+
+#, fuzzy
+#| msgid "New service purchase"
+msgid "Cancel this purchase"
+msgstr "Comprar servicio nuevo"
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and requires manual review."
+msgstr ""
+"Su abonación de renovación ha sido recibida y está esperando el proceso."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment is awaiting processing."
+msgstr ""
+"Su abonación de renovación ha sido recibida y está esperando el proceso."
+
+#, fuzzy
+#| msgid ""
+#| "Please pay outstanding invoice %(invoice)s before switching to annual "
+#| "billing."
+msgid ""
+"Please settle the outstanding invoice before changing your subscription."
+msgstr ""
+"Por favor, abone la factura %(invoice)s pendiente antes de intercambiar a "
+"factura anual."
+
+msgid ""
+"Prices exclude VAT and customer discounts. The payment page shows the final "
+"total."
+msgstr ""
+
+#, python-format
+msgid "Upgrade for the remaining period ending %(end)s"
+msgstr ""
+
+#, python-format
+msgid "Effective %(start)s"
+msgstr ""
+
+#, fuzzy
+#| msgid "Request invoice"
+msgid "Request an invoice"
+msgstr "Solicitar factura"
+
+#, fuzzy
+#| msgid ""
+#| "The payment service is temporarily unavailable. Please try again later."
+msgid "Checkout is temporarily unavailable. Please contact customer care."
+msgstr ""
+"El servicio de pago no está disponible temporalmente. Pruebe de nuevo más "
+"tarde."
 
 msgid "Weblate support"
 msgstr "Asistencia de Weblate"
@@ -3963,8 +4111,33 @@ msgstr ""
 "Se requiere la titularidad del cliente. Si su acceso al hospedaje ha "
 "cambiado recientemente, vuelva a intentarlo tras la sincronización."
 
+#, fuzzy
+#| msgid ""
+#| "This payment method is unavailable. Please choose another payment method."
+msgid "This Hosted payment is unavailable. Please contact support."
+msgstr "Este método de pago no está disponible. Elija otro método de pago."
+
 msgid "This payment has been cancelled."
 msgstr "Este pago cancelado ha sido cancelado."
+
+#, fuzzy
+#| msgid "Your renewal payment has been received and is awaiting processing."
+msgid "Your payment was received and is awaiting processing."
+msgstr ""
+"Su abonación de renovación ha sido recibida y está esperando el proceso."
+
+msgid "Thank you for your subscription."
+msgstr "Gracias por suscribirse."
+
+#, fuzzy
+#| msgid "The payment was rejected: {}"
+msgid "The payment was not completed."
+msgstr "Se rechazó el pago: {}"
+
+#, fuzzy
+#| msgid "Payment received. Hosted Weblate is processing your renewal."
+msgid "Payment received. Your Hosted renewal requires manual review."
+msgstr "Pago recibido. El Weblate hospedado está procesando su renovación."
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr "Pago recibido. El Weblate hospedado está procesando su renovación."
@@ -4049,9 +4222,6 @@ msgstr ""
 "El pago se tramitó, pero no se pudo actualizar la suscripción. Por favor "
 "contáctenos."
 
-msgid "Thank you for your subscription."
-msgstr "Gracias por suscribirse."
-
 msgid "You can not remove yourself."
 msgstr "No puede quitarse a sí mismo."
 
@@ -4119,6 +4289,16 @@ msgstr ""
 
 msgid "Please confirm the upgrade from your account page."
 msgstr "Confirme la migración desde su página de cuenta."
+
+#, fuzzy
+#| msgid ""
+#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
+#| "website to renew it."
+msgid ""
+"Your subscription or pricing has changed. Please review the current options."
+msgstr ""
+"Su suscripción en weblate.org caducará pronto. Acceda a su cuenta en el "
+"sitio para renovarla."
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
@@ -4191,9 +4371,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 
 #~ msgid "A customer can not be merged into itself."
 #~ msgstr "No se puede fusionar un cliente consigo mismo."
-
-#~ msgid "Renewal"
-#~ msgstr "Renovación"
 
 #~ msgid "Missing action."
 #~ msgstr "Acción ausente."
@@ -4362,9 +4539,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 #~ msgid "Error code"
 #~ msgstr "Código de error"
 
-#~ msgid "VIES was temporarily unavailable."
-#~ msgstr "VIES estuvo indisponible temporalmente."
-
 #~ msgid "Error message"
 #~ msgstr "Mensaje de error"
 
@@ -4397,9 +4571,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 
 #~ msgid "Toggle navigation"
 #~ msgstr "Conmutar navegación"
-
-#~ msgid "Menu"
-#~ msgstr "Menú"
 
 #~ msgid "CRM navigation"
 #~ msgstr "Navegación CRM"
@@ -5007,9 +5178,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 #~ "Esto crea una factura final para el servicio nuevo. Utilice la Cuota si "
 #~ "solo necesita una oferta."
 
-#~ msgid "New service purchase"
-#~ msgstr "Comprar servicio nuevo"
-
 #~ msgid "Create"
 #~ msgstr "Crear"
 
@@ -5189,9 +5357,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 #~ msgid "Edit subscription in admin"
 #~ msgstr "Edite suscripción en admin"
 
-#~ msgid "Purchases"
-#~ msgstr "Compras"
-
 #~ msgid ""
 #~ "This creates a final invoice for the renewal. Use Quote if you only need "
 #~ "an offer."
@@ -5212,9 +5377,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 #~ msgstr ""
 #~ "Esto crea una factura final para migrar. Utilice Cuota si solo necesita "
 #~ "una oferta."
-
-#~ msgid "Disable subscription"
-#~ msgstr "Deshabilitar suscripción"
 
 #~ msgid ""
 #~ "Disable the subscription, no payments will be reminded or triggered, "
@@ -6307,9 +6469,6 @@ msgstr "Confirme la migración desde su página de cuenta."
 
 #~ msgid "See documentation on subscription management."
 #~ msgstr "Consulte la documentación sobre la gestión de suscripciones."
-
-#~ msgid "Switch to yearly"
-#~ msgstr "Cambiar a anual"
 
 #~ msgid "Mailing lists"
 #~ msgstr "Listas de correo"
