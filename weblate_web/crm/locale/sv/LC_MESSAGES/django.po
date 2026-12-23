@@ -25,7 +25,7 @@ msgstr ""
 "Project-Id-Version: Swedish (Weblate)\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:57-0600\n"
 "PO-Revision-Date: 2026-12-17 12:51+0000\n"
 "Last-Translator: bittin1ddc447d824349b2 "
 "<bittin1ddc447d824349b2@users.noreply.hosted.weblate.org>\n"
@@ -743,6 +743,11 @@ msgstr "Antal"
 msgid "Price"
 msgstr "Pris"
 
+#, fuzzy
+#| msgid "XML is unavailable for this invoice."
+msgid "Legacy Hosted renewals are unavailable for this service."
+msgstr "XML är inte tillgängligt för denna faktura."
+
 msgid "Quote actions"
 msgstr "Offertåtgärder"
 
@@ -750,8 +755,8 @@ msgid ""
 "This creates a final invoice matching this quote. Use Download PDF if you "
 "only need the quote."
 msgstr ""
-"Detta skapar en slutfaktura som stämmer överens med denna offert. Använd ”"
-"Ladda ner PDF” om du bara behöver offerten."
+"Detta skapar en slutfaktura som stämmer överens med denna offert. Använd "
+"”Ladda ner PDF” om du bara behöver offerten."
 
 msgid "Issue invoice from quote"
 msgstr "Utfärda faktura från offert"
@@ -1101,6 +1106,27 @@ msgstr ""
 msgid "%(source)s (%(source_pk)s) will be removed"
 msgstr "%(source)s (%(source_pk)s) tas bort"
 
+msgid ""
+"Hosted will stop managing access. Only the destination customer's owners and "
+"invitations will remain active. Invite additional owners after the merge."
+msgstr ""
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s (terminated)"
+msgstr "Hosted Weblate-fakturering nr %(billing)s"
+
+#, python-format
+msgid "Owner losing access: %(owner)s"
+msgstr ""
+
+#, python-format
+msgid "Invitation to revoke: %(email)s"
+msgstr ""
+
+msgid "I confirm the Hosted migration and ownership changes."
+msgstr ""
+
 msgid "Merge"
 msgstr "Sammanfoga"
 
@@ -1328,6 +1354,16 @@ msgid ""
 msgstr ""
 "VIES är tillfälligt otillgängligt. Fakturan utfärdades med momsvalideringen "
 "från %(validated)s."
+
+#, fuzzy
+#| msgid "created"
+msgid "Quote created."
+msgstr "skapad"
+
+#, fuzzy
+#| msgid "Invoice format"
+msgid "Invoice created."
+msgstr "Fakturaformat"
 
 msgid "Hosted Weblate"
 msgstr "Hosted Weblate"

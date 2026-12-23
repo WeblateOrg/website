@@ -49,7 +49,7 @@ msgstr ""
 "Project-Id-Version: weblate-web\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website-"
 "crm/\n"
-"POT-Creation-Date: 2026-12-15 20:52-0600\n"
+"POT-Creation-Date: 2026-12-23 05:57-0600\n"
 "PO-Revision-Date: 2026-12-19 15:10+0000\n"
 "Last-Translator: Данил Костенков "
 "<danilkostenkov38@users.noreply.hosted.weblate.org>\n"
@@ -775,6 +775,11 @@ msgstr "Количество"
 msgid "Price"
 msgstr "Цена"
 
+#, fuzzy
+#| msgid "XML is unavailable for this invoice."
+msgid "Legacy Hosted renewals are unavailable for this service."
+msgstr "XML недоступен для этого счёта."
+
 msgid "Quote actions"
 msgstr "Действия с коммерческим предложением"
 
@@ -1140,6 +1145,27 @@ msgstr ""
 msgid "%(source)s (%(source_pk)s) will be removed"
 msgstr "%(source)s (%(source_pk)s) будет удалён"
 
+msgid ""
+"Hosted will stop managing access. Only the destination customer's owners and "
+"invitations will remain active. Invite additional owners after the merge."
+msgstr ""
+
+#, fuzzy, python-format
+#| msgid "Hosted billing #%(billing)s"
+msgid "Hosted billing #%(billing)s (terminated)"
+msgstr "Счёт Hosted #%(billing)s"
+
+#, python-format
+msgid "Owner losing access: %(owner)s"
+msgstr ""
+
+#, python-format
+msgid "Invitation to revoke: %(email)s"
+msgstr ""
+
+msgid "I confirm the Hosted migration and ownership changes."
+msgstr ""
+
 msgid "Merge"
 msgstr "Объединить"
 
@@ -1366,6 +1392,16 @@ msgid ""
 msgstr ""
 "VIES временно недоступен. Счёт был выставлен на основании проверки НДС от "
 "%(validated)s."
+
+#, fuzzy
+#| msgid "created"
+msgid "Quote created."
+msgstr "создан"
+
+#, fuzzy
+#| msgid "Invoice format"
+msgid "Invoice created."
+msgstr "Формат счёта"
 
 msgid "Hosted Weblate"
 msgstr "Hosted Weblate"
