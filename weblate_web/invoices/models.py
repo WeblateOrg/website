@@ -1562,7 +1562,11 @@ class Invoice(models.Model):  # ruff:ignore[too-many-public-methods]
 
             if not received_bank_transfer:
                 validate_invoice(self)
-            recurring = ""
+            recurring = (
+                ""
+                if received_bank_transfer or repeat
+                else self.extra.get("hosted_consent", "")
+            )
         return self.draft_payment_set.create(
             amount=self.total_amount,
             requested_amount=self.total_amount,

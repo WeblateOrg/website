@@ -179,6 +179,8 @@ def collect_history(
     billings: set[int], references: list[UUID]
 ) -> tuple[dict[UUID, Payment], set[UUID]]:
     """Include all resolved families even when another reference is unavailable."""
+    from weblate_web.models import HostedRenewalAttempt  # ruff: ignore[import-outside-top-level]
+
     processed = Payment.objects.filter(state=Payment.PROCESSED).order_by()
     tagged = processed.filter(extra__billing__in=[*billings, *map(str, billings)])
     payments = {payment.pk: payment for payment in tagged.iterator()}
@@ -200,7 +202,7 @@ def collect_history(
                 (payment.pk, payment)
                 for payment in processed.filter(
                     Q(pk__in=parents) | Q(repeat_id__in=children)
-                )
+                ).exclude(pk__in=HostedRenewalAttempt.objects.values("payment_id"))
             )
         frontier = [payment for pk, payment in related.items() if pk not in payments]
         payments.update(related)

@@ -16,9 +16,6 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from weblate_web.hosted_users import iter_chunks
 from weblate_web.invoices.models import Invoice, InvoiceKind
-from weblate_web.management.commands.recurring_payments import (
-    unresolved_thepay_renewals,
-)
 from weblate_web.models import Service, Subscription
 from weblate_web.payments.mailboxes import mailbox_address
 from weblate_web.payments.models import Customer, CustomerOwnerInvitation, Payment
@@ -146,6 +143,10 @@ def account_evidence(
         for key in (current, past):
             if key:
                 account["service_payments"].setdefault(str(key), set()).add(service_id)
+    from weblate_web.management.commands.recurring_payments import (  # ruff: ignore[import-outside-top-level]
+        unresolved_thepay_renewals,
+    )
+
     for payment in (
         Payment.objects.filter(
             Q(
@@ -222,6 +223,21 @@ def unpaid_invoices(match: Q) -> QuerySet[Invoice]:
                         Payment.ACCEPTED,
                         Payment.REJECTED,
                     ],
+                )
+            )
+        )
+        .exclude(
+            Q(kind=InvoiceKind.DRAFT, extra__hosted_checkout=True)
+            & Exists(
+                Payment.objects.filter(
+                    draft_invoice_id=OuterRef("pk"),
+                    state__in=[Payment.REJECTED, Payment.CANCELLED],
+                )
+            )
+            & ~Exists(
+                Payment.objects.filter(
+                    draft_invoice_id=OuterRef("pk"),
+                    state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED],
                 )
             )
         )

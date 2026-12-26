@@ -53,6 +53,10 @@ def reconcile_renewal_follow_ups() -> None:
 def needs_renewal_follow_up(subscription: Subscription) -> bool:
     payment = subscription.payment
     has_automatic_payment = payment is not None and bool(payment.recurring)
+    if subscription.service.is_hosted_workspace:
+        has_automatic_payment = bool(
+            getattr(getattr(subscription, "hosted_renewal", None), "source_id", None)
+        )
     return (
         subscription.service.kind == ServiceKind.SERVICE
         and subscription.uses_payment_lifecycle()

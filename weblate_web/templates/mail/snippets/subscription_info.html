@@ -3,7 +3,7 @@
 <p>
   {% blocktranslate with package=subscription.package %}Current subscription: {{ package }}{% endblocktranslate %}
 </p>
-{% if subscription.payment_obj %}
+{% if subscription.payment_id %}
   <p>
     {% blocktranslate with price=subscription.get_expected_payment_amount|price_format_convert:subscription.payment_obj.get_currency_display %}Subscription price: {{ price }}{% endblocktranslate %}
   </p>

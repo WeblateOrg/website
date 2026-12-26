@@ -20,6 +20,7 @@ from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.models import (
     HostedCheckoutActivation,
     HostedEntitlementPublication,
+    HostedRecurringAuthority,
     Service,
     Subscription,
 )
@@ -500,3 +501,23 @@ class TestServicePurchase:  # pylint: disable=redefined-outer-name
         page.goto(f"{live_server.url}/en/subscription/hosted/42/")
         expect(page.get_by_role("button", name="Renew", exact=True)).to_be_visible()
         page.screenshot(path="test-results/hosted-manual-renewal.png", full_page=True)
+        settings.HOSTED_RECURRING_ALLOWLIST = {(service.pk, 42)}
+        sub = Subscription.operational.get(service=service)
+        record = HostedRecurringAuthority.objects.create(
+            activation=HostedCheckoutActivation.objects.get(service=service),
+            subscription=sub,
+            source=sub.payment,
+            reason="Browser test",
+            evidence={},
+        )
+        page.reload()
+        expect(page.locator("input[name=authorize]").first).not_to_be_checked()
+        settings.HOSTED_CHECKOUT_ENABLED = False
+        page.reload()
+        expect(page.get_by_text("Automatic renewal is paused.")).to_be_visible()
+        page.get_by_role("button", name="Disable automatic renewal").click()
+        expect(
+            page.get_by_text("Automatic renewal is off.", exact=True)
+        ).to_be_visible()
+        record.refresh_from_db()
+        assert record.source_id is None

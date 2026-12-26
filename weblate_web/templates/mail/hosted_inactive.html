@@ -1,0 +1,10 @@
+{% extends "mail/base.html" %}
+
+{% load i18n %}
+
+{% block content %}
+  <p>{% blocktranslate with deadline=subscription.hosted_renewal.disable_at %}Automatic renewal is paused because your workspace appears inactive. If activity does not resume by {{ deadline }}, automatic renewal will be disabled. Purchased coverage is unchanged.{% endblocktranslate %}</p>
+  {% include "mail/snippets/subscription_info.html" %}
+  <a class="button"
+     href="{% url 'subscription-hosted' subscription.service.hosted_billing %}">{% translate "Manage renewal" %}</a>
+{% endblock content %}
