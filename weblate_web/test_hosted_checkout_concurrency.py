@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -24,9 +25,14 @@ from django.utils import timezone
 
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_checkout import checkout_invoice, offers
+from weblate_web.hosted_entitlements import refresh
 from weblate_web.invoices.models import InvoiceKind
+from weblate_web.management.commands.recurring_payments import Command as Renew
 from weblate_web.models import (
     HostedCheckoutActivation,
+    HostedEntitlementPublication,
+    HostedRecurringAuthority,
+    HostedRenewalAttempt,
     Package,
     Service,
     Subscription,
@@ -158,6 +164,91 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
             else invoice
         )
         self.payment.save()
+
+    def setup_renewal(self):
+        self.prepare()
+        self.payment.backend = "thepay2-card"
+        self.payment.recurring = "m"
+        self.invoice.extra["hosted_consent"] = "m"
+        self.invoice.save()
+        self.payment.extra = self.invoice.extra
+        self.enterContext(
+            self.settings(
+                HOSTED_RECURRING_ENABLED=True,
+                HOSTED_RECURRING_ALLOWLIST={(self.service.pk, 42)},
+            )
+        )
+        self.accept()
+        process_payment(self.payment)
+        self.sub = Subscription.objects.get()
+        self.sub.expires = timezone.now() + timedelta(days=2)
+        self.sub.save()
+        refresh(self.service.pk)
+        publication = HostedEntitlementPublication.objects.get()
+        publication.status = "acknowledged"
+        publication.acknowledged_revision = publication.revision
+        publication.save()
+        self.service.hosted_snapshot.update(
+            state="active",
+            payment_mode="external",
+            recurring_activity={
+                "version": 1,
+                "service": self.service.pk,
+                "subscription": self.sub.pk,
+                "revision": publication.revision,
+                "has_projects": True,
+                "has_project_admin": True,
+                "notice_days": 30,
+                "inactive_days": 180,
+                "findings": {},
+                "pending_disable": False,
+            },
+        )
+        self.service.save()
+        HostedRecurringAuthority.objects.create(
+            activation=HostedCheckoutActivation.objects.get(),
+            subscription=self.sub,
+            source=self.payment,
+            reason="sandbox",
+            evidence={"source": str(self.payment.pk)},
+        )
+
+    def race_renewal(self, action):
+        self.setup_renewal()
+        version = self.clients[0].get(self.url).context["version"]
+        barrier = Barrier(2, timeout=15)
+
+        def run(worker):
+            try:
+                barrier.wait()
+                if worker == "renew":
+                    Renew.prepare_renewal(self.sub, timezone.now(), None)
+                elif worker == "cancel":
+                    self.clients[1].post(self.url, {"cancel_renewal": "1"})
+                else:
+                    self.clients[1].post(
+                        self.url, {"version": version, "plan": "hosted:40k-m"}
+                    )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(run, ("renew", action)))
+
+    def test_parallel_renewals(self):
+        self.race_renewal("renew")
+        self.assertEqual(HostedRenewalAttempt.objects.count(), 1)
+
+    def test_renewal_cancel(self):
+        self.race_renewal("cancel")
+        self.assertFalse(HostedRenewalAttempt.objects.filter(withdrawn=False).exists())
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_manual_automatic(self):
+        self.race_renewal("manual")
+        self.assertEqual(
+            Payment.objects.filter(state__in=[Payment.NEW, Payment.PENDING]).count(), 1
+        )
 
     def test_initiate_or_cancel(self):
         self.prepare()

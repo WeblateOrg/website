@@ -65,7 +65,7 @@ from django.views.generic.dates import ArchiveIndexView
 from django.views.generic.detail import SingleObjectMixin
 from django.views.generic.edit import FormView, UpdateView
 
-from weblate_web import hosted_checkout
+from weblate_web import hosted_checkout, hosted_recurring
 from weblate_web.activity import record_activity
 from weblate_web.categories import ServiceCategory
 from weblate_web.conference_donations import (
@@ -2088,12 +2088,32 @@ def subscription_hosted(
         hosted_billing=billing,
         customer__owners=request.user,
     )
+    renewal = hosted_recurring.management(service)
+    if request.method == "POST" and "cancel_renewal" in request.POST:
+        if not renewal:
+            raise Http404
+        if request.POST["cancel_renewal"] == str(renewal.generation):
+            hosted_recurring.change_source(renewal, None, "owner")
+            messages.success(
+                request,
+                gettext(
+                    "Automatic renewal is off. Your purchased coverage is unchanged."
+                ),
+            )
+        return redirect("subscription-hosted", billing=billing)
     decision = hosted_checkout.authority(service, financial=request.method == "POST")
     if decision.state == "local":
         return hosted_destination(service)
     context: dict[str, object] = {
         "service": service,
-        "subscription": decision.subscription,
+        "subscription": decision.subscription
+        or (renewal.subscription if renewal else None),
+        "renewal": renewal,
+        "can_authorize": hosted_recurring.selected(service),
+        "renewal_ready": renewal and hosted_recurring.chargeable(renewal),
+        "renewal_amount": hosted_recurring.estimate(renewal.subscription)
+        if renewal
+        else None,
     }
     if decision.subscription and decision.subscription.enabled:
         context["periods"] = (
@@ -2103,29 +2123,34 @@ def subscription_hosted(
         )
     template = "subscription/hosted.html"
     outstanding = hosted_checkout.checkout_obligations(service, decision)
-    if outstanding is None:
-        return render(request, template, context)
-    invoice, payment = outstanding
-    if payment or invoice:
-        if payment and request.method == "POST" and payment.state == Payment.NEW:
-            return redirect(payment)
-        context.update(invoice=invoice, payment=payment)
-    else:
-        choices = hosted_checkout.offers(decision.subscription)
-        version = hosted_checkout.offer_version(service, decision.subscription, choices)
-        if request.method == "POST":
-            if request.POST.get("version") != version:
-                messages.warning(
-                    request,
-                    gettext(
-                        "Your subscription or pricing has changed. Please review the current options."
-                    ),
-                )
-            else:
-                return purchase_hosted(
-                    service, decision.subscription, choices, request.POST.get("plan")
-                )
-        context.update(offers=choices, version=version)
+    if outstanding is not None:
+        invoice, payment = outstanding
+        if payment or invoice:
+            if payment and request.method == "POST" and payment.state == Payment.NEW:
+                return redirect(payment)
+            context.update(invoice=invoice, payment=payment)
+        else:
+            choices = hosted_checkout.offers(decision.subscription)
+            version = hosted_checkout.offer_version(
+                service, decision.subscription, choices
+            )
+            if request.method == "POST":
+                if request.POST.get("version") != version:
+                    messages.warning(
+                        request,
+                        gettext(
+                            "Your subscription or pricing has changed. Please review the current options."
+                        ),
+                    )
+                else:
+                    return purchase_hosted(
+                        service,
+                        decision.subscription,
+                        choices,
+                        request.POST.get("plan"),
+                        authorize=request.POST.get("authorize") == "yes",
+                    )
+            context.update(offers=choices, version=version)
     return render(request, template, context)
 
 
@@ -2134,6 +2159,8 @@ def purchase_hosted(
     subscription: Subscription | None,
     choices: list[hosted_checkout.Offer],
     plan: str | None,
+    *,
+    authorize: bool = False,
 ) -> HttpResponse:
     choice = next((offer for offer in choices if offer.package.name == plan), None)
     if choice is None:
@@ -2145,6 +2172,13 @@ def purchase_hosted(
         invoice = hosted_checkout.checkout_invoice(
             service, subscription, choice, kind=InvoiceKind.DRAFT
         )
+        if authorize and hosted_recurring.selected(service):
+            invoice.extra["hosted_consent"] = choice.package.get_repeat()
+            renewal = hosted_recurring.management(service)
+            invoice.extra["hosted_consent_generation"] = (
+                renewal.generation if renewal else 0
+            )
+            invoice.save(update_fields=["extra"])
         payment = invoice.create_payment()
     return redirect(payment)
 

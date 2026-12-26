@@ -1576,3 +1576,151 @@ each batch. For distinct payers, expand the payment history and compare
 invoices, billing references and parent payments before correcting attribution.
 Resolve the remaining audit findings and complete the normal verification
 procedure before reopening checkout.
+
+## Website recurring billing (step 07)
+
+**Sandbox only.** Use two application databases, the same website payments
+database on the Hosted `payments_db` alias, test OIDC, synchronized clocks,
+a shared test signing secret and a ThePay sandbox account or intercepted
+provider HTTP calls. Never point a sandbox worker at production credentials.
+The recurring command processes other website subscriptions too.
+
+### Authority and consent
+
+Hosted owns local subscriptions. Its step 06 reservation stops local repeats,
+reminders and commercial writes under the billing lock before website
+activation. Drain earlier workers, queued repeats and outstanding provider
+attempts before transferring a pair. An accepted external entitlement alone
+does not enable website recurrence.
+
+`HostedRecurringAuthority` transfers renewal communications, CRM follow-ups
+and cancellation once. Its initial source is the processed shared payment
+verified against the frozen reconstruction, latest purchased history,
+provider, current pointer and cancellation evidence. A valid older ThePay
+card authorization can fund the current package. The website sends the
+original UUID to the provider's saved authorization endpoint. It does not
+copy payment data, retag historical receipts or use the latest renewal as a
+new authorization.
+
+A verified subscription without consent transfers with automatic renewal
+off. An owner may opt in on an allowlisted purchase, including a first
+purchase. Automatic charges still require explicit transfer after external
+acknowledgement. A settled one-time purchase turns off the old mandate.
+A failed purchase leaves it intact. Replacements and cancellation advance
+the generation. A different generation cannot settle an earlier automatic
+attempt. Cancellation leaves paid dates and workspace lifecycle untouched.
+Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
+
+### Coordinated deployment and sandbox activation
+
+1. Deploy core #23769 and Hosted #2043 with the step 06 billing policy.
+   On the website run `./manage.py migrate` through `0069_hosted_recurring`
+   and `./manage.py sync_packages`. Upgrade all website processes with
+   `HOSTED_RECURRING_ENABLED = False` and `HOSTED_RECURRING_ALLOWLIST = set()`.
+   Deploy the Hosted changes, run `weblate migrate` on its default database,
+   and restart its web, worker and beat processes. Drain old versions before
+   accepting new authorizations. Leave `PAYMENT_RECURRING_ACTIVITY_ENABLED`
+   false until the website understands the optional activity snapshot.
+
+2. Follow step 06 registration, reservation, reconstruction and checkout
+   activation for the test pair. Preserve the trusted exports. Configure
+   `HOSTED_RECURRING_ALLOWLIST = {(123, 42)}` on the website. Leave automatic
+   execution off. For an unpaid workspace, complete a sandbox card purchase
+   and verify settlement first. Run the website commands below.
+
+   ```sh
+   ./manage.py process_payments
+   ./manage.py reconcile_hosted_entitlements --service 123
+   ```
+
+3. Enable `PAYMENT_RECURRING_ACTIVITY_ENABLED = True` on Hosted and restart
+   beat and workers. With signed snapshot delivery enabled, run the following
+   on Hosted. Wait for the new acknowledged snapshot before exporting.
+
+   ```sh
+   weblate sync_hosted_billings 42
+   weblate hosted_checkout status --billing 42 --format=json
+   umask 077
+   weblate hosted_cutover subscriptions > hosted-subscriptions.json
+   ```
+
+4. Securely transfer the full export. On the website use the same file for
+   preview and apply. Regenerate it if the snapshot has changed.
+
+   ```sh
+   ./manage.py activate_hosted_recurring --billing 42 --service 123 --hosted-inventory hosted-subscriptions.json --reason "Step 07 sandbox" --format=json
+   ./manage.py activate_hosted_recurring --billing 42 --service 123 --hosted-inventory hosted-subscriptions.json --reason "Step 07 sandbox" --format=json --apply
+   ```
+
+   Require `would_activate` and review the service, subscription, payer,
+   original source and latest payment. A null source means no automatic
+   renewal. A blocking finding exits nonzero. Resolve any pending inactivity
+   cancellation on Hosted **before reservation**. Reconcile conflicting
+   obligations, missing payments, provider holds and mismatched identities
+   before repeating. Expect `activated` then `already_activated` on replay.
+   Replay reports the current generation, source, deadline, unprocessed
+   attempts and undelivered notice IDs without resetting consent.
+
+5. Confirm the owner can inspect renewal, then set
+   `HOSTED_RECURRING_ENABLED = True` only in the isolated website sandbox.
+   Restart workers. Run the existing scheduler on its regular daily cadence.
+   Continue step 06 settlement and entitlement reconciliation independently.
+
+   ```sh
+   ./manage.py recurring_payments
+   ./manage.py process_payments
+   ./manage.py reconcile_hosted_entitlements --billing 42
+   ```
+
+### Verification and failure recovery
+
+- Exercise monthly and yearly cards, a prepaid plan change and a checkout
+  replacing the authorization. Compare invoice currency (Hosted EUR),
+  current discount, VAT and package with the displayed amount. The scheduler
+  starts at most three days before the exclusive paid end and stops ten days
+  after it. Coverage chains from that exact end. Check a second run and
+  concurrent manual checkout create no duplicate obligation.
+- Inspect `HostedRenewalAttempt` and its payment UUID. A draft and pending
+  child commit first. A second locked check commits `submitted` before POST.
+  Cancellation withdraws unclaimed work. A worker can resume a reservation
+  without a submission claim. A claimed request may already have reached the
+  provider. Stop a worker after submission and verify subsequent runs look up
+  the same UUID without resubmitting. Only definite rejections permit another
+  attempt, up to three failures. A 404 or timeout requires investigation.
+  Compare provider records, invoice, authorization and attempts before any
+  manual resolution. Never delete an attempt or reset its submission claim.
+  Unsupported methods or unavailable saved authorizations require a new
+  customer-authorized purchase.
+- Verify Hosted payment workers and browser returns skip the website child
+  even for a legacy parent. Test lost acknowledgements and delayed settlement
+  across both databases. Reuse the step 06 accepted-payment review procedure
+  for late, replaced or inconsistent receipts. Refund an incompatible charge
+  manually. Never grant coverage by editing payment state.
+- Stop entitlement delivery after settlement. Check one extension, one
+  processed receipt and a pending publication. Restore the receiver and run
+  `./manage.py reconcile_hosted_entitlements --billing 42 --retry-failed`
+  for a failed delivery. For a lost acknowledgement use
+  `./manage.py reconcile_hosted_entitlements --billing 42 --resend`.
+  Run `weblate sync_hosted_billings 42` on Hosted and verify revision agreement.
+- Remove project administrators and verify charges stop. Exercise inactivity,
+  recovery, deadline cancellation and owner cancellation with both switches
+  paused. Activity is captured every five minutes. Missing or older than
+  fifteen minutes blocks charging. Hosted continues grace and removal.
+- Monitor scheduler errors, inactive deadlines, failed payments, pending
+  submissions, review holds, publication conflicts and notification claims.
+  Check one reminder per scheduled slot and one failure notice per attempt.
+  An undelivered claim can indicate a crash after sending. Check mail logs
+  first. For a confirmed unsent and still applicable claim, substitute its
+  ID in `./manage.py shell -c 'from weblate_web.hosted_recurring import deliver_notice; deliver_notice(17)'`.
+  SMTP delivery cannot be atomic with database commits.
+
+### Pause and rollback
+
+Disable `HOSTED_RECURRING_ENABLED` on all website workers or remove the
+pair. Drain in-flight requests. A pause cannot recall a submitted payment.
+Keep reconciliation, cancellation, communications and publication running.
+Never clear the reservation, authority, event, payment or revision records.
+Only roll back to versions that understand the new ownership and payment
+markers. Older snapshots stop new charges without returning control to
+Hosted. Production needs reviewed provider mandates, sandbox evidence,
+operator monitoring, reconciliation ownership and explicit rollout approval.

@@ -31,7 +31,10 @@
     <p>{% translate "Please make a new payment to renew." %}</p>
   {% endif %}
 
-  {% if payment.customer.origin == "https://hosted.weblate.org/create/billing/" %}
+  {% if payment.extra.hosted_checkout %}
+    <a class="button"
+       href="{% url 'subscription-hosted' payment.extra.hosted_billing %}">{% translate "Manage your payments" %}</a>
+  {% elif payment.customer.origin == "https://hosted.weblate.org/create/billing/" %}
     <a class="button" href="https://hosted.weblate.org/billing/">{% translate "Manage your payments" %}</a>
   {% else %}
     <a class="button" href="/user/">{% translate "Manage your payments" %}</a>

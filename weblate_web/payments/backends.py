@@ -699,7 +699,12 @@ class Backend:
         self.payment.save()
 
         if notify and not already_rejected:
-            self.send_notification("payment_failed")
+            if self.payment.extra.get("hosted_automatic") is True:
+                from weblate_web.hosted_recurring import failed_attempt  # ruff: ignore[import-outside-top-level]
+
+                failed_attempt(self.payment)
+            else:
+                self.send_notification("payment_failed")
 
 
 @register_backend
@@ -1545,6 +1550,9 @@ class ThePay2Card(Backend):
             and (parent_payment := self.payment.repeat) is not None
         ):
             self.payment.details[Payment.RECURRING_AUTHORIZATION_FAILURE] = True
+            if self.payment.extra.get("hosted_automatic") is True:
+                # The website tracks revocation independently of the legacy receipt.
+                return
             parent_payment.disable_recurring(
                 self.payment,
                 reason=Payment.RECURRING_AUTHORIZATION_FAILURE,

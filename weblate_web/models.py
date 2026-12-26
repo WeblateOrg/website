@@ -604,7 +604,7 @@ def process_subscription(payment: Payment) -> Subscription:
         raise UnprocessablePaymentError
     if "subscription_upgrade" in payment.extra:
         subscription = process_upgrade_payment(payment)
-    elif payment.repeat:
+    elif payment.repeat and not marked(payment):
         # Update existing
         subscription = process_repeated_payment(payment, payment.repeat)
     elif isinstance(payment.extra["subscription"], int):
@@ -616,6 +616,10 @@ def process_subscription(payment: Payment) -> Subscription:
     # Flag payment as processed
     payment.state = Payment.PROCESSED
     payment.save()
+    if marked(payment):
+        from .hosted_recurring import purchase_settled  # ruff: ignore[import-outside-top-level]
+
+        purchase_settled(subscription, payment)
     return subscription
 
 
@@ -1552,7 +1556,10 @@ class SubscriptionQuerySet(models.QuerySet["Subscription"]):
         )
 
     def payment_lifecycle(self) -> SubscriptionQuerySet:
-        return self.filter(enabled=True, reconstruction_id=None).exclude(payment=None)
+        return self.filter(enabled=True, reconstruction_id=None).filter(
+            Q(payment__isnull=False)
+            | Q(pk__in=HostedRecurringAuthority.objects.values("subscription_id"))
+        )
 
 
 class HostedCheckoutRelease(models.Model):
@@ -2113,9 +2120,18 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
         return delta.days > 0 and delta.days % 7 == 0
 
     def uses_payment_lifecycle(self) -> bool:
+        if not self.service.is_hosted_workspace and hasattr(
+            self.service, "hostedcheckoutactivation"
+        ):
+            return False
         return (
             self.reconstruction_id is None
-            and not self.service.is_hosted_workspace
+            and (
+                not self.service.is_hosted_workspace
+                or HostedRecurringAuthority.objects.filter(
+                    subscription=self, activation_id=self.service_id
+                ).exists()
+            )
             and (self.service.is_donation or bool(self.package.get_repeat()))
         )
 
@@ -2779,3 +2795,66 @@ class HostedEntitlementPublication(models.Model):
 
     def __str__(self) -> str:
         return f"{self.billing} / {self.revision} / {self.status}"
+
+
+class HostedRecurringAuthority(models.Model):
+    """The transfer survives checkout pauses and cancellation of individual mandates."""
+
+    activation = models.OneToOneField(
+        HostedCheckoutActivation, primary_key=True, on_delete=models.PROTECT
+    )
+    subscription = models.OneToOneField(
+        Subscription, on_delete=models.PROTECT, related_name="hosted_renewal"
+    )
+    source = models.OneToOneField(Payment, null=True, on_delete=models.PROTECT)
+    generation = models.PositiveIntegerField(default=1)
+    disable_at = models.DateTimeField(null=True)
+    created = models.DateTimeField(auto_now_add=True)
+    reason = models.TextField()
+    evidence = models.JSONField()
+
+    def __str__(self) -> str:
+        return f"Hosted renewal {self.pk}/{self.generation}"
+
+
+class HostedRenewalAttempt(models.Model):
+    """Reserve each provider UID before submitting a scheduled charge."""
+
+    payment = models.OneToOneField(Payment, primary_key=True, on_delete=models.PROTECT)
+    authority = models.ForeignKey(HostedRecurringAuthority, on_delete=models.PROTECT)
+    generation = models.PositiveIntegerField()
+    boundary = models.DateTimeField()
+    number = models.PositiveIntegerField()
+    submitted = models.DateTimeField(null=True)
+    withdrawn = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("authority", "generation", "boundary", "number"),
+                name="hosted_renewal_attempt",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"Hosted attempt {self.payment_id}"
+
+
+class HostedRenewalEvent(models.Model):
+    """Immutable transition evidence and unique notification claims."""
+
+    authority = models.ForeignKey(HostedRecurringAuthority, on_delete=models.PROTECT)
+    key = models.CharField(max_length=180)
+    created = models.DateTimeField(auto_now_add=True)
+    evidence = models.JSONField(default=dict)
+    delivered = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("authority", "key"), name="hosted_renewal_event"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"Hosted renewal {self.authority_id} {self.key}"

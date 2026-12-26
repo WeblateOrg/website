@@ -180,6 +180,11 @@ def validate_hosted_snapshot(payload: object) -> HostedSnapshot:
                 if "website_checkout_service" in payload
                 else {}
             ),
+            **(
+                {"recurring_activity": payload["recurring_activity"]}
+                if "recurring_activity" in payload
+                else {}
+            ),
             "paid": paid,
         },
         usage={field: read_counter(usage[field]) for field in USAGE_FIELDS},

@@ -311,11 +311,21 @@ def offers(sub: Subscription | None) -> list[Offer]:
 
 def obligations(service: Service) -> tuple[Invoice | None, Payment | None]:
     """Resume one compatible obligation. Refuse ambiguous or legacy obligations."""
+    from weblate_web.management.commands.recurring_payments import (  # ruff: ignore[import-outside-top-level]
+        unresolved_thepay_renewals,
+    )
+
     ids, match = renewal_obligations(service)
     tagged = Q(
         extra__billing__in=[service.hosted_billing, str(service.hosted_billing)]
     ) | Q(extra__hosted_billing=service.hosted_billing)
     ids.update(unpaid_invoices(tagged).values_list("pk", flat=True))
+    if (
+        unresolved_thepay_renewals()
+        .filter(match | tagged, state=Payment.CANCELLED)
+        .exists()
+    ):
+        raise ValueError
     attempts = list(
         Payment.objects.filter(
             match | tagged, state__in=[Payment.NEW, Payment.PENDING, Payment.ACCEPTED]
@@ -487,7 +497,15 @@ def checkout_invoice(  # ruff:ignore[too-many-parameters]
 
 def marked(payment: Payment) -> bool:
     return any(
-        "hosted_checkout" in extra or "hosted_billing" in extra
+        bool(
+            {
+                "hosted_checkout",
+                "hosted_billing",
+                "hosted_automatic",
+                "hosted_generation",
+                "hosted_consent",
+            }.intersection(extra)
+        )
         for extra in (
             payment.extra,
             payment.draft_invoice.extra if payment.draft_invoice else {},
@@ -537,7 +555,16 @@ def invoice_service(invoice: Invoice, *, lock: bool) -> Service:
 
 def validate_invoice(invoice: Invoice, *, lock: bool = True) -> Service:
     service = invoice_service(invoice, lock=lock)
-    check_invoice(invoice, service, authority(service, financial=lock), settling=False)
+    check_invoice(
+        invoice,
+        service,
+        authority(
+            service,
+            financial=lock,
+            settling=invoice.extra.get("hosted_automatic") is True,
+        ),
+        settling=False,
+    )
     return service
 
 
@@ -636,15 +663,15 @@ def valid_payment(
         return False
     if (
         not invoice
-        or payment.repeat_id
-        or payment.recurring
         or payment.extra.get("hosted_checkout") is not True
-        or {"billing", "hosted_renewal"}.intersection(payment.extra)
+        or {"billing", "hosted_renewal", "hosted_purchaser"}.intersection(payment.extra)
     ):
         return False
     try:
         service = invoice_service(invoice, lock=lock)
-        decision = authority(service, financial=lock, settling=settling)
+        decision = authority(
+            service, financial=lock, settling=settling or bool(payment.repeat_id)
+        )
         check_invoice(invoice, service, decision, settling=settling)
         _, current = obligations(service)
         if current != payment or not all(
@@ -655,12 +682,28 @@ def valid_payment(
             return False
     except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError):
         return False
-    matched = all(
-        type(payment.extra.get(key)) is type(value) and payment.extra.get(key) == value
-        for key, value in invoice.extra.items()
-    ) and all(
-        payment.extra.get(key) == invoice.extra.get(key)
-        for key in ("subscription", "subscription_upgrade", "package", "start_date")
+    from weblate_web.hosted_recurring import instruction  # ruff: ignore[import-outside-top-level]
+
+    matched = (
+        instruction(payment, service, settling=settling)
+        and all(
+            type(payment.extra.get(key)) is type(value)
+            and payment.extra.get(key) == value
+            for key, value in invoice.extra.items()
+        )
+        and all(
+            payment.extra.get(key) == invoice.extra.get(key)
+            for key in (
+                "subscription",
+                "subscription_upgrade",
+                "package",
+                "start_date",
+                "hosted_generation",
+                "hosted_automatic",
+                "hosted_consent",
+                "hosted_consent_generation",
+            )
+        )
     )
     if matched and decision.state == "reconciling":
         raise PendingEntitlement

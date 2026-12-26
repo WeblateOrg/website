@@ -1,0 +1,424 @@
+# Copyright © Michal Čihař <michal@weblate.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import CommandError, call_command
+from django.utils import timezone
+
+from weblate_web import hosted_recurring
+from weblate_web.hosted_checkout import renewal_invoice
+from weblate_web.hosted_entitlements import Outcome, deliver
+from weblate_web.invoices.models import Discount, Invoice, InvoiceKind
+from weblate_web.management.commands.recurring_payments import Command, submit_renewal
+from weblate_web.models import (
+    HostedEntitlementPublication,
+    HostedRecurringAuthority,
+    HostedRenewalEvent,
+    Subscription,
+    get_period_delta,
+    process_payment,
+)
+from weblate_web.payments.backends import PaymentError, ThePay2Card
+from weblate_web.payments.models import Payment
+from weblate_web.test_hosted_checkout import CheckoutTestCase
+from weblate_web.test_hosted_services import post_snapshot
+
+
+class RecurringTest(CheckoutTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(
+            self.settings(
+                HOSTED_RECURRING_ALLOWLIST={(self.service.pk, 42)},
+                HOSTED_RECURRING_ENABLED=True,
+            )
+        )
+
+    def sync(self):
+        publication = self.acknowledge()
+        self.snapshot["recurring_activity"] = {
+            "version": 1,
+            "service": self.service.pk,
+            "subscription": self.sub.pk,
+            "revision": publication.revision,
+            "has_projects": True,
+            "has_project_admin": True,
+            "inactive_days": 180,
+            "notice_days": 30,
+            "findings": {},
+            "pending_disable": False,
+        }
+        self.service.hosted_snapshot_at = timezone.now()
+        self.service.save()
+        self.row.update(
+            payment_mode="external",
+            state="active",
+            plan=self.snapshot["plan"],
+            snapshot_at=self.service.hosted_snapshot_at.isoformat(),
+            acknowledged_at=self.service.hosted_snapshot_at.isoformat(),
+        )
+
+    def transfer(self, *, apply=True):
+        self.data["generated_at"] = timezone.now().isoformat()
+        self.path.write_text(json.dumps(self.data))
+        output = StringIO()
+        try:
+            call_command(
+                "activate_hosted_recurring",
+                hosted_inventory=self.path,
+                billing=42,
+                service=self.service.pk,
+                reason="Test",
+                apply=apply,
+                format="json",
+                stdout=output,
+            )
+        except CommandError as exc:
+            raise CommandError(output.getvalue()) from exc
+        return json.loads(output.getvalue())["results"][0]["status"]
+
+    def opt_in(self, package):
+        version = self.client.get(self.url).context["version"]
+        self.assertEqual(
+            self.client.post(
+                self.url, {"plan": package.name, "version": version, "authorize": "yes"}
+            ).status_code,
+            302,
+        )
+        payment = Payment.objects.get(state=Payment.NEW)
+        self.assertEqual(payment.recurring, package.get_repeat())
+        payment.backend = "thepay2-card"
+        self.sub = self.settle(payment)
+        return payment
+
+    def setup_renewal(self):
+        self.reserve()
+        self.parent = self.opt_in(self.package)
+        self.sub.expires = timezone.now() + timedelta(days=2)
+        self.sub.save()
+        self.sync()
+        self.assertEqual(self.transfer(apply=False), "would_activate")
+        self.assertFalse(HostedRecurringAuthority.objects.exists())
+        self.assertEqual(self.transfer(), "activated")
+
+    def prepare(self):
+        prepared = Command.prepare_renewal(self.sub, timezone.now(), None)
+        self.assertIsNotNone(prepared)
+        return prepared
+
+    def test_existing_monthly(self):
+        today = timezone.localdate()
+        end = today + timedelta(days=1)
+        payment = self.purchase(
+            start=(end + timedelta(days=1) - get_period_delta("m")).isoformat(),
+            end=end.isoformat(),
+            recurring="m",
+        )
+        Payment.objects.filter(pk=payment.pk).update(backend="thepay2-card")
+        self.row["recurring_payment"] = str(payment.pk)
+        self.row["references"][str(payment.pk)].append("billing.recurring")
+        self.execute("--apply")
+        self.activate()
+        self.enable()
+        self.sub = Subscription.objects.get()
+        self.sync()
+        self.transfer()
+        child, _ = self.prepare()
+        self.assertEqual(child.repeat_id, payment.pk)
+
+    def test_settlement(self):
+        self.setup_renewal()
+        before = self.sub.expires
+        with self.settings(HOSTED_CHECKOUT_ENABLED=False):
+            child, _ = self.prepare()
+            self.assertTrue(hosted_recurring.claim(child))
+            self.assertFalse(hosted_recurring.claim(child))
+        self.assertNotIn("billing", child.extra)
+        self.assertEqual(child.repeat_id, self.parent.pk)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        with self.settings(HOSTED_RECURRING_ENABLED=False):
+            renewed = self.settle(child)
+        self.assertEqual(renewed.expires, before + get_period_delta("m"))
+        self.assertEqual(renewed.payment_id, child.pk)
+        self.assertEqual(
+            HostedRecurringAuthority.objects.get().source_id, self.parent.pk
+        )
+
+    def test_cancel(self):
+        self.setup_renewal()
+        child, payload = self.prepare()
+        with (
+            self.settings(
+                HOSTED_CHECKOUT_ENABLED=False, HOSTED_RECURRING_ENABLED=False
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            for _ in range(2):
+                self.client.post(self.url, {"cancel_renewal": "1"})
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            submit_renewal(child, payload)
+            charge.assert_not_called()
+        self.assertEqual(self.transfer(), "already_activated")
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+        self.assertEqual(HostedRenewalEvent.objects.count(), 1)
+        child.refresh_from_db()
+        self.assertEqual(child.state, Payment.CANCELLED)
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.recurring, "m")
+
+    def test_timeout_and_late_success(self):
+        self.setup_renewal()
+        child, payload = self.prepare()
+        with patch.object(
+            ThePay2Card,
+            "charge_saved_authorization",
+            side_effect=PaymentError("timeout"),
+        ) as charge:
+            with self.assertRaises(PaymentError):
+                submit_renewal(child, payload)
+            submit_renewal(child, payload)
+            charge.assert_called_once()
+        self.client.post(self.url, {"cancel_renewal": "1"})
+        self.accept(child)
+        process_payment(child)
+        child.refresh_from_db()
+        self.assertEqual(child.state, Payment.ACCEPTED)
+        self.assertIn("hosted_checkout_review", child.details)
+        self.assertEqual(Subscription.objects.get().expires, self.sub.expires)
+
+    def test_inactive(self):
+        self.setup_renewal()
+        data = self.snapshot["recurring_activity"]
+        assert isinstance(data, dict)
+        for key in ("has_projects", "has_project_admin"):
+            data[key] = False
+            self.service.save()
+            self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+            data[key] = True
+        data["findings"] = {"latest_commit": "2020-01-01T00:00:00Z"}
+        self.service.save()
+        for _ in range(2):
+            hosted_recurring.check_activity(self.service.pk)
+        self.assertEqual(HostedRenewalEvent.objects.count(), 1)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        HostedRecurringAuthority.objects.update(
+            disable_at=timezone.now() - timedelta(days=1)
+        )
+        hosted_recurring.check_activity(self.service.pk)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_prepaid_replacement(self):
+        self.setup_renewal()
+        original = self.sub.expires
+        latest = self.opt_in(self.year)
+        self.sync()
+        self.assertEqual(HostedRecurringAuthority.objects.get().source_id, latest.pk)
+        self.assertEqual(self.sub.expires, original + get_period_delta("y"))
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        self.settle(self.buy(self.year))
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_existing_yearly_and_latest_child(self):
+        end = timezone.localdate() + timedelta(days=1)
+        start = end + timedelta(days=1) - get_period_delta("y")
+        parent = self.purchase(
+            start=(start - get_period_delta("y")).isoformat(),
+            end=(start - timedelta(days=1)).isoformat(),
+            period="y",
+            plan=2,
+            recurring="y",
+        )
+        latest = self.purchase(
+            start=start.isoformat(), end=end.isoformat(), period="y", repeat=parent
+        )
+        Payment.objects.update(backend="thepay2-card")
+        self.row["recurring_payment"] = str(parent.pk)
+        self.row["references"][str(parent.pk)].append("billing.recurring")
+        self.execute("--apply")
+        self.activate()
+        self.enable()
+        self.sub = Subscription.objects.get()
+        self.sync()
+        self.transfer()
+        record = HostedRecurringAuthority.objects.get()
+        self.assertEqual(record.evidence["latest_payment"], str(latest.pk))
+        self.customer.discount = Discount.objects.create(
+            percents=10, description="Reviewed"
+        )
+        self.customer.save(update_fields=["discount"])
+        self.sub.refresh_from_db()
+        child, _ = self.prepare()
+        self.assertEqual(child.draft_invoice.get_package(), self.year)
+        self.assertEqual(child.repeat_id, parent.pk)
+        self.assertEqual(child.amount, hosted_recurring.estimate(self.sub))
+
+    def test_rejection_limit(self):
+        self.setup_renewal()
+        for number in range(1, 4):
+            child, _ = self.prepare()
+            self.assertEqual(child.details["recurring_attempt"], number)
+            self.assertTrue(hosted_recurring.claim(child))
+            backend = ThePay2Card(child)
+            backend.failure()
+            backend.failure()
+        self.assertEqual(
+            HostedRenewalEvent.objects.filter(
+                key__startswith="payment_failed:"
+            ).count(),
+            3,
+        )
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+
+    def test_paused_and_stale(self):
+        self.setup_renewal()
+        configs: tuple[dict[str, object], ...] = (
+            {"HOSTED_RECURRING_ENABLED": False},
+            {"HOSTED_RECURRING_ALLOWLIST": set()},
+        )
+        for config in configs:
+            with self.settings(**config):
+                self.assertIsNone(
+                    Command.prepare_renewal(self.sub, timezone.now(), None)
+                )
+        self.service.hosted_snapshot_at = timezone.now() - timedelta(minutes=16)
+        self.service.save()
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        self.service.hosted_snapshot_at = timezone.now()
+        del self.snapshot["recurring_activity"]
+        self.service.save()
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+
+    def test_notification_claim_and_recovery(self):
+        self.setup_renewal()
+        with (
+            patch.object(Subscription, "should_notify", return_value=True),
+            patch.object(Subscription, "send_notification") as sent,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            Command.notify_expiry()
+            Command.notify_expiry()
+        sent.assert_called_once_with("payment_upcoming")
+        data = self.service.hosted_snapshot["recurring_activity"]
+        data["findings"] = {"latest_commit": "2020-01-01T00:00:00Z"}
+        self.service.save()
+        hosted_recurring.check_activity(self.service.pk)
+        data["findings"] = {}
+        self.service.save()
+        hosted_recurring.check_activity(self.service.pk)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().disable_at)
+        self.prepare()
+
+    def test_unavailable_authorization(self):
+        self.setup_renewal()
+        child, _ = self.prepare()
+        self.assertTrue(hosted_recurring.claim(child))
+        backend = ThePay2Card(child)
+        response = {"state": "error", "parent": {"recurring_payments_available": False}}
+        backend.record_recurring_availability(response, failed=True)
+        backend.record_recurring_failure(response)
+        backend.failure()
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.recurring, "m")
+
+    def test_unsubmitted_restart(self):
+        self.setup_renewal()
+        child, _ = self.prepare()
+        with patch.object(
+            ThePay2Card,
+            "charge_saved_authorization",
+            side_effect=PaymentError("offline"),
+        ) as charge:
+            Command.handle_subscriptions()
+            charge.assert_called_once()
+            with patch.object(ThePay2Card, "complete_notification") as lookup:
+                Command.handle_subscriptions()
+                lookup.assert_called_once()
+            charge.assert_called_once()
+        child.refresh_from_db()
+        self.assertEqual(child.state, Payment.PENDING)
+
+    def test_issued_invoice_blocks_renewal(self):
+        self.setup_renewal()
+        with patch.object(Invoice, "generate_files"):
+            renewal_invoice(self.service, self.sub, InvoiceKind.INVOICE, "PO", "")
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+
+    def test_draft_blocks_renewal(self):
+        self.setup_renewal()
+        self.buy(self.year)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+
+    def test_delivery_failure_after_settlement(self):
+        self.setup_renewal()
+        child, _ = self.prepare()
+        self.assertTrue(hosted_recurring.claim(child))
+        end = self.settle(child).expires
+        with patch(
+            "weblate_web.hosted_entitlements.send_snapshot",
+            return_value=Outcome("retry", "offline"),
+        ):
+            deliver(self.service.pk, 42)
+        process_payment(child)
+        self.assertEqual(Subscription.objects.get().expires, end)
+        self.assertEqual(HostedEntitlementPublication.objects.get().attempts, 1)
+        self.assertEqual(Payment.objects.filter(repeat=self.parent).count(), 1)
+
+    def test_activation_checks(self):
+        self.reserve()
+        parent = self.opt_in(self.package)
+        self.sync()
+        with (
+            self.settings(HOSTED_RECURRING_ALLOWLIST=set()),
+            self.assertRaisesMessage(CommandError, "not_selected"),
+        ):
+            self.transfer()
+        self.row["recurring_payment"] = str(parent.pk)
+        with self.assertRaises(CommandError):
+            self.transfer()
+        self.row["recurring_payment"] = None
+        Payment.objects.filter(pk=parent.pk).update(
+            details={"disabled_recurring_period": "m"}
+        )
+        with self.assertRaisesMessage(CommandError, "invalid_authorization"):
+            self.transfer()
+        self.assertFalse(HostedRecurringAuthority.objects.exists())
+
+    def test_cancel_before_authorized_replacement_settles(self):
+        self.setup_renewal()
+        version = self.client.get(self.url).context["version"]
+        self.client.post(
+            self.url, {"plan": self.year.name, "version": version, "authorize": "yes"}
+        )
+        payment = Payment.objects.get(state=Payment.NEW)
+        payment.backend = "thepay2-card"
+        self.client.post(self.url, {"cancel_renewal": "1"})
+        self.settle(payment)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_signed_activity(self):
+        self.setup_renewal()
+        response = post_snapshot(
+            self.client, **{**self.snapshot, "snapshot_at": timezone.now().isoformat()}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.service.refresh_from_db()
+        self.assertIsNotNone(hosted_recurring.activity(self.service, self.sub))
+        payload = self.service.hosted_snapshot.copy()
+        del payload["recurring_activity"]
+        self.assertEqual(
+            post_snapshot(
+                self.client, **payload, snapshot_at=timezone.now().isoformat()
+            ).status_code,
+            200,
+        )
+        self.service.refresh_from_db()
+        self.assertIsNone(hosted_recurring.activity(self.service, self.sub))

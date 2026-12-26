@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -33,9 +34,12 @@ from django.utils import timezone
 from django.utils.html import strip_tags
 from django.utils.translation import get_language, override
 
+from weblate_web import hosted_checkout, hosted_recurring
 from weblate_web.crm.renewals import reconcile_renewal_follow_ups
 from weblate_web.invoices.models import InvoiceKind
 from weblate_web.models import (
+    HostedRecurringAuthority,
+    HostedRenewalAttempt,
     Service,
     ServiceKind,
     Subscription,
@@ -64,16 +68,24 @@ def thepay_renewals() -> PaymentQuerySet:
 
 
 def unresolved_thepay_renewals() -> PaymentQuerySet:
-    return thepay_renewals().filter(
-        Q(state__in=(Payment.NEW, Payment.PENDING, Payment.ACCEPTED))
-        | (
-            Q(state=Payment.CANCELLED)
-            & (
-                Q(details__response__state__isnull=True)
-                | ~Q(
-                    details__response__state__in=(
-                        ThePay2Card.failed_payment_states
-                        | ThePay2Card.closed_preauthorization_states
+    return (
+        thepay_renewals()
+        .exclude(
+            pk__in=HostedRenewalAttempt.objects.filter(withdrawn=True).values(
+                "payment_id"
+            )
+        )
+        .filter(
+            Q(state__in=(Payment.NEW, Payment.PENDING, Payment.ACCEPTED))
+            | (
+                Q(state=Payment.CANCELLED)
+                & (
+                    Q(details__response__state__isnull=True)
+                    | ~Q(
+                        details__response__state__in=(
+                            ThePay2Card.failed_payment_states
+                            | ThePay2Card.closed_preauthorization_states
+                        )
                     )
                 )
             )
@@ -118,6 +130,10 @@ def reconcile_thepay_renewal(payment: Payment) -> None:
 
 
 def submit_renewal(payment: Payment, payload: dict[str, Any] | None) -> None:
+    if payment.extra.get("hosted_automatic") is True and (
+        payload is None or not hosted_recurring.claim(payment)
+    ):
+        return
     if payload is None:
         payment.trigger_recurring()
         return
@@ -139,6 +155,116 @@ def reserve_thepay_charge(backend: ThePay2Card, attempt: int) -> dict[str, Any]:
     child.state = Payment.PENDING
     child.save(update_fields=["amount", "requested_amount", "state", "details"])
     return payload
+
+
+@transaction.atomic
+def resume_payload(payment: Payment) -> dict[str, Any]:
+    return ThePay2Card(payment).saved_authorization_payload()
+
+
+def reconcile_attempt(payment: Payment) -> None:
+    if (
+        payment.extra.get("hosted_automatic") is True
+        and HostedRenewalAttempt.objects.filter(
+            payment=payment, submitted=None, withdrawn=False
+        ).exists()
+    ):
+        submit_renewal(payment, resume_payload(payment))
+        return
+    if payment.state != Payment.ACCEPTED:
+        reconcile_thepay_renewal(payment)
+    process_accepted_renewal(payment)
+
+
+def prepare_hosted(
+    candidate: Subscription, timestamp: datetime
+) -> tuple[Payment, dict[str, Any]] | None:
+    from weblate_web.hosted_obligations import blocking_obligation  # ruff: ignore[import-outside-top-level]
+
+    # Called inside prepare_renewal's durable transaction. Lock existing
+    # payment before service, matching checkout and provider callbacks.
+    source = (
+        HostedRecurringAuthority.objects.filter(subscription=candidate)
+        .values_list("source_id", flat=True)
+        .first()
+    )
+    if not source:
+        return None
+    original = Payment.objects.select_for_update().get(pk=source)
+    service = Service.objects.select_for_update().get(pk=candidate.service_id)
+    sub = Subscription.objects.select_for_update().get(pk=candidate.pk)
+    record = hosted_recurring.mandate(sub)
+    if (
+        not record
+        or record.source_id != original.pk
+        or candidate.expires != sub.expires
+        or candidate.payment_id != sub.payment_id
+        or not hosted_recurring.eligible(record, timestamp)
+    ):
+        return None
+    if unresolved_thepay_renewals().filter(
+        extra__hosted_billing=service.hosted_billing
+    ).exists() or blocking_obligation(service, include_quotes=True):
+        return None
+    try:
+        if hosted_checkout.obligations(service) != (None, None):
+            return None
+    except ValueError:
+        return None
+    return reserve_hosted(service, record, original, timestamp)
+
+
+def reserve_hosted(
+    service: Service,
+    record: HostedRecurringAuthority,
+    original: Payment,
+    timestamp: datetime,
+) -> tuple[Payment, dict[str, Any]] | None:
+    sub = record.subscription
+    attempts = HostedRenewalAttempt.objects.filter(
+        authority=record, generation=record.generation, boundary=sub.expires
+    )
+    if attempts.filter(payment__created__gte=timestamp).exists():
+        return None
+    number = attempts.filter(payment__state=Payment.REJECTED).count() + 1
+    if number > Payment.RECURRING_ATTEMPT_LIMIT:
+        hosted_recurring.change_source(record, None, "exhausted")
+        return None
+    offer = next(
+        (o for o in hosted_checkout.offers(sub) if o.package == sub.package), None
+    )
+    if not offer:
+        return None
+    error = False
+    if original.customer.vat:
+        try:
+            original.customer.prepayment_validation(automated=True)
+        except ValidationError:
+            error = True
+        error = error or original.customer.vat_recently_invalid
+    invoice = hosted_checkout.checkout_invoice(
+        service, sub, replace(offer, start=sub.expires), kind=InvoiceKind.DRAFT
+    )
+    invoice.extra.update(hosted_automatic=True, hosted_generation=record.generation)
+    invoice.save(update_fields=["extra"])
+    child = invoice.create_payment(backend=original.backend, repeat=original)
+    HostedRenewalAttempt.objects.create(
+        payment=child,
+        authority=record,
+        generation=record.generation,
+        boundary=sub.expires,
+        number=attempts.count() + 1,
+    )
+    if error:
+        child.details.update(
+            recurring_attempt=number, failure_code=Payment.VAT_VALIDATION_FAILURE
+        )
+        child.state = Payment.REJECTED
+        child.save(update_fields=["state", "details"])
+        hosted_recurring.failed_attempt(child)
+        return None
+    backend = ThePay2Card(child)
+    return backend.payment, reserve_thepay_charge(backend, number)
 
 
 class Command(BaseCommand):
@@ -199,6 +325,9 @@ class Command(BaseCommand):
                 not subscription.service.is_donation
                 and subscription.has_accepted_renewal_payment()
             ):
+                continue
+            if subscription.service.is_hosted_workspace:
+                hosted_recurring.reminders(subscription, timestamp)
                 continue
             try:
                 payment = subscription.payment_obj
@@ -348,6 +477,8 @@ class Command(BaseCommand):
         timestamp: datetime,
         disable_donations: list[tuple[Subscription, Payment | None]] | None,
     ) -> tuple[Payment, dict[str, Any] | None] | None:
+        if candidate.service.is_hosted_workspace:
+            return prepare_hosted(candidate, timestamp)
         # Recheck the renewal under the lock, and require the UID to commit
         # before the caller is allowed to submit the charge.
         subscription = (
@@ -412,6 +543,15 @@ class Command(BaseCommand):
     ) -> list[tuple[Subscription, Payment | None]]:
         now = timezone.now()
         disable_donations: list[tuple[Subscription, Payment | None]] = []
+        if service_kind != ServiceKind.DONATION:
+            for service_id in HostedRecurringAuthority.objects.filter(
+                source__isnull=False
+            ).values_list("pk", flat=True):
+                hosted_recurring.check_activity(service_id)
+            for withdrawn in HostedRenewalAttempt.objects.filter(
+                withdrawn=True, payment__state=Payment.PENDING
+            ):
+                hosted_recurring.withdraw(withdrawn.pk)
         unresolved = unresolved_thepay_renewals()
         if service_kind == ServiceKind.DONATION:
             unresolved = unresolved.filter(extra__has_key="donation_service")
@@ -430,9 +570,7 @@ class Command(BaseCommand):
             )
             reconciled_targets.add((target_key, payment.extra[target_key]))
             try:
-                if payment.state != Payment.ACCEPTED:
-                    reconcile_thepay_renewal(payment)
-                process_accepted_renewal(payment)
+                reconcile_attempt(payment)
             except Exception as error:  # pylint: disable=broad-exception-caught
                 # A failed settlement keeps this renewal on hold without
                 # preventing the rest of the batch from running.
