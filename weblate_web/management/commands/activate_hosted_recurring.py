@@ -18,7 +18,13 @@ from weblate_web.hosted_reconstruction import (
     payment_history,
     resolve_purchases,
 )
-from weblate_web.hosted_recurring import activity, selected, valid_source
+from weblate_web.hosted_recurring import (
+    activity,
+    pending_consent,
+    pending_generation,
+    selected,
+    valid_source,
+)
 from weblate_web.hosted_services import lock_hosted_sync
 from weblate_web.management.commands.activate_hosted_checkout import (
     Command as CheckoutCommand,
@@ -117,9 +123,22 @@ class Command(CheckoutCommand):
                 else None,
                 undelivered_notices=list(
                     existing.hostedrenewalevent_set.filter(
-                        delivered=None, evidence__has_key="kind"
+                        delivered=None, superseded=None, evidence__has_key="kind"
                     ).values_list("pk", flat=True)
                 ),
+                notification_failures=[
+                    {
+                        "id": event.pk,
+                        "failures": event.failures,
+                        "error": event.last_error,
+                        "retry_at": event.retry_at.isoformat()
+                        if event.retry_at
+                        else None,
+                    }
+                    for event in existing.hostedrenewalevent_set.filter(
+                        delivered=None, superseded=None, failures__gt=0
+                    )
+                ],
                 attempts=[
                     str(pk)
                     for pk in existing.hostedrenewalattempt_set.exclude(
@@ -168,6 +187,7 @@ class Command(CheckoutCommand):
         ):
             raise Review("outstanding_obligation")
         source = verify_history(row, inventory, service, result)
+        generation = pending_generation(service) + 1
         latest = sub.payment
         if latest and latest.extra.get("hosted_checkout") is True:
             if (
@@ -182,8 +202,7 @@ class Command(CheckoutCommand):
                 raise Review("purchase_conflict")
             source = (
                 latest
-                if latest.recurring
-                and latest.extra.get("hosted_consent") == latest.recurring
+                if latest.recurring and latest == pending_consent(service)
                 else None
             )
         elif source and (
@@ -197,6 +216,7 @@ class Command(CheckoutCommand):
             raise Review("invalid_authorization")
         result.update(
             status="would_activate",
+            initial_generation=generation,
             service=service.pk,
             subscription=sub.pk,
             source=str(source.pk) if source else None,
@@ -209,6 +229,7 @@ class Command(CheckoutCommand):
                 subscription=sub,
                 source=source,
                 reason=self.reason,
-                evidence=dict(result),
+                generation=generation,
+                evidence={**result, "status": "activated"},
             )
             result.update(status="activated")

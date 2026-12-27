@@ -1610,11 +1610,17 @@ A failed purchase leaves it intact. Replacements and cancellation advance
 the generation. A different generation cannot settle an earlier automatic
 attempt. Cancellation leaves paid dates and workspace lifecycle untouched.
 Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
+Before transfer, the same page shows pending consent. Revoking it records
+the actor, payment, generation and time in `HostedConsentRevocation`.
+Verify this in the sandbox before settlement, then settle and transfer.
+The purchase must still grant coverage and transfer with a null source.
+Only a fresh opt-in can replace revoked consent. A cancellation form opened
+before transfer remains valid for the exact authorization adopted.
 
 ### Coordinated deployment and sandbox activation
 
 1. Deploy core #23769 and Hosted #2043 with the step 06 billing policy.
-   On the website run `./manage.py migrate` through `0069_hosted_recurring`
+   On the website run `./manage.py migrate` through `0070_hosted_renewal_recovery`
    and `./manage.py sync_packages`. Upgrade all website processes with
    `HOSTED_RECURRING_ENABLED = False` and `HOSTED_RECURRING_ALLOWLIST = set()`.
    Deploy the Hosted changes, run `weblate migrate` on its default database,
@@ -1622,7 +1628,8 @@ Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
    accepting new authorizations. Leave `PAYMENT_RECURRING_ACTIVITY_ENABLED`
    false until the website understands the optional activity snapshot.
 
-2. Follow step 06 registration, reservation, reconstruction and checkout
+2. Resolve pending inactivity cancellations on Hosted **before reservation**.
+   Follow step 06 registration, reservation, reconstruction and checkout
    activation for the test pair. Preserve the trusted exports. Configure
    `HOSTED_RECURRING_ALLOWLIST = {(123, 42)}` on the website. Leave automatic
    execution off. For an unpaid workspace, complete a sandbox card purchase
@@ -1654,8 +1661,7 @@ Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
 
    Require `would_activate` and review the service, subscription, payer,
    original source and latest payment. A null source means no automatic
-   renewal. A blocking finding exits nonzero. Resolve any pending inactivity
-   cancellation on Hosted **before reservation**. Reconcile conflicting
+   renewal. A blocking finding exits nonzero. Reconcile conflicting
    obligations, missing payments, provider holds and mismatched identities
    before repeating. Expect `activated` then `already_activated` on replay.
    Replay reports the current generation, source, deadline, unprocessed
@@ -1682,11 +1688,18 @@ Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
   concurrent manual checkout create no duplicate obligation.
 - Inspect `HostedRenewalAttempt` and its payment UUID. A draft and pending
   child commit first. A second locked check commits `submitted` before POST.
+  Both checks cover open quotes, invoices, ambiguous payer obligations
+  and competing attempts. Only the reserved child and its own draft are
+  exempt at submission. Add a quote between checks and restart the worker
+  to verify withdrawal without provider contact or a failed attempt.
   Cancellation withdraws unclaimed work. A worker can resume a reservation
   without a submission claim. A claimed request may already have reached the
   provider. Stop a worker after submission and verify subsequent runs look up
   the same UUID without resubmitting. Only definite rejections permit another
-  attempt, up to three failures. A 404 or timeout requires investigation.
+  attempt, at least 24 hours after rejection. Three failures for one
+  generation and paid end disable renewal. Migration starts a conservative
+  24-hour wait for older rejections without timestamps. Unavailable
+  mandates stop immediately. A 404 or timeout requires investigation.
   Compare provider records, invoice, authorization and attempts before any
   manual resolution. Never delete an attempt or reset its submission claim.
   Unsupported methods or unavailable saved authorizations require a new
@@ -1700,17 +1713,30 @@ Owners can disable renewal at `/en/subscription/hosted/42/` during a pause.
   processed receipt and a pending publication. Restore the receiver and run
   `./manage.py reconcile_hosted_entitlements --billing 42 --retry-failed`
   for a failed delivery. For a lost acknowledgement use
-  `./manage.py reconcile_hosted_entitlements --billing 42 --resend`.
+  `./manage.py reconcile_hosted_entitlements --billing 42`. Use
+  `./manage.py reconcile_hosted_entitlements --billing 42 --resend` only
+  for an already acknowledged publication.
   Run `weblate sync_hosted_billings 42` on Hosted and verify revision agreement.
 - Remove project administrators and verify charges stop. Exercise inactivity,
   recovery, deadline cancellation and owner cancellation with both switches
   paused. Activity is captured every five minutes. Missing or older than
-  fifteen minutes blocks charging. Hosted continues grace and removal.
+  fifteen minutes blocks charging. Verify that entitlement drift or a
+  payer conflict yields a snapshot without activity, replacing any previous
+  evidence. Check Hosted association, reservation and applied entitlement
+  before resynchronizing. Hosted continues grace and removal.
 - Monitor scheduler errors, inactive deadlines, failed payments, pending
   submissions, review holds, publication conflicts and notification claims.
   Check one reminder per scheduled slot and one failure notice per attempt.
-  An undelivered claim can indicate a crash after sending. Check mail logs
-  first. For a confirmed unsent and still applicable claim, substitute its
+  The daily scheduler retries missed callbacks and retries delivery failures
+  after 1, 2, 4 and 7 days. Rerun the activation command with the same pair
+  to inspect `notification_failures`, error classes and retry times. A null
+  retry time on a failed event requires manual review. Check recipients,
+  mail logs, current activity and `customer_sent` before manual delivery.
+  Administrator retries skip a successful customer dispatch. Inactivity
+  blocks charging immediately. Only successful customer dispatch starts
+  the notice period. Recovery or replacement supersedes the old warning.
+  A crash after sending can leave an undelivered claim. For a confirmed
+  unsent and still applicable claim, substitute its
   ID in `./manage.py shell -c 'from weblate_web.hosted_recurring import deliver_notice; deliver_notice(17)'`.
   SMTP delivery cannot be atomic with database commits.
 

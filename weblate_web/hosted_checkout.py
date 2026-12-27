@@ -398,8 +398,12 @@ def offer_version(
     service: Service, sub: Subscription | None, choices: list[Offer]
 ) -> str:
     """Reject stale forms, including first purchases replayed after settlement."""
+    from weblate_web import hosted_recurring  # ruff: ignore[import-outside-top-level]
+
+    renewal = hosted_recurring.management(service)
     discount = service.customer.discount
     state = (
+        renewal.generation if renewal else hosted_recurring.pending_generation(service),
         service.pk,
         service.hosted_billing,
         service.customer_id,

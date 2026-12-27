@@ -54,8 +54,13 @@ def needs_renewal_follow_up(subscription: Subscription) -> bool:
     payment = subscription.payment
     has_automatic_payment = payment is not None and bool(payment.recurring)
     if subscription.service.is_hosted_workspace:
+        from weblate_web import hosted_recurring  # ruff: ignore[import-outside-top-level]
+
+        record = hosted_recurring.mandate(subscription)
         has_automatic_payment = bool(
-            getattr(getattr(subscription, "hosted_renewal", None), "source_id", None)
+            record
+            and record.source
+            and hosted_recurring.verified_source(record, record.source)
         )
     return (
         subscription.service.kind == ServiceKind.SERVICE
