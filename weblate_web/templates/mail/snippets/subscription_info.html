@@ -7,7 +7,11 @@
   <p>
     {% blocktranslate with price=subscription.get_expected_payment_amount|price_format_convert:subscription.payment_obj.get_currency_display %}Subscription price: {{ price }}{% endblocktranslate %}
   </p>
-  {% if subscription.payment_obj.card_info %}
+  {% if subscription.service.is_hosted_workspace %}
+    {% if subscription.hosted_renewal.source.masked_card %}
+      <p>{% blocktranslate with card_number=subscription.hosted_renewal.source.masked_card %}Saved card: {{ card_number }}{% endblocktranslate %}</p>
+    {% endif %}
+  {% elif subscription.payment_obj.card_info %}
     <p>
       {% blocktranslate with card_number=subscription.payment_obj.get_card_number %}Saved card: {{ card_number }}{% endblocktranslate %}
     </p>

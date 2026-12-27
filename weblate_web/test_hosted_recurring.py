@@ -20,6 +20,7 @@ from weblate_web.management.commands.recurring_payments import Command, submit_r
 from weblate_web.models import (
     HostedEntitlementPublication,
     HostedRecurringAuthority,
+    HostedRenewalAttempt,
     HostedRenewalEvent,
     Subscription,
     get_period_delta,
@@ -34,6 +35,8 @@ from weblate_web.test_hosted_services import post_snapshot
 class RecurringTest(CheckoutTestCase):
     def setUp(self):
         super().setUp()
+        self.user.email = "owner@example.com"
+        self.user.save()
         self.enterContext(
             self.settings(
                 HOSTED_RECURRING_ALLOWLIST={(self.service.pk, 42)},
@@ -204,8 +207,10 @@ class RecurringTest(CheckoutTestCase):
             data[key] = True
         data["findings"] = {"latest_commit": "2020-01-01T00:00:00Z"}
         self.service.save()
-        for _ in range(2):
-            hosted_recurring.check_activity(self.service.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            for _ in range(2):
+                hosted_recurring.check_activity(self.service.pk)
+        self.assertIsNotNone(HostedRecurringAuthority.objects.get().disable_at)
         self.assertEqual(HostedRenewalEvent.objects.count(), 1)
         self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
         HostedRecurringAuthority.objects.update(
@@ -268,6 +273,10 @@ class RecurringTest(CheckoutTestCase):
             backend = ThePay2Card(child)
             backend.failure()
             backend.failure()
+            self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+            HostedRenewalAttempt.objects.filter(payment=child).update(
+                rejected_at=timezone.now() - timedelta(days=1)
+            )
         self.assertEqual(
             HostedRenewalEvent.objects.filter(
                 key__startswith="payment_failed:"
@@ -305,7 +314,8 @@ class RecurringTest(CheckoutTestCase):
         ):
             Command.notify_expiry()
             Command.notify_expiry()
-        sent.assert_called_once_with("payment_upcoming")
+        self.assertEqual(sent.call_count, 2)
+        sent.assert_any_call("payment_upcoming", audience="customer")
         data = self.service.hosted_snapshot["recurring_activity"]
         data["findings"] = {"latest_commit": "2020-01-01T00:00:00Z"}
         self.service.save()
@@ -345,6 +355,184 @@ class RecurringTest(CheckoutTestCase):
             charge.assert_called_once()
         child.refresh_from_db()
         self.assertEqual(child.state, Payment.PENDING)
+
+    def test_late_quote_after_restart(self):
+        self.setup_renewal()
+        child, _ = self.prepare()
+        quote = Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.QUOTE,
+            category=self.package.category,
+            extra={"service": self.service.pk},
+        )
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            Command.handle_subscriptions()
+            charge.assert_not_called()
+        child.refresh_from_db()
+        self.assertEqual(child.state, Payment.CANCELLED)
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+        quote.delete()
+        retry, _ = self.prepare()
+        self.assertEqual(retry.details["recurring_attempt"], 1)
+
+    def test_late_ambiguous_payment(self):
+        self.setup_renewal()
+        child, payload = self.prepare()
+        Payment.objects.create(customer=self.customer, amount=10, state=Payment.PENDING)
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            submit_renewal(child, payload)
+            charge.assert_not_called()
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+
+    def test_late_invoice(self):
+        self.setup_renewal()
+        child, payload = self.prepare()
+        Invoice.objects.create(
+            customer=self.customer,
+            kind=InvoiceKind.INVOICE,
+            category=self.package.category,
+            extra={"service": self.service.pk},
+        )
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            submit_renewal(child, payload)
+            charge.assert_not_called()
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+
+    def test_closed_preauthorization(self):
+        self.setup_renewal()
+        child, _ = self.prepare()
+        self.assertTrue(hosted_recurring.claim(child))
+        with patch.object(
+            ThePay2Card, "request", return_value={"state": "preauth_expired"}
+        ):
+            ThePay2Card(child).complete_notification()
+        child.refresh_from_db()
+        self.assertEqual(child.state, Payment.REJECTED)
+        self.assertIsNotNone(child.hostedrenewalattempt.rejected_at)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        self.assertTrue(
+            HostedRenewalEvent.objects.filter(evidence__kind="payment_failed").exists()
+        )
+
+    def fail_warning(self):
+        self.setup_renewal()
+        activity = self.snapshot["recurring_activity"]
+        assert isinstance(activity, dict)
+        activity["findings"] = {"latest_commit": "2020-01-01T00:00:00Z"}
+        self.service.save()
+        with (
+            patch.object(Subscription, "send_notification", side_effect=OSError),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            hosted_recurring.check_activity(self.service.pk)
+        event = HostedRenewalEvent.objects.get()
+        self.assertEqual(event.last_error, "OSError")
+        self.assertIsNone(HostedRecurringAuthority.objects.get().disable_at)
+        self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        hosted_recurring.retry_notices(timezone.now())
+        event.refresh_from_db()
+        self.assertEqual(event.failures, 1)
+        event.retry_at = timezone.now()
+        event.save()
+        return event
+
+    def test_warning_retry_limit(self):
+        event = self.fail_warning()
+        with patch.object(
+            Subscription, "send_notification", side_effect=OSError
+        ) as send:
+            for days in (2, 4, 7, None):
+                now = timezone.now()
+                HostedRenewalEvent.objects.filter(pk=event.pk).update(retry_at=now)
+                hosted_recurring.retry_notices(now)
+                event.refresh_from_db()
+                if days:
+                    self.assertGreaterEqual(event.retry_at, now + timedelta(days=days))
+                else:
+                    self.assertIsNone(event.retry_at)
+            hosted_recurring.retry_notices(timezone.now())
+            self.assertEqual(send.call_count, 4)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().disable_at)
+        hosted_recurring.deliver_notice(event.pk)
+        event.refresh_from_db()
+        self.assertIsNotNone(event.delivered)
+        self.assertEqual(event.failures, 5)
+
+    def test_no_dispatch_does_not_start_deadline(self):
+        event = self.fail_warning()
+        with patch("django.core.mail.EmailMultiAlternatives.send", return_value=0):
+            hosted_recurring.retry_notices(timezone.now())
+        event.refresh_from_db()
+        self.assertIsNone(event.customer_sent)
+        self.assertEqual(event.failures, 2)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().disable_at)
+
+    def test_rejection_then_replacement(self):
+        self.setup_renewal()
+        boundary = self.sub.expires
+        child, _ = self.prepare()
+        self.assertTrue(hosted_recurring.claim(child))
+        ThePay2Card(child).failure()
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            Command.handle_subscriptions()
+            Command.handle_subscriptions()
+            charge.assert_not_called()
+        self.assertEqual(HostedRenewalAttempt.objects.count(), 1)
+        self.opt_in(self.package)
+        self.sub.expires = boundary
+        self.sub.save()
+        self.sync()
+        retry, _ = self.prepare()
+        self.assertEqual(retry.details["recurring_attempt"], 1)
+        self.assertNotEqual(retry.repeat_id, child.repeat_id)
+
+    def test_lifecycle_rechecked(self):
+        self.setup_renewal()
+        with patch.object(Subscription, "uses_payment_lifecycle", return_value=False):
+            self.assertIsNone(Command.prepare_renewal(self.sub, timezone.now(), None))
+        child, _ = self.prepare()
+        with patch.object(Subscription, "could_be_obsolete", return_value=True):
+            self.assertFalse(hosted_recurring.claim(child))
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+
+    def test_warning_retry(self):
+        event = self.fail_warning()
+        with patch.object(
+            Subscription, "send_notification", side_effect=[None, OSError, None]
+        ) as send:
+            Command.handle_subscriptions()
+            event.refresh_from_db()
+            self.assertIsNotNone(event.customer_sent)
+            self.assertIsNone(event.delivered)
+            self.assertEqual(
+                HostedRecurringAuthority.objects.get().disable_at,
+                event.customer_sent + timedelta(days=30),
+            )
+            hosted_recurring.deliver_notice(event.pk)
+            hosted_recurring.deliver_notice(event.pk)
+            self.assertEqual(send.call_count, 3)
+            send.assert_called_with("hosted_inactive", audience="admin")
+        event.refresh_from_db()
+        self.assertIsNotNone(event.delivered)
+
+    def test_warning_recovery(self):
+        event = self.fail_warning()
+        activity = self.snapshot["recurring_activity"]
+        assert isinstance(activity, dict)
+        activity["findings"] = {}
+        self.service.save()
+        with patch.object(Subscription, "send_notification") as send:
+            hosted_recurring.retry_notices(timezone.now())
+            send.assert_not_called()
+        event.refresh_from_db()
+        self.assertIsNotNone(event.superseded)
+
+    def test_warning_replacement(self):
+        event = self.fail_warning()
+        self.opt_in(self.year)
+        event.refresh_from_db()
+        self.assertIsNotNone(event.superseded)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().disable_at)
 
     def test_issued_invoice_blocks_renewal(self):
         self.setup_renewal()
@@ -404,6 +592,56 @@ class RecurringTest(CheckoutTestCase):
         self.settle(payment)
         self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
 
+    def test_pending_revocation(self):
+        self.reserve()
+        payment = self.opt_in(self.package)
+        payment.card_info = {"number": "4111111111111234"}
+        payment.save()
+        self.sync()
+        with self.settings(
+            HOSTED_RECURRING_ENABLED=False, HOSTED_CHECKOUT_ENABLED=False
+        ):
+            response = self.client.get(self.url)
+            self.assertContains(response, "•••• 1234")
+            self.assertNotContains(response, "411111111111")
+            token = response.context["pending_token"]
+            for _ in range(2):
+                self.client.post(self.url, {"cancel_renewal": token})
+        self.assertEqual(hosted_recurring.pending_generation(self.service), 1)
+        self.transfer()
+        record = HostedRecurringAuthority.objects.get()
+        self.assertIsNone(record.source_id)
+        self.assertEqual(record.evidence["status"], "activated")
+        self.assertEqual(record.subscription.expires, self.sub.expires)
+        payment.refresh_from_db()
+        self.assertEqual(payment.recurring, "m")
+
+    def test_revocation_before_settlement(self):
+        self.reserve()
+        version = self.client.get(self.url).context["version"]
+        self.client.post(
+            self.url,
+            {"plan": self.package.name, "version": version, "authorize": "yes"},
+        )
+        payment = Payment.objects.get(state=Payment.NEW)
+        token = self.client.get(self.url).context["pending_token"]
+        self.assertTrue(token)
+        self.client.post(self.url, {"cancel_renewal": token})
+        payment.backend = "thepay2-card"
+        self.sub = self.settle(payment)
+        self.sync()
+        self.transfer()
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_transfer_between_form_and_post(self):
+        self.reserve()
+        self.opt_in(self.package)
+        self.sync()
+        token = self.client.get(self.url).context["pending_token"]
+        self.transfer()
+        self.client.post(self.url, {"cancel_renewal": token})
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
     def test_signed_activity(self):
         self.setup_renewal()
         response = post_snapshot(
@@ -414,6 +652,8 @@ class RecurringTest(CheckoutTestCase):
         self.assertIsNotNone(hosted_recurring.activity(self.service, self.sub))
         payload = self.service.hosted_snapshot.copy()
         del payload["recurring_activity"]
+        payload.update(payment_ids=[], administrators=[])
+        child, request = self.prepare()
         self.assertEqual(
             post_snapshot(
                 self.client, **payload, snapshot_at=timezone.now().isoformat()
@@ -422,3 +662,7 @@ class RecurringTest(CheckoutTestCase):
         )
         self.service.refresh_from_db()
         self.assertIsNone(hosted_recurring.activity(self.service, self.sub))
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            submit_renewal(child, request)
+            charge.assert_not_called()
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)

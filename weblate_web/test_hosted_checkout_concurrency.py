@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth.models import User
-from django.db import connection, connections
+from django.db import connection, connections, transaction
 from django.test import (
     Client,
     TransactionTestCase,
@@ -23,6 +23,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from weblate_web import hosted_recurring
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_checkout import checkout_invoice, offers
 from weblate_web.hosted_entitlements import refresh
@@ -33,6 +34,7 @@ from weblate_web.models import (
     HostedEntitlementPublication,
     HostedRecurringAuthority,
     HostedRenewalAttempt,
+    HostedRenewalEvent,
     Package,
     Service,
     Subscription,
@@ -165,11 +167,11 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         )
         self.payment.save()
 
-    def setup_renewal(self):
+    def setup_renewal(self, *, transfer=True):
         self.prepare()
         self.payment.backend = "thepay2-card"
         self.payment.recurring = "m"
-        self.invoice.extra["hosted_consent"] = "m"
+        self.invoice.extra.update(hosted_consent="m", hosted_consent_generation=0)
         self.invoice.save()
         self.payment.extra = self.invoice.extra
         self.enterContext(
@@ -205,10 +207,14 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
             },
         )
         self.service.save()
+        if transfer:
+            self.transfer()
+
+    def transfer(self):
         HostedRecurringAuthority.objects.create(
             activation=HostedCheckoutActivation.objects.get(),
             subscription=self.sub,
-            source=self.payment,
+            source=hosted_recurring.pending_consent(self.service),
             reason="sandbox",
             evidence={"source": str(self.payment.pk)},
         )
@@ -223,8 +229,6 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
                 barrier.wait()
                 if worker == "renew":
                     Renew.prepare_renewal(self.sub, timezone.now(), None)
-                elif worker == "cancel":
-                    self.clients[1].post(self.url, {"cancel_renewal": "1"})
                 else:
                     self.clients[1].post(
                         self.url, {"version": version, "plan": "hosted:40k-m"}
@@ -239,9 +243,79 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         self.race_renewal("renew")
         self.assertEqual(HostedRenewalAttempt.objects.count(), 1)
 
+    def cancel_during_commit(self, action, token):
+        barrier = Barrier(2, timeout=15)
+
+        def cancel():
+            try:
+                barrier.wait()
+                return (
+                    self.clients[1]
+                    .post(self.url, {"cancel_renewal": token})
+                    .status_code
+                )
+            finally:
+                connections.close_all()
+
+        def pause_commit(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if sql.startswith("INSERT INTO") and (
+                "hostedrenewalattempt" in sql or "hostedrecurringauthority" in sql
+            ):
+                barrier.wait()
+            return result
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(cancel)
+            with connection.execute_wrapper(pause_commit):
+                action()
+            self.assertEqual(result.result(), 302)
+
+    def test_cancel_during_transfer(self):
+        self.setup_renewal(transfer=False)
+        token = self.clients[0].get(self.url).context["pending_token"]
+        self.assertTrue(token)
+
+        @transaction.atomic
+        def transfer():
+            Service.objects.select_for_update().get(pk=self.service.pk)
+            self.transfer()
+
+        self.cancel_during_commit(transfer, token)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_concurrent_notice(self):
+        self.setup_renewal()
+        event = HostedRenewalEvent.objects.create(
+            authority=HostedRecurringAuthority.objects.get(),
+            key=f"reminder:{self.sub.expires.isoformat()}:-2",
+            evidence={"kind": "payment_upcoming"},
+        )
+        barrier = Barrier(2, timeout=15)
+
+        def deliver(pk):
+            try:
+                barrier.wait()
+                hosted_recurring.deliver_notice(pk)
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(Subscription, "send_notification") as send,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            list(pool.map(deliver, [event.pk, event.pk]))
+        self.assertEqual(send.call_count, 2)
+        send.assert_any_call("payment_upcoming", audience="customer")
+        event.refresh_from_db()
+        self.assertIsNotNone(event.delivered)
+
     def test_renewal_cancel(self):
-        self.race_renewal("cancel")
-        self.assertFalse(HostedRenewalAttempt.objects.filter(withdrawn=False).exists())
+        self.setup_renewal()
+        self.cancel_during_commit(
+            lambda: Renew.prepare_renewal(self.sub, timezone.now(), None), "1"
+        )
+        self.assertTrue(HostedRenewalAttempt.objects.get().withdrawn)
         self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
 
     def test_manual_automatic(self):

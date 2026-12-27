@@ -2041,7 +2041,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                         continue
                 yield invoice
 
-    def send_notification(self, notification: str) -> None:
+    def send_notification(self, notification: str, *, audience: str = "both") -> None:
         context = self.get_notification_context()
         if not self.service.is_donation and notification in {
             "payment_missing",
@@ -2056,6 +2056,8 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                 if not invoices or any(
                     not invoice.can_be_paid() for invoice in invoices
                 ):
+                    if audience != "both":
+                        raise RuntimeError("Outstanding renewal invoice")
                     return
                 invoice = invoices[0]
                 context.update(
@@ -2069,7 +2071,12 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                         for upcoming in self.service.customer.get_upcoming_payment_invoices()
                         if upcoming.pk not in renewal_invoice_ids
                     ]
-        self.service.customer.send_notification(notification, **context)
+        if audience != "admin":
+            if audience == "customer":
+                context["require_delivery"] = True
+            self.service.customer.send_notification(notification, **context)
+        if audience == "customer":
+            return
         with override("en"):
             send_notification(
                 notification,
@@ -2797,6 +2804,26 @@ class HostedEntitlementPublication(models.Model):
         return f"{self.billing} / {self.revision} / {self.status}"
 
 
+class HostedConsentRevocation(models.Model):
+    """Owner withdrawal before transfer, independent of immutable receipts."""
+
+    activation = models.ForeignKey(HostedCheckoutActivation, on_delete=models.PROTECT)
+    generation = models.PositiveIntegerField()
+    payment_id = models.UUIDField()
+    actor_id = models.PositiveBigIntegerField()
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("activation", "generation"), name="hosted_consent_revocation"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"Revoked Hosted consent {self.payment_id}"
+
+
 class HostedRecurringAuthority(models.Model):
     """The transfer survives checkout pauses and cancellation of individual mandates."""
 
@@ -2826,6 +2853,7 @@ class HostedRenewalAttempt(models.Model):
     boundary = models.DateTimeField()
     number = models.PositiveIntegerField()
     submitted = models.DateTimeField(null=True)
+    rejected_at = models.DateTimeField(null=True)
     withdrawn = models.BooleanField(default=False)
 
     class Meta:
@@ -2848,6 +2876,11 @@ class HostedRenewalEvent(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     evidence = models.JSONField(default=dict)
     delivered = models.DateTimeField(null=True)
+    customer_sent = models.DateTimeField(null=True)
+    superseded = models.DateTimeField(null=True)
+    failures = models.PositiveIntegerField(default=0)
+    retry_at = models.DateTimeField(null=True)
+    last_error = models.CharField(max_length=180, blank=True)
 
     class Meta:
         constraints = [

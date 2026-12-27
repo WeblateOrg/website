@@ -543,6 +543,11 @@ class Backend:
             invoice = self.payment.draft_invoice
         if self.payment:
             kwargs["payment"] = self.payment
+        if (
+            notification == "payment_failed"
+            and self.payment.extra.get("hosted_automatic") is True
+        ):
+            kwargs["require_delivery"] = True
         self.payment.customer.send_notification(
             notification,
             invoice=invoice,
@@ -1457,6 +1462,12 @@ class ThePay2Card(Backend):
                 not self.payment.is_under_settlement_review
                 and self.payment.state != Payment.CANCELLED
             ):
+                if (
+                    self.payment.repeat_id
+                    and self.payment.extra.get("hosted_automatic") is True
+                ):
+                    self.record_recurring_failure(response)
+                    return False
                 self.payment.details["reject_reason"] = state
                 self.payment.state = Payment.REJECTED
         elif state in self.failed_payment_states:

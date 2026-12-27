@@ -179,8 +179,6 @@ def reconcile_attempt(payment: Payment) -> None:
 def prepare_hosted(
     candidate: Subscription, timestamp: datetime
 ) -> tuple[Payment, dict[str, Any]] | None:
-    from weblate_web.hosted_obligations import blocking_obligation  # ruff: ignore[import-outside-top-level]
-
     # Called inside prepare_renewal's durable transaction. Lock existing
     # payment before service, matching checkout and provider callbacks.
     source = (
@@ -202,15 +200,6 @@ def prepare_hosted(
         or not hosted_recurring.eligible(record, timestamp)
     ):
         return None
-    if unresolved_thepay_renewals().filter(
-        extra__hosted_billing=service.hosted_billing
-    ).exists() or blocking_obligation(service, include_quotes=True):
-        return None
-    try:
-        if hosted_checkout.obligations(service) != (None, None):
-            return None
-    except ValueError:
-        return None
     return reserve_hosted(service, record, original, timestamp)
 
 
@@ -224,9 +213,12 @@ def reserve_hosted(
     attempts = HostedRenewalAttempt.objects.filter(
         authority=record, generation=record.generation, boundary=sub.expires
     )
-    if attempts.filter(payment__created__gte=timestamp).exists():
+    failures = attempts.filter(withdrawn=False, payment__state=Payment.REJECTED)
+    if failures.filter(
+        Q(rejected_at=None) | Q(rejected_at__gt=timestamp - timedelta(hours=24))
+    ).exists():
         return None
-    number = attempts.filter(payment__state=Payment.REJECTED).count() + 1
+    number = failures.count() + 1
     if number > Payment.RECURRING_ATTEMPT_LIMIT:
         hosted_recurring.change_source(record, None, "exhausted")
         return None
@@ -548,6 +540,7 @@ class Command(BaseCommand):
                 source__isnull=False
             ).values_list("pk", flat=True):
                 hosted_recurring.check_activity(service_id)
+            hosted_recurring.retry_notices(now)
             for withdrawn in HostedRenewalAttempt.objects.filter(
                 withdrawn=True, payment__state=Payment.PENDING
             ):

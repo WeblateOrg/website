@@ -1408,6 +1408,19 @@ class Payment(models.Model):
     def get_payment_backend(self):
         return self.get_payment_backend_class()(self)
 
+    def masked_card(self) -> str:
+        number = (
+            self.card_info.get("number") if isinstance(self.card_info, dict) else None
+        )
+        if (
+            isinstance(number, str)
+            and number[-4:].isascii()
+            and number[-4:].isdigit()
+            and len(number) >= 4
+        ):
+            return f"•••• {number[-4:]}"
+        return ""
+
     def get_card_number(self) -> str:
         if self.card_info:
             card_number = self.card_info["number"]

@@ -2090,10 +2090,9 @@ def subscription_hosted(
     )
     renewal = hosted_recurring.management(service)
     if request.method == "POST" and "cancel_renewal" in request.POST:
-        if not renewal:
-            raise Http404
-        if request.POST["cancel_renewal"] == str(renewal.generation):
-            hosted_recurring.change_source(renewal, None, "owner")
+        if hosted_recurring.revoke(
+            service, renewal, request.POST["cancel_renewal"], request.user.pk
+        ):
             messages.success(
                 request,
                 gettext(
@@ -2101,6 +2100,7 @@ def subscription_hosted(
                 ),
             )
         return redirect("subscription-hosted", billing=billing)
+    pending = None if renewal else hosted_recurring.pending_consent(service)
     decision = hosted_checkout.authority(service, financial=request.method == "POST")
     if decision.state == "local":
         return hosted_destination(service)
@@ -2109,6 +2109,8 @@ def subscription_hosted(
         "subscription": decision.subscription
         or (renewal.subscription if renewal else None),
         "renewal": renewal,
+        "pending_consent": pending,
+        "pending_token": hosted_recurring.pending_token(pending) if pending else None,
         "can_authorize": hosted_recurring.selected(service),
         "renewal_ready": renewal and hosted_recurring.chargeable(renewal),
         "renewal_amount": hosted_recurring.estimate(renewal.subscription)
@@ -2176,7 +2178,9 @@ def purchase_hosted(
             invoice.extra["hosted_consent"] = choice.package.get_repeat()
             renewal = hosted_recurring.management(service)
             invoice.extra["hosted_consent_generation"] = (
-                renewal.generation if renewal else 0
+                renewal.generation
+                if renewal
+                else hosted_recurring.pending_generation(service)
             )
             invoice.save(update_fields=["extra"])
         payment = invoice.create_payment()

@@ -202,7 +202,7 @@ def migration_obligations(associations: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def blocking_obligation(
-    service: Service, *, include_quotes: bool = False
+    service: Service, *, include_quotes: bool = False, current: Payment | None = None
 ) -> dict[str, Any] | None:
     """Block ambiguous debts without blocking unrelated services on the payer."""
     associations = [
@@ -214,6 +214,15 @@ def blocking_obligation(
     for item in customer_obligations(
         associations, {service.customer_id}, include_quotes=include_quotes
     ):
+        if current and (
+            item.get("payment") == str(current.pk)
+            or (
+                current.draft_invoice
+                and current.draft_invoice.kind == InvoiceKind.DRAFT
+                and item.get("invoice") == str(current.draft_invoice_id)
+            )
+        ):
+            continue
         if (
             item["responsibility"] == REVIEW.responsibility
             or item["billing"] == service.hosted_billing
