@@ -38,7 +38,7 @@ msgstr ""
 "Project-Id-Version: French (Weblate)\n"
 "Report-Msgid-Bugs-To: https://hosted.weblate.org/projects/weblate/website/\n"
 "POT-Creation-Date: 2026-12-23 05:56-0600\n"
-"PO-Revision-Date: 2026-12-17 12:51+0000\n"
+"PO-Revision-Date: 2026-12-28 15:40+0000\n"
 "Last-Translator: Christian Wia "
 "<christianwia@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/weblate/website/"
@@ -152,20 +152,14 @@ msgstr "L'URL du serveur doit utiliser le protocole HTTPS."
 msgid "Invalid server URL."
 msgstr "URL du serveur non valide."
 
-#, fuzzy
-#| msgid "Purchases"
 msgid "Purchase"
-msgstr "Achats"
+msgstr "Achat"
 
-#, fuzzy
-#| msgid "Renewal"
 msgid "Renew"
-msgstr "Renouvellement"
+msgstr "Renouveler"
 
-#, fuzzy
-#| msgid "Switch to yearly"
 msgid "Switch to yearly billing"
-msgstr "Basculer en annuel"
+msgstr "Passer à la facturation annuelle"
 
 msgid "Upgrade"
 msgstr "Mise à niveau"
@@ -174,22 +168,27 @@ msgid "Change plan"
 msgstr "Changer d’offre"
 
 msgid "Merge into the Dedicated or Support customer instead."
-msgstr ""
+msgstr "Fusionner dans le mode Dédié ou le Service client à la place."
 
 msgid ""
 "Resolve the mixed Hosted and website service associations before merging."
 msgstr ""
+"Résoudre la mixité entre les associations de services hébergées et celles du "
+"site web avant de fusionner."
 
 msgid ""
 "Synchronize the Hosted services and confirm that all are terminated before "
 "merging."
 msgstr ""
+"Synchroniser les services hébergés et confirmer qu'ils sont tous terminés "
+"avant de fusionner."
 
 msgid "Select two distinct existing customers."
-msgstr ""
+msgstr "Selectionner deux clients existants différents."
 
 msgid "Review the Hosted ownership changes and confirm the migration."
 msgstr ""
+"Vérifer les modifications d'appartenance hébergées et confirmer la migration."
 
 #, python-format
 msgid ""
@@ -356,13 +355,10 @@ msgstr "En retard"
 msgid "Czech invoices cannot use a zero VAT rate."
 msgstr "Les factures tchèques ne peuvent pas mentionner un taux de TVA nul."
 
-#, fuzzy
-#| msgid ""
-#| "This payment method is unavailable. Please choose another payment method."
 msgid "This Hosted renewal is unavailable. Please contact support."
 msgstr ""
-"Ce moyen de paiement n'est pas disponible. Veuillez sélectionner une autre "
-"méthode de paiement."
+"Ce renouvellement hébergé n'est pas disponible. Veuillez contacter le "
+"support."
 
 msgid "This invoice has already been paid. Please sign in to view details."
 msgstr ""
@@ -1135,10 +1131,8 @@ msgstr "traduire"
 msgid "Sign out"
 msgstr "Se déconnecter"
 
-#, fuzzy
-#| msgid "Bank account"
 msgid "My account"
-msgstr "Compte bancaire"
+msgstr "Mon compte"
 
 msgid "Sign in"
 msgstr "Se connecter"
@@ -1150,7 +1144,7 @@ msgid "Menu"
 msgstr "Menu"
 
 msgid "Mobile menu"
-msgstr ""
+msgstr "Menu sur mobiles"
 
 msgid "Service Status"
 msgstr "État des services"
@@ -2647,7 +2641,7 @@ msgid "<b>Ask</b> for options"
 msgstr "<b>Demander</b> des options"
 
 msgid "Multi-year commitment"
-msgstr ""
+msgstr "Validation sur plusieurs années"
 
 #, python-format
 msgid ""
@@ -2657,6 +2651,11 @@ msgid ""
 "support. <a href=\"%(contact)s\">Contact our sales team</a> to discuss these "
 "options."
 msgstr ""
+"Planifiez votre budget grâce à un tarif d'abonnement fixe pour toute la "
+"durée d'un engagement sur plusieurs années. Cette option est disponible pour "
+"tous les abonnements annuels, y compris l'hébergement partagé, l'hébergement "
+"dédié, et l'assistance pour l'auto-hébergement. <a href=\"%(contact)s\">"
+"Contactez notre équipe commerciale</a> pour discuter de ces options."
 
 msgid "Payment"
 msgstr "Paiement"
@@ -2765,7 +2764,7 @@ msgid "Users and Supporters"
 msgstr "Utilisateurs et Promoteurs"
 
 msgid "Request invoice"
-msgstr "Demander une facture"
+msgstr "Demander la facture"
 
 msgid ""
 "Need an invoice before paying? Request it from customer care. We will review "
@@ -3671,15 +3670,11 @@ msgstr "Paiements"
 msgid "Manage Hosted payments"
 msgstr "Gérer les paiements de Hosted"
 
-#, fuzzy
-#| msgid "Manage your subscriptions"
 msgid "Manage subscription"
-msgstr "Gérez vos abonnements"
+msgstr "Gérer l'abonnement"
 
-#, fuzzy
-#| msgid "VIES was temporarily unavailable."
 msgid "Checkout is temporarily unavailable."
-msgstr "Le système VIES était temporairement indisponible."
+msgstr "L'extraction est temporairement indisponible."
 
 msgid "Get more Weblate"
 msgstr "Obtenez plus de Weblate"
@@ -3804,82 +3799,61 @@ msgstr "S’inscrire"
 msgid "Customize Discover Weblate listing"
 msgstr "Personnaliser l’affichage dans la liste Découvrir Weblate"
 
-#, fuzzy
-#| msgid "Disable subscription"
 msgid "Hosted Weblate subscription"
-msgstr "Désactiver l'abonnement"
+msgstr "Abonnement à Hosted Weblate"
 
-#, fuzzy, python-format
-#| msgid "Hosted billing #%(billing)s"
+#, python-format
 msgid "Hosted billing #%(billing)s · Current plan %(plan)s"
-msgstr "Facturation hébergée #%(billing)s"
+msgstr "Facturation de Hosted #%(billing)s · Plan actuel %(plan)s"
 
 #, python-format
 msgid "%(package)s applies until %(end)s"
-msgstr ""
+msgstr "%(package)s valable jusque %(end)s"
 
 #, python-format
 msgid "Purchased coverage ends on %(end)s · %(package)s"
-msgstr ""
+msgstr "La couverture souscrite se termine le %(end)s · %(package)s"
 
 #, python-format
 msgid "Your customer discount is %(discount)s%%."
-msgstr ""
+msgstr "Votre réduction client est de %(discount)s%%."
 
-#, fuzzy
-#| msgid "New service purchase"
 msgid "Cancel this purchase"
-msgstr "Achat d'un nouveau service"
+msgstr "Annuler cet achat"
 
-#, fuzzy
-#| msgid "Your renewal payment has been received and is awaiting processing."
 msgid "Your payment was received and requires manual review."
-msgstr ""
-"Le paiement de votre renouvellement a été reçu et il est en attente de "
-"traiement."
+msgstr "Votre paiement a été reçu et nécessite d'être vérifié manuellement."
 
-#, fuzzy
-#| msgid "Your renewal payment has been received and is awaiting processing."
 msgid "Your payment is awaiting processing."
-msgstr ""
-"Le paiement de votre renouvellement a été reçu et il est en attente de "
-"traiement."
+msgstr "Votre paiement est en attente de traiement."
 
-#, fuzzy
-#| msgid ""
-#| "Please pay outstanding invoice %(invoice)s before switching to annual "
-#| "billing."
 msgid ""
 "Please settle the outstanding invoice before changing your subscription."
 msgstr ""
-"Veuillez régler la facture en attente %(invoice)s avant de passer à la "
-"facturation annuelle."
+"Veuillez régler la facture en attente avant de modifier votre abonnement."
 
 msgid ""
 "Prices exclude VAT and customer discounts. The payment page shows the final "
 "total."
 msgstr ""
+"Les prix ne comprennent pas la TVA ni le rabais client. La page du paiement "
+"indique le total final."
 
 #, python-format
 msgid "Upgrade for the remaining period ending %(end)s"
-msgstr ""
+msgstr "Mise à jour pour la période restante se terminant le %(end)s"
 
 #, python-format
 msgid "Effective %(start)s"
-msgstr ""
+msgstr "Effectif le %(start)s"
 
-#, fuzzy
-#| msgid "Request invoice"
 msgid "Request an invoice"
 msgstr "Demander une facture"
 
-#, fuzzy
-#| msgid ""
-#| "The payment service is temporarily unavailable. Please try again later."
 msgid "Checkout is temporarily unavailable. Please contact customer care."
 msgstr ""
-"Le service de paiement est temporairement indisponible. Veuillez réessayer "
-"plus tard."
+"L'extraction est temporairement indisponible. Veuillez contacter le service "
+"clients."
 
 msgid "Weblate support"
 msgstr "Assistance Weblate"
@@ -4167,36 +4141,25 @@ msgstr ""
 "Le propriétaire du client est nécessaire. Veuillez recommencer après la "
 "synchronisation, si votre accès à Hosted vient d'être modifé."
 
-#, fuzzy
-#| msgid ""
-#| "This payment method is unavailable. Please choose another payment method."
 msgid "This Hosted payment is unavailable. Please contact support."
-msgstr ""
-"Ce moyen de paiement n'est pas disponible. Veuillez sélectionner une autre "
-"méthode de paiement."
+msgstr "Ce paiement Hosted n'est pas disponible. Veuillez contacter le support."
 
 msgid "This payment has been cancelled."
 msgstr "Ce paiement a été annulé."
 
-#, fuzzy
-#| msgid "Your renewal payment has been received and is awaiting processing."
 msgid "Your payment was received and is awaiting processing."
-msgstr ""
-"Le paiement de votre renouvellement a été reçu et il est en attente de "
-"traiement."
+msgstr "Votre paiement a été reçu et il est en attente de traiement."
 
 msgid "Thank you for your subscription."
 msgstr "Nous vous remercions de votre abonnement."
 
-#, fuzzy
-#| msgid "The payment was rejected: {}"
 msgid "The payment was not completed."
-msgstr "Le paiement a été rejeté : {}"
+msgstr "Le paiement n'a pas été finalisé."
 
-#, fuzzy
-#| msgid "Payment received. Hosted Weblate is processing your renewal."
 msgid "Payment received. Your Hosted renewal requires manual review."
-msgstr "Paiement reçu. Hosted Weblate procède à votre renouvellement."
+msgstr ""
+"Paiement reçu. Votre renouvellement de Hosted nécessite une vérification "
+"manuelle."
 
 msgid "Payment received. Hosted Weblate is processing your renewal."
 msgstr "Paiement reçu. Hosted Weblate procède à votre renouvellement."
@@ -4355,15 +4318,10 @@ msgstr "Cet abonnement ne peut pas être actualisé pour le package choisi."
 msgid "Please confirm the upgrade from your account page."
 msgstr "Veuillez confirmer la mise à niveau depuis la page de votre compte."
 
-#, fuzzy
-#| msgid ""
-#| "Your subscription on weblate.org is expiring soon. Please sign in on the "
-#| "website to renew it."
 msgid ""
 "Your subscription or pricing has changed. Please review the current options."
 msgstr ""
-"Votre abonnement sur weblate.org expire bientôt. Veuillez vous connecter au "
-"site Web pour le renouveler."
+"Votre abonnement ou prix ont changé. Veuillez vérifier les options actuelles."
 
 #~ msgid ""
 #~ "If concerning a recurring payment, it is retried three times, and if "
