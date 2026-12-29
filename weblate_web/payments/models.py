@@ -54,7 +54,12 @@ from weblate_web.const import (
 from weblate_web.utils import HOSTED_ORIGIN, get_site_url, hosted_id
 
 from .mailboxes import mailbox_address
-from .utils import InvoiceEmailFormat, send_notification, validate_email
+from .utils import (
+    InvoiceEmailFormat,
+    prepare_notification,
+    send_notification,
+    validate_email,
+)
 from .validators import (
     VAT_VALIDITY_DAYS,
     is_vies_transient_validation_error,
@@ -653,7 +658,9 @@ class Customer(models.Model):
             if recipients is None
             else sorted(set(recipients), key=str.casefold)
         )
-        email = send_notification(
+        event_id = kwargs.pop("renewal_event_id", None)
+        prepare = prepare_notification if event_id is not None else send_notification
+        email = prepare(
             notification,
             notification_recipients,
             invoice=invoice,
@@ -678,20 +685,34 @@ class Customer(models.Model):
             f"{notification}-{self.short_filename}-"
             f"{timezone.localtime().date().isoformat()}.eml"
         )
+        details = {
+            "notification": notification,
+            "recipients": list(notification_recipients),
+            "subject": str(email.subject),
+            "invoice": invoice.number if invoice else "",
+            "attachment": attachment_filename,
+        }
+        if event_id is not None:
+            from weblate_web.models import HostedNoticeArchive  # ruff: ignore[import-outside-top-level]
+
+            # The caller's savepoint rolls this back if SMTP rejects the message.
+            HostedNoticeArchive.objects.create(
+                event_id=event_id,
+                customer=self,
+                details=details,
+                content=content,
+                message=email.message().as_bytes(),
+            )
+            if not notification_recipients or not email.send():
+                raise RuntimeError("Notification not dispatched")
+            return
         interaction = self.interaction_set.create(
             origin=Interaction.Origin.EMAIL,
             user=sent_by,
             summary=str(email.subject),
             content=content,
-            details={
-                "notification": notification,
-                "recipients": list(notification_recipients),
-                "subject": str(email.subject),
-                "invoice": invoice.number if invoice else "",
-                "attachment": attachment_filename,
-            },
+            details=details,
         )
-        # Store e-mail as attachment
         interaction.attachment.save(
             attachment_filename,
             ContentFile(email.message().as_bytes()),

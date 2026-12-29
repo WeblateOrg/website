@@ -11,6 +11,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -21,6 +22,7 @@ from weblate_web.models import (
     HostedCheckoutActivation,
     HostedConsentRevocation,
     HostedEntitlementPublication,
+    HostedNoticeArchive,
     HostedReconstruction,
     HostedRecurringAuthority,
     HostedRenewalAttempt,
@@ -31,6 +33,7 @@ from weblate_web.models import (
 from weblate_web.payments.models import Payment
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from decimal import Decimal
     from uuid import UUID
 
@@ -41,10 +44,24 @@ def pending_generation(service: Service) -> int:
     return HostedConsentRevocation.objects.filter(activation_id=service.pk).count()
 
 
+def matches_generation(value: object, expected: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def withdrawn_consent(record: HostedRecurringAuthority, payment: Payment) -> bool:
+    return HostedRenewalEvent.objects.filter(
+        authority=record, key=f"withdrawn:{payment.pk}"
+    ).exists()
+
+
 def pending_consent(service: Service) -> Payment | None:
     activation = HostedCheckoutActivation.objects.filter(pk=service.pk).first()
     if not activation or not activation.matches(service):
         return None
+    record = management(service)
+    states = [Payment.NEW, Payment.PENDING, Payment.ACCEPTED]
+    if not record:
+        states.append(Payment.PROCESSED)
     payment = (
         Payment.objects.filter(
             customer_id=service.customer_id,
@@ -54,12 +71,7 @@ def pending_consent(service: Service) -> Payment | None:
             extra__hosted_billing=service.hosted_billing,
             repeat=None,
             extra__hosted_consent__in=["m", "y"],
-            state__in=[
-                Payment.NEW,
-                Payment.PENDING,
-                Payment.ACCEPTED,
-                Payment.PROCESSED,
-            ],
+            state__in=states,
         )
         .order_by("-created", "-pk")
         .first()
@@ -71,7 +83,10 @@ def pending_consent(service: Service) -> Payment | None:
     ):
         return None
     generation = payment.extra.get("hosted_consent_generation")
-    if type(generation) is not int or generation != pending_generation(service):
+    expected = record.generation if record else pending_generation(service)
+    if not matches_generation(generation, expected) or (
+        record and withdrawn_consent(record, payment)
+    ):
         return None
     if (
         payment.recurring in {"m", "y"}
@@ -91,27 +106,46 @@ def pending_token(payment: Payment) -> str:
     return f"pending:{payment.pk}:{payment.extra.get('hosted_consent_generation')}"
 
 
+def disable_token(record: HostedRecurringAuthority, pending: Payment | None) -> str:
+    if pending:
+        return f"all:{pending_token(pending)}"
+    return str(record.generation)
+
+
 def revoke(
     service: Service, record: HostedRecurringAuthority | None, token: str, actor: int
 ) -> bool:
     """Revoke consent under the service lock shared with transfer and settlement."""
-    if record:
-        # A form opened before transfer may still revoke the exact adopted source.
-        if token == str(record.generation) or (
-            record.source
-            and record.generation == record.evidence.get("initial_generation", 1)
-            and token == pending_token(record.source)
+    payment = pending_consent(service)
+    if record and record.source:
+        # Settlement or transfer may have adopted the exact payment shown on GET.
+        adopted = pending_token(record.source)
+        if token == disable_token(record, payment) or (
+            not payment
             and record.source.extra.get("hosted_consent")
+            and token in {adopted, f"all:{adopted}"}
         ):
             change_source(record, None, "owner")
             return True
-    elif (payment := pending_consent(service)) and token == pending_token(payment):
-        HostedConsentRevocation.objects.create(
-            activation_id=service.pk,
-            generation=pending_generation(service),
-            payment_id=payment.pk,
-            actor_id=actor,
-        )
+    if payment and token == pending_token(payment):
+        if record:
+            HostedRenewalEvent.objects.create(
+                authority=record,
+                key=f"withdrawn:{payment.pk}",
+                evidence={
+                    "actor": actor,
+                    "generation": record.generation,
+                    "payment": str(payment.pk),
+                    "reason": "owner",
+                },
+            )
+        else:
+            HostedConsentRevocation.objects.create(
+                activation_id=service.pk,
+                generation=pending_generation(service),
+                payment_id=payment.pk,
+                actor_id=actor,
+            )
         return True
     return False
 
@@ -318,13 +352,14 @@ def purchase_settled(sub: Subscription, payment: Payment) -> None:
             change_source(record, None, "unavailable")
         return
     generation = payment.extra.get("hosted_consent_generation")
-    if "hosted_consent" in payment.extra and (
-        type(generation) is not int or generation != record.generation
-    ):
-        # Consent submitted before an intervening cancellation cannot replace it.
-        return
     record.subscription = sub
     record.save(update_fields=["subscription"])
+    if "hosted_consent" in payment.extra and (
+        not matches_generation(generation, record.generation)
+        or withdrawn_consent(record, payment)
+    ):
+        # A withdrawn replacement grants coverage without replacing the mandate.
+        return
     source = (
         payment
         if valid_source(payment, sub.service)
@@ -408,7 +443,9 @@ def notify(
         },
     )
     if created:
-        transaction.on_commit(partial(deliver_notice, event.pk), robust=True)
+        transaction.on_commit(
+            partial(deliver_notice, event.pk, scheduled=True), robust=True
+        )
 
 
 def warnings_for(record: HostedRecurringAuthority):
@@ -421,6 +458,73 @@ def retire_warnings(record: HostedRecurringAuthority) -> None:
     warnings_for(record).update(superseded=timezone.now())
 
 
+def retry_time(failures: int) -> datetime | None:
+    intervals = (1, 2, 4, 7)
+    if failures > len(intervals):
+        return None
+    return timezone.now() + timedelta(days=intervals[failures - 1])
+
+
+def attempt_delivery(task: Callable[[], None]) -> str:
+    # Mail and storage backends raise provider-specific exceptions. Record
+    # only the class name so payloads and recipient addresses stay private.
+    try:
+        task()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        return type(exc).__name__[:180]
+    return ""
+
+
+@transaction.atomic
+def archive_notice(pk: int, *, scheduled: bool = False) -> None:
+    """Retry CRM persistence without sending or re-rendering customer mail."""
+    archive = HostedNoticeArchive.objects.select_for_update().filter(pk=pk).first()
+    if not archive or archive.completed:
+        return
+    if (
+        scheduled
+        and archive.failures
+        and (not archive.retry_at or archive.retry_at > timezone.now())
+    ):
+        return
+    archive.retry_at = None
+    if error := attempt_delivery(partial(persist_archive, archive)):
+        archive.failures += 1
+        stage = "attachment" if archive.interaction_id else "interaction"
+        archive.last_error = f"{stage}:{error}"[:180]
+        archive.retry_at = retry_time(archive.failures)
+    else:
+        archive.completed = timezone.now()
+        archive.message = b""
+        archive.content = ""
+        archive.details = {}
+    archive.save()
+
+
+def persist_archive(archive: HostedNoticeArchive) -> None:
+    from weblate_web.crm.models import Interaction  # ruff: ignore[import-outside-top-level]
+
+    sent = archive.event.customer_sent
+    if not sent:
+        raise RuntimeError("Missing customer dispatch timestamp")
+    interaction = archive.interaction
+    if interaction is None:
+        with transaction.atomic():
+            interaction = Interaction.objects.create(
+                customer_id=archive.customer_id,
+                origin=Interaction.Origin.EMAIL,
+                timestamp=sent,
+                summary=archive.details["subject"],
+                content=archive.content,
+                details=archive.details,
+            )
+        archive.interaction = interaction
+    with transaction.atomic():
+        interaction.attachment.save(
+            archive.details["attachment"], ContentFile(bytes(archive.message))
+        )
+
+
 def retry_notices(now: datetime) -> None:
     due = HostedRenewalEvent.objects.filter(
         Q(retry_at__lte=now) | Q(failures=0),
@@ -430,6 +534,11 @@ def retry_notices(now: datetime) -> None:
     )
     for pk in due.values_list("pk", flat=True).iterator(chunk_size=200):
         deliver_notice(pk, scheduled=True)
+    archives = HostedNoticeArchive.objects.filter(
+        Q(retry_at__lte=now) | Q(failures=0), completed=None
+    )
+    for pk in archives.values_list("pk", flat=True).iterator(chunk_size=200):
+        archive_notice(pk, scheduled=True)
 
 
 def relevant(
@@ -448,9 +557,9 @@ def relevant(
         if not record.source_id:
             return False
         data = activity(sub.service, sub)
-        if not data or not data["has_projects"]:
+        if not data:
             raise RuntimeError("Missing activity")
-        return bool(data["findings"])
+        return bool(data["has_projects"] and data["findings"])
     return relevant_reminder(event, record)
 
 
@@ -489,14 +598,19 @@ def relevant_reminder(
         event.created - sub.expires
     ).days and sub.should_notify(now):
         return False
-    if (kind == "payment_expired") != (sub.expires <= now):
-        return False
+    return kind == reminder_kind(record, now)
+
+
+def reminder_kind(record: HostedRecurringAuthority, now: datetime) -> str | None:
+    sub = record.subscription
     if Payment.objects.filter(
         extra__hosted_billing=sub.service.hosted_billing,
         state__in=[Payment.PENDING, Payment.ACCEPTED],
     ).exists():
-        return False
-    return (kind == "payment_upcoming") == chargeable(record)
+        return None
+    if sub.expires <= now:
+        return "payment_expired"
+    return "payment_upcoming" if chargeable(record) else "payment_missing"
 
 
 @transaction.atomic
@@ -520,16 +634,10 @@ def deliver_notice(pk: int, *, scheduled: bool = False) -> None:
     ):
         return
     event.retry_at = None
-    # Template, storage and mail backends can all fail independently.
-    try:
-        dispatch(event, service, backend)
-    except Exception as exc:  # pylint: disable=broad-exception-caught
+    if error := attempt_delivery(partial(dispatch, event, service, backend)):
         event.failures += 1
-        event.last_error = type(exc).__name__[:180]
-        if event.failures <= 4:
-            event.retry_at = timezone.now() + timedelta(
-                days=(1, 2, 4, 7)[event.failures - 1]
-            )
+        event.last_error = error
+        event.retry_at = retry_time(event.failures)
     event.save(
         update_fields=[
             "delivered",
@@ -556,10 +664,13 @@ def dispatch(
         if not event.customer_sent:
             with transaction.atomic():
                 if backend:
-                    backend.send_notification("payment_failed")
+                    backend.send_notification("payment_failed", event_id=event.pk)
                 else:
-                    sub.send_notification(kind, audience="customer")
+                    sub.send_notification(kind, audience="customer", event_id=event.pk)
             event.customer_sent = timezone.now()
+            transaction.on_commit(
+                partial(archive_notice, event.pk, scheduled=True), robust=True
+            )
             if kind == "hosted_inactive":
                 record.disable_at = event.customer_sent + timedelta(
                     days=service.hosted_snapshot["recurring_activity"]["notice_days"]
@@ -656,16 +767,9 @@ def reminders(sub: Subscription, now: datetime) -> None:
         sub.should_notify(now) or timedelta(0) <= now - sub.expires < timedelta(days=1)
     ):
         return
-    if Payment.objects.filter(
-        extra__hosted_billing=sub.service.hosted_billing,
-        state__in=[Payment.PENDING, Payment.ACCEPTED],
-    ).exists():
+    kind = reminder_kind(record, now)
+    if not kind:
         return
-    kind = "payment_missing"
-    if sub.expires <= now:
-        kind = "payment_expired"
-    elif record.source_id and chargeable(record):
-        kind = "payment_upcoming"
     notify(record, kind, f"{sub.expires.isoformat()}:{(now - sub.expires).days}")
 
 

@@ -1617,10 +1617,19 @@ The purchase must still grant coverage and transfer with a null source.
 Only a fresh opt-in can replace revoked consent. A cancellation form opened
 before transfer remains valid for the exact authorization adopted.
 
+After transfer, owners can withdraw pending consent even when automatic
+renewal is off. Check the payment-specific `withdrawn:<payment UUID>`
+event. Settlement still grants the purchased period. Withdrawing a pending
+replacement leaves the existing authorization active. Use the separate
+disable-all action to cancel both. If settlement wins the race, the pending
+form can disable the exact newly adopted payment. It cannot revoke a later
+replacement or restore an older mandate. Verify both actions in the sandbox
+with checkout and automatic charges paused.
+
 ### Coordinated deployment and sandbox activation
 
 1. Deploy core #23769 and Hosted #2043 with the step 06 billing policy.
-   On the website run `./manage.py migrate` through `0070_hosted_renewal_recovery`
+   On the website run `./manage.py migrate` through `0071_hosted_notice_archive`
    and `./manage.py sync_packages`. Upgrade all website processes with
    `HOSTED_RECURRING_ENABLED = False` and `HOSTED_RECURRING_ALLOWLIST = set()`.
    Deploy the Hosted changes, run `weblate migrate` on its default database,
@@ -1727,6 +1736,9 @@ before transfer remains valid for the exact authorization adopted.
 - Monitor scheduler errors, inactive deadlines, failed payments, pending
   submissions, review holds, publication conflicts and notification claims.
   Check one reminder per scheduled slot and one failure notice per attempt.
+  Expiry reminders continue during the 24-hour wait after a rejection,
+  including for customers with an active mandate. Unresolved payments
+  suppress reminders.
   The daily scheduler retries missed callbacks and retries delivery failures
   after 1, 2, 4 and 7 days. Rerun the activation command with the same pair
   to inspect `notification_failures`, error classes and retry times. A null
@@ -1738,7 +1750,18 @@ before transfer remains valid for the exact authorization adopted.
   A crash after sending can leave an undelivered claim. For a confirmed
   unsent and still applicable claim, substitute its
   ID in `./manage.py shell -c 'from weblate_web.hosted_recurring import deliver_notice; deliver_notice(17)'`.
-  SMTP delivery cannot be atomic with database commits.
+  SMTP delivery cannot be atomic with database commits. A worker crash
+  after SMTP acceptance and before commit can lead to a duplicate on
+  retry. Check provider logs for this interval before replaying manually.
+- Inspect `pending_archives` in the same activation replay report. CRM
+  logging starts after dispatch commits. The scheduler retries interaction
+  creation and attachment storage independently of delivery using the same
+  backoff. An attachment failure retains the interaction ID. Fix database
+  or storage errors, then retry only the archive by event ID, for example
+  `./manage.py shell -c 'from weblate_web.hosted_recurring import archive_notice; archive_notice(17)'`.
+  This command sends no mail. The temporary CRM copy includes private
+  message content until archival succeeds. Check `completed` and the CRM
+  attachment. A failed archive never postpones the inactivity deadline.
 
 ### Pause and rollback
 

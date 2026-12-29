@@ -169,12 +169,23 @@ def send_notification(
     notification: str,
     recipients: Sequence[str],
     invoice: Invoice | None = None,
+    **kwargs,
+) -> EmailMultiAlternatives:
+    email = prepare_notification(notification, recipients, invoice, **kwargs)
+    if recipients:
+        email.send()
+    return email
+
+
+def prepare_notification(
+    notification: str,
+    recipients: Sequence[str],
+    invoice: Invoice | None = None,
     *,
     invoice_format: InvoiceEmailFormat = InvoiceEmailFormat.BOTH,
     invoice_only: bool = False,
     **kwargs,
 ) -> EmailMultiAlternatives:
-    require_delivery = kwargs.pop("require_delivery", False)
     context = {
         "LANGUAGE_CODE": get_language(),
         "LANGUAGE_BIDI": get_language_bidi(),
@@ -223,7 +234,4 @@ def send_notification(
     for name, _content, cid in images:
         body = body.replace(f"cid:{name}@cid.weblate.org", f"cid:{cid[1:-1]}")
     email.attach_alternative(body, "text/html")
-    sent = email.send() if recipients else 0
-    if require_delivery and not sent:
-        raise RuntimeError("Notification not dispatched")
     return email

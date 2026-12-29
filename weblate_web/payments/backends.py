@@ -533,7 +533,11 @@ class Backend:
             invoice.generate_receipt()
 
     def send_notification(
-        self, notification: str, include_invoice: bool = True
+        self,
+        notification: str,
+        include_invoice: bool = True,
+        *,
+        event_id: int | None = None,
     ) -> None:
         kwargs: dict[str, Any] = {"backend": self}
         invoice: Invoice | None = None
@@ -543,11 +547,8 @@ class Backend:
             invoice = self.payment.draft_invoice
         if self.payment:
             kwargs["payment"] = self.payment
-        if (
-            notification == "payment_failed"
-            and self.payment.extra.get("hosted_automatic") is True
-        ):
-            kwargs["require_delivery"] = True
+        if event_id is not None:
+            kwargs["renewal_event_id"] = event_id
         self.payment.customer.send_notification(
             notification,
             invoice=invoice,

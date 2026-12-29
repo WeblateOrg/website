@@ -2041,7 +2041,9 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                         continue
                 yield invoice
 
-    def send_notification(self, notification: str, *, audience: str = "both") -> None:
+    def send_notification(
+        self, notification: str, *, audience: str = "both", event_id: int | None = None
+    ) -> None:
         context = self.get_notification_context()
         if not self.service.is_donation and notification in {
             "payment_missing",
@@ -2073,7 +2075,7 @@ class Subscription(models.Model):  # ruff:ignore[too-many-public-methods]
                     ]
         if audience != "admin":
             if audience == "customer":
-                context["require_delivery"] = True
+                context["renewal_event_id"] = event_id
             self.service.customer.send_notification(notification, **context)
         if audience == "customer":
             return
@@ -2889,5 +2891,38 @@ class HostedRenewalEvent(models.Model):
             )
         ]
 
+        indexes = [
+            models.Index(
+                fields=["delivered", "superseded", "retry_at"], name="hosted_notice_due"
+            )
+        ]
+
     def __str__(self) -> str:
         return f"Hosted renewal {self.authority_id} {self.key}"
+
+
+class HostedNoticeArchive(models.Model):
+    """Retain the dispatched message until the CRM copy is complete."""
+
+    event = models.OneToOneField(
+        HostedRenewalEvent, primary_key=True, on_delete=models.PROTECT
+    )
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    content = models.TextField()
+    details = models.JSONField()
+    message = models.BinaryField()
+    interaction = models.OneToOneField(
+        "CRM.Interaction", null=True, on_delete=models.SET_NULL
+    )
+    completed = models.DateTimeField(null=True)
+    failures = models.PositiveIntegerField(default=0)
+    retry_at = models.DateTimeField(null=True)
+    last_error = models.CharField(max_length=180, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["completed", "retry_at"], name="hosted_archive_due")
+        ]
+
+    def __str__(self) -> str:
+        return f"Hosted notice archive {self.event_id}"
