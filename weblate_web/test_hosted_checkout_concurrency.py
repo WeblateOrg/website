@@ -12,6 +12,7 @@ from unittest.mock import call, patch
 from uuid import uuid4
 
 from django.contrib.auth.models import User
+from django.core import mail
 from django.db import connection, connections, transaction
 from django.test import (
     Client,
@@ -27,7 +28,7 @@ from weblate_web import hosted_recurring
 from weblate_web.categories import ServiceCategory
 from weblate_web.hosted_checkout import checkout_invoice, offers
 from weblate_web.hosted_entitlements import refresh
-from weblate_web.invoices.models import InvoiceKind
+from weblate_web.invoices.models import Invoice, InvoiceKind
 from weblate_web.management.commands.recurring_payments import Command as Renew
 from weblate_web.models import (
     HostedCheckoutActivation,
@@ -285,7 +286,7 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         self.cancel_during_commit(transfer, token)
         self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
 
-    def overlap(self, table, first, second):
+    def overlap(self, table, first, second, *, during_insert=False):
         barrier = Barrier(2, timeout=15)
 
         def run(action, leader):
@@ -293,7 +294,15 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
 
             def synchronize(execute, sql, params, many, context):
                 nonlocal locked
-                if not locked and "FOR UPDATE" in sql and table in sql:
+                match = table in sql and (
+                    "FOR UPDATE" in sql or "FOR NO KEY UPDATE" in sql
+                )
+                if leader and during_insert:
+                    archive = connection.ops.quote_name(
+                        "weblate_web_hostednoticearchive"
+                    )
+                    match = sql.startswith(f"INSERT INTO {archive}")
+                if not locked and match:
                     locked = True
                     if leader:
                         result = execute(sql, params, many, context)
@@ -314,16 +323,22 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
             for job in jobs:
                 job.result()
 
-    def test_concurrent_notice(self):
+    def upcoming_notice(self):
         self.setup_renewal()
-        event = HostedRenewalEvent.objects.create(
+        self.service.customer.email = "source@example.org"
+        self.service.customer.save(update_fields=["email"])
+        mail.outbox.clear()
+        return HostedRenewalEvent.objects.create(
             authority=HostedRecurringAuthority.objects.get(),
             key=f"reminder:{self.sub.expires.isoformat()}:-2",
             evidence={"kind": "payment_upcoming"},
         )
+
+    def test_concurrent_notice(self):
+        event = self.upcoming_notice()
         with patch.object(Subscription, "send_notification") as send:
             self.overlap(
-                "weblate_web_service",
+                "payments_customer",
                 lambda: hosted_recurring.deliver_notice(event.pk),
                 lambda: hosted_recurring.deliver_notice(event.pk),
             )
@@ -336,6 +351,112 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         )
         event.refresh_from_db()
         self.assertIsNotNone(event.delivered)
+
+    def race_dispatch(self, *, merge_first=False, during_insert=False):
+        event = self.upcoming_notice()
+        source = self.service.customer
+        target = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN, email="target@example.org"
+        )
+
+        def merge():
+            target.merge(source)
+
+        def deliver():
+            hosted_recurring.deliver_notice(event.pk)
+
+        first, second = (merge, deliver) if merge_first else (deliver, merge)
+        self.overlap("payments_customer", first, second, during_insert=during_insert)
+        # Re-enter both paths after commit, including after the identity changed.
+        deliver()
+        hosted_recurring.archive_notice(event.pk)
+        event.refresh_from_db()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.customer_id, target.pk)
+        self.assertFalse(any("target@example.org" in msg.to for msg in mail.outbox))
+        self.assertEqual(
+            sum("source@example.org" in msg.to for msg in mail.outbox),
+            0 if merge_first else 1,
+        )
+        if merge_first:
+            self.assertIsNone(event.customer_sent)
+            self.assertFalse(HostedNoticeArchive.objects.exists())
+            self.assertTrue(event.last_error)
+        else:
+            self.assertIsNotNone(event.delivered)
+            archive = event.hostednoticearchive
+            self.assertIsNotNone(archive.completed)
+            self.assertEqual(archive.customer_id, target.pk)
+            self.assertEqual(archive.interaction.customer_id, target.pk)
+            self.assertEqual(
+                archive.interaction.details["recipients"], ["source@example.org"]
+            )
+
+    def test_merge_before_dispatch(self):
+        self.race_dispatch(merge_first=True)
+
+    def test_dispatch_before_merge(self):
+        self.race_dispatch()
+
+    def test_merge_during_archive_insert(self):
+        self.race_dispatch(during_insert=True)
+
+    def test_reassigned_service_before_dispatch(self):
+        event = self.upcoming_notice()
+        target = Customer.objects.create(
+            user_id=-1, origin=HOSTED_ORIGIN, email="target@example.org"
+        )
+
+        def reassign():
+            with transaction.atomic():
+                service = Service.objects.select_for_update().get(pk=self.service.pk)
+                service.customer = target
+                service.save(update_fields=["customer"])
+
+        def deliver():
+            hosted_recurring.deliver_notice(event.pk)
+
+        self.overlap("weblate_web_service", reassign, deliver)
+        event.refresh_from_db()
+        self.assertIsNone(event.customer_sent)
+        self.assertTrue(event.last_error)
+        self.assertFalse(HostedNoticeArchive.objects.exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_busy_failure_notification(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL NOWAIT contention")
+        self.upcoming_notice()
+        prepared = Renew.prepare_renewal(self.sub, timezone.now(), None)
+        assert prepared is not None
+        child, _ = prepared
+        self.assertTrue(hosted_recurring.claim(child))
+        with patch.object(hosted_recurring, "deliver_notice"), transaction.atomic():
+            child.get_payment_backend().failure()
+        event = HostedRenewalEvent.objects.get(evidence__kind="payment_failed")
+
+        def deliver():
+            try:
+                hosted_recurring.deliver_notice(event.pk)
+            finally:
+                connections.close_all()
+
+        assert child.draft_invoice_id is not None
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for rows in (
+                Invoice.objects.filter(pk=child.draft_invoice_id),
+                Payment.objects.filter(pk=child.pk),
+            ):
+                with transaction.atomic():
+                    rows.select_for_update().get()
+                    pool.submit(deliver).result(timeout=10)
+                event.refresh_from_db()
+                self.assertIsNone(event.customer_sent)
+                self.assertEqual(event.failures, 0)
+        hosted_recurring.retry_notices(timezone.now())
+        event.refresh_from_db()
+        self.assertIsNotNone(event.delivered)
+        self.assertIsNotNone(event.hostednoticearchive.completed)
 
     def create_archive(self):
         self.setup_renewal()
