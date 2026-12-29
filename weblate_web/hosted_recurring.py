@@ -15,7 +15,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.signing import BadSignature, Signer
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -555,6 +555,44 @@ def attempt_delivery(task: Callable[[], None]) -> str:
     return ""
 
 
+def archive_status(
+    service_id: int, *, event_id: int | None = None
+) -> list[dict[str, Any]]:
+    """Inspect CRM recovery metadata independently of the activation identity."""
+    archives = HostedNoticeArchive.objects.filter(event__authority_id=service_id)
+    if event_id is None:
+        archives = archives.filter(completed=None)
+    else:
+        archives = archives.filter(event_id=event_id)
+    rows = archives.order_by("event_id").values(
+        "event_id",
+        "customer_id",
+        "interaction_id",
+        "failures",
+        "last_error",
+        "retry_at",
+        "completed",
+    )
+    result = []
+    for values in rows:
+        row = dict(values)
+        stage = "attachment" if row.pop("interaction_id") else "interaction"
+        status = "pending"
+        if row["completed"]:
+            status = "completed"
+        elif row["failures"] and not row["retry_at"]:
+            status = "exhausted"
+        result.append(
+            {
+                **row,
+                "service_id": service_id,
+                "status": status,
+                "stage": None if row["completed"] else stage,
+            }
+        )
+    return result
+
+
 def archive_notice(pk: int, *, scheduled: bool = False) -> None:
     """Lock the customer before the archive, as in Customer.merge()."""
     pending = HostedNoticeArchive.objects.filter(pk=pk, completed=None)
@@ -712,14 +750,35 @@ def reminder_kind(record: HostedRecurringAuthority, now: datetime) -> str | None
 
 @transaction.atomic
 def deliver_notice(pk: int, *, scheduled: bool = False) -> None:
-    # Provider callbacks lock invoices and payment before the service.
-    event = HostedRenewalEvent.objects.get(pk=pk)
+    event = HostedRenewalEvent.objects.select_related("authority__activation").get(
+        pk=pk
+    )
     if event.delivered or event.superseded or "kind" not in event.evidence:
         return
-    payment_id = event.evidence.get("payment")
-    backend = (
-        Payment.objects.get(pk=payment_id).get_payment_backend() if payment_id else None
-    )
+    # Merge locks customers before services. The archive customer FK can be
+    # checked as late as commit, after SMTP acceptance. Lock the original
+    # customer first, then revalidate the activation under the service lock.
+    if not event.customer_sent:
+        # NO KEY UPDATE excludes merges and recipient edits while allowing
+        # unrelated foreign key checks from payment callbacks.
+        Customer.objects.select_for_update(
+            no_key=connection.features.has_select_for_no_key_update
+        ).filter(pk=event.authority.activation.customer_id).first()
+    backend = None
+    if payment_id := event.evidence.get("payment"):
+        # Keep callback order (invoices, payment, service). Activation can
+        # already hold a payment while waiting for this customer. Leave the
+        # event due for the next scan instead of waiting in the opposite order.
+        payment = Payment.objects.get(pk=payment_id)
+        try:
+            with transaction.atomic():
+                backend = payment.get_payment_backend_class()(
+                    payment, nowait=connection.vendor == "postgresql"
+                )
+        except OperationalError as exc:
+            if getattr(exc.__cause__, "sqlstate", None) != "55P03":
+                raise
+            return
     service = Service.objects.select_for_update().get(pk=event.authority_id)
     event = HostedRenewalEvent.objects.select_for_update().get(pk=pk)
     if event.delivered or event.superseded:

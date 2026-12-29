@@ -1757,6 +1757,13 @@ with checkout and automatic charges paused.
   SMTP delivery cannot be atomic with database commits. A worker crash
   after SMTP acceptance and before commit can lead to a duplicate on
   retry. Check provider logs for this interval before replaying manually.
+- Initial customer dispatch locks the original customer before the service
+  and event, so a merge cannot change recipients or block the archive
+  customer foreign key check at commit after mail has been sent. A merge
+  that wins the race invalidates dispatch if the activation no longer
+  matches. Payment failure notices lock invoices before the payment and
+  service. On PostgreSQL, a busy invoice or payment leaves the notice due
+  for the next scan without consuming a delivery attempt.
 - Inspect `pending_archives` in the same activation replay report. CRM
   logging starts after dispatch commits. The scheduler retries interaction
   creation and attachment storage independently of delivery using the same
@@ -1767,7 +1774,19 @@ with checkout and automatic charges paused.
   message content until archival succeeds. Check `completed` and the CRM
   attachment. A failed archive never postpones the inactivity deadline.
 - An approved customer merge moves pending and completed archives to the
-  surviving customer. Retry by the same event ID. Check that the existing
+  surviving customer. Activation replay can then report `activation_conflict`.
+  Inspect incomplete archives independently by website service ID (here 123)
+  using the read-only query
+  `./manage.py shell -c 'from weblate_web.hosted_recurring import archive_status; print(archive_status(123))'`.
+  This shows the event, current customer and service IDs, outstanding
+  stage (interaction or attachment), failure count, last error class with
+  stage, retry time and completion status. An exhausted archive needs
+  manual recovery. A pending archive with zero failures and no retry time
+  is due on the next scan. Retry only with `archive_notice(17)` as above.
+  Verify completion by including the event ID
+  `./manage.py shell -c 'from weblate_web.hosted_recurring import archive_status; print(archive_status(123, event_id=17))'`.
+  Archive persistence locks the current customer before the archive and
+  rechecks ownership after waiting. Check that the existing
   interaction and attachment belong to the survivor. An interrupted merge
   race can defer archival to the next scheduler pass without consuming a
   retry. Never resend the notification to repair CRM history.

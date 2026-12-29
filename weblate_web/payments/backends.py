@@ -339,17 +339,17 @@ class Backend:
     verifies_cancelled_payments: bool = False
     supported_currencies: set[str] = {"EUR", "CZK", "USD", "GBP"}
 
-    def __init__(self, payment: Payment) -> None:
+    def __init__(self, payment: Payment, *, nowait: bool = False) -> None:
         from weblate_web.invoices.models import Invoice  # ruff:ignore[import-outside-top-level]
 
         # Match correction and bank reconciliation lock order: invoices, then payment.
         related = Payment.objects.get(pk=payment.pk)
         list(
-            Invoice.objects.select_for_update()
+            Invoice.objects.select_for_update(nowait=nowait)
             .filter(pk__in=[related.draft_invoice_id, related.paid_invoice_id])
             .order_by("pk")
         )
-        select = Payment.objects.filter(pk=payment.pk).select_for_update()
+        select = Payment.objects.filter(pk=payment.pk).select_for_update(nowait=nowait)
         self.payment: Payment = select[0]
         self.invoice: Invoice | None = None
 

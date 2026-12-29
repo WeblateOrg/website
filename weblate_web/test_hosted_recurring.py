@@ -920,10 +920,41 @@ class ArchiveTest(RecurringTestCase):
         self.assertEqual(current.activation.customer_id, original)
         self.assertEqual(current.evidence, authority.evidence)
         self.assertEqual(current.source_id, authority.source_id)
+        with self.assertRaisesRegex(CommandError, "activation_conflict"):
+            self.transfer()
+        pending = hosted_recurring.archive_status(self.service.pk)
+        if archive.completed:
+            self.assertEqual(pending, [])
+        else:
+            self.assertEqual(
+                pending,
+                [
+                    {
+                        "event_id": archive.pk,
+                        "service_id": self.service.pk,
+                        "customer_id": target.pk,
+                        "stage": "attachment"
+                        if archive.interaction_id
+                        else "interaction",
+                        "status": "pending" if archive.retry_at else "exhausted",
+                        "failures": archive.failures,
+                        "last_error": archive.last_error,
+                        "retry_at": archive.retry_at,
+                        "completed": None,
+                    }
+                ],
+            )
         hosted_recurring.archive_notice(archive.pk)
         archive.refresh_from_db()
         self.assertIsNotNone(archive.completed)
         self.assertEqual(archive.interaction.customer_id, target.pk)
+        self.assertEqual(hosted_recurring.archive_status(self.service.pk), [])
+        reports = hosted_recurring.archive_status(self.service.pk, event_id=archive.pk)
+        self.assertEqual(len(reports), 1)
+        status = reports[0]
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual(status["completed"], archive.completed)
+        self.assertIsNone(status["stage"])
         self.assertTrue(archive.interaction.attachment)
         self.assertEqual(len(mail.outbox), count)
         if before["interaction_id"]:
@@ -949,6 +980,17 @@ class ArchiveTest(RecurringTestCase):
             patch.object(FieldFile, "save", side_effect=OSError)
         )
         self.assertIsNotNone(archive.interaction_id)
+        self.merge_archive(archive)
+
+    def test_merge_exhausted(self):
+        archive = self.archive_failure(
+            patch.object(FieldFile, "save", side_effect=OSError)
+        )
+        with patch.object(FieldFile, "save", side_effect=OSError):
+            for _ in range(4):
+                hosted_recurring.archive_notice(archive.pk)
+        archive.refresh_from_db()
+        self.assertIsNone(archive.retry_at)
         self.merge_archive(archive)
 
     def test_merge_prohibited(self):
