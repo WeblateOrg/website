@@ -799,6 +799,8 @@ class Customer(models.Model):
         other.invoice_set.update(customer=self)
         other.agreement_set.update(customer=self)
         other.service_set.update(customer=self)
+        # prepare_merge locks both customers before archives and interactions.
+        other.hostednoticearchive_set.update(customer=self)
         other.interaction_set.update(customer=self)
         other.followups.update(customer=self)
         other.owner_invitations.update(customer=self)

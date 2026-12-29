@@ -2090,9 +2090,17 @@ def subscription_hosted(
     )
     renewal = hosted_recurring.management(service)
     if request.method == "POST" and "cancel_renewal" in request.POST:
-        if hosted_recurring.revoke(
+        result = hosted_recurring.revoke(
             service, renewal, request.POST["cancel_renewal"], request.user.pk
-        ):
+        )
+        if result == hosted_recurring.Revocation.STALE:
+            messages.warning(
+                request,
+                gettext(
+                    "Renewal settings have changed. Review the current authorization and pending consent before trying again."
+                ),
+            )
+        else:
             messages.success(
                 request,
                 gettext(

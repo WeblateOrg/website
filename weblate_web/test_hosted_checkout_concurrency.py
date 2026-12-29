@@ -337,7 +337,7 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         event.refresh_from_db()
         self.assertIsNotNone(event.delivered)
 
-    def test_archive_race(self):
+    def create_archive(self):
         self.setup_renewal()
         event = HostedRenewalEvent.objects.create(
             authority=HostedRecurringAuthority.objects.get(),
@@ -351,14 +351,46 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
             message=b"notice",
         )
 
-        def archive():
-            hosted_recurring.archive_notice(event.pk)
+        return event.pk
 
-        self.overlap("weblate_web_hostednoticearchive", archive, archive)
+    def test_archive_race(self):
+        pk = self.create_archive()
+
+        def archive():
+            hosted_recurring.archive_notice(pk)
+
+        self.overlap("payments_customer", archive, archive)
         self.assertIsNotNone(HostedNoticeArchive.objects.get().completed)
         self.assertEqual(
             self.service.customer.interaction_set.filter(summary="Notice").count(), 1
         )
+
+    def race_merge(self, *, merge_first):
+        pk = self.create_archive()
+        source = self.service.customer
+        target = Customer.objects.create(user_id=-1, origin=HOSTED_ORIGIN)
+
+        def merge():
+            target.merge(source)
+
+        def archive():
+            hosted_recurring.archive_notice(pk)
+
+        first, second = (merge, archive) if merge_first else (archive, merge)
+        self.overlap("payments_customer", first, second)
+        result = HostedNoticeArchive.objects.get(pk=pk)
+        self.assertIsNotNone(result.completed)
+        self.assertEqual(result.failures, 0)
+        self.assertEqual(result.customer_id, target.pk)
+        assert result.interaction is not None
+        self.assertEqual(result.interaction.customer_id, target.pk)
+        self.assertEqual(target.interaction_set.filter(summary="Notice").count(), 1)
+
+    def test_merge_before_archive(self):
+        self.race_merge(merge_first=True)
+
+    def test_archive_before_merge(self):
+        self.race_merge(merge_first=False)
 
     def race_consent(self, *, settle_first):
         self.setup_renewal()

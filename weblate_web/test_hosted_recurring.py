@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from django.apps import apps
 from django.core import mail
+from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection
 from django.db.models.fields.files import FieldFile
@@ -35,7 +36,7 @@ from weblate_web.models import (
     process_payment,
 )
 from weblate_web.payments.backends import PaymentError, ThePay2Card
-from weblate_web.payments.models import Payment
+from weblate_web.payments.models import Customer, Payment
 from weblate_web.test_hosted_checkout import CheckoutTestCase
 from weblate_web.test_hosted_services import post_snapshot
 
@@ -124,6 +125,18 @@ class RecurringTestCase(CheckoutTestCase):
         prepared = Command.prepare_renewal(self.sub, timezone.now(), None)
         self.assertIsNotNone(prepared)
         return prepared
+
+    def pending_replacement(self):
+        version = self.client.get(self.url).context["version"]
+        self.client.post(
+            self.url,
+            {"plan": self.package.name, "version": version, "authorize": "yes"},
+        )
+        payment = Payment.objects.get(state=Payment.NEW)
+        payment.backend = "thepay2-card"
+        response = self.client.get(self.url)
+        self.assertContains(response, "Withdraw pending consent")
+        return payment, response.context["pending_token"]
 
     def fail_warning(self):
         self.setup_renewal()
@@ -660,18 +673,6 @@ class RenewalManagementTest(RecurringTestCase):
         self.client.post(self.url, {"cancel_renewal": token})
         self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
 
-    def pending_replacement(self):
-        version = self.client.get(self.url).context["version"]
-        self.client.post(
-            self.url,
-            {"plan": self.package.name, "version": version, "authorize": "yes"},
-        )
-        payment = Payment.objects.get(state=Payment.NEW)
-        payment.backend = "thepay2-card"
-        response = self.client.get(self.url)
-        self.assertContains(response, "Withdraw pending consent")
-        return payment, response.context["pending_token"]
-
     def test_withdraw_disabled_consent(self):
         self.setup_renewal()
         self.client.post(self.url, {"cancel_renewal": "1"})
@@ -711,28 +712,6 @@ class RenewalManagementTest(RecurringTestCase):
             HostedRecurringAuthority.objects.get().source_id, self.parent.pk
         )
         self.assertEqual(self.sub.payment_id, payment.pk)
-
-    def test_disable_all_after_settlement(self):
-        self.setup_renewal()
-        payment, _ = self.pending_replacement()
-        token = self.client.get(self.url).context["disable_token"]
-        self.sub = self.settle(payment)
-        self.client.post(self.url, {"cancel_renewal": token})
-        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
-
-    def test_stale_pending_form(self):
-        self.setup_renewal()
-        payment, token = self.pending_replacement()
-        both = self.client.get(self.url).context["disable_token"]
-        Payment.objects.filter(pk=payment.pk).update(state=Payment.CANCELLED)
-        fresh, _ = self.pending_replacement()
-        for stale in (token, both):
-            self.client.post(self.url, {"cancel_renewal": stale})
-        self.assertEqual(
-            HostedRecurringAuthority.objects.get().source_id, self.parent.pk
-        )
-        self.settle(fresh)
-        self.assertEqual(HostedRecurringAuthority.objects.get().source_id, fresh.pk)
 
     def test_generation_validation(self):
         for value in (True, False, None, "1", 1.0, 2):
@@ -861,6 +840,33 @@ class RenewalManagementTest(RecurringTestCase):
         obsolete.refresh_from_db()
         self.assertIsNotNone(obsolete.delivered)
 
+    def test_signed_activity(self):
+        self.setup_renewal()
+        response = post_snapshot(
+            self.client, **{**self.snapshot, "snapshot_at": timezone.now().isoformat()}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.service.refresh_from_db()
+        self.assertIsNotNone(hosted_recurring.activity(self.service, self.sub))
+        payload = self.service.hosted_snapshot.copy()
+        del payload["recurring_activity"]
+        payload.update(payment_ids=[], administrators=[])
+        child, request = self.prepare()
+        self.assertEqual(
+            post_snapshot(
+                self.client, **payload, snapshot_at=timezone.now().isoformat()
+            ).status_code,
+            200,
+        )
+        self.service.refresh_from_db()
+        self.assertIsNone(hosted_recurring.activity(self.service, self.sub))
+        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
+            submit_renewal(child, request)
+            charge.assert_not_called()
+        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+
+
+class ArchiveTest(RecurringTestCase):
     def archive_failure(self, failure):
         event = self.fail_warning()
         before = len(mail.outbox)
@@ -895,6 +901,72 @@ class RenewalManagementTest(RecurringTestCase):
         hosted_recurring.retry_notices(timezone.now())
         self.assertEqual(len(mail.outbox), count)
         return archive
+
+    def merge_archive(self, archive):
+        target = Customer.objects.create(user_id=-1, origin=self.customer.origin)
+        before = HostedNoticeArchive.objects.values().get(pk=archive.pk)
+        authority = HostedRecurringAuthority.objects.get()
+        original = self.customer.pk
+        count = len(mail.outbox)
+        target.merge(self.customer)
+        self.assertEqual(
+            HostedNoticeArchive.objects.values().get(pk=archive.pk),
+            {**before, "customer_id": target.pk},
+        )
+        self.assertFalse(Customer.objects.filter(pk=original).exists())
+        self.service.refresh_from_db()
+        self.assertIsNone(hosted_recurring.management(self.service))
+        current = HostedRecurringAuthority.objects.get()
+        self.assertEqual(current.activation.customer_id, original)
+        self.assertEqual(current.evidence, authority.evidence)
+        self.assertEqual(current.source_id, authority.source_id)
+        hosted_recurring.archive_notice(archive.pk)
+        archive.refresh_from_db()
+        self.assertIsNotNone(archive.completed)
+        self.assertEqual(archive.interaction.customer_id, target.pk)
+        self.assertTrue(archive.interaction.attachment)
+        self.assertEqual(len(mail.outbox), count)
+        if before["interaction_id"]:
+            self.assertEqual(archive.interaction_id, before["interaction_id"])
+
+    def test_merge_completed(self):
+        event = self.fail_warning()
+        with self.captureOnCommitCallbacks(execute=True):
+            hosted_recurring.deliver_notice(event.pk)
+        archive = event.hostednoticearchive
+        self.assertIsNotNone(archive.completed)
+        self.merge_archive(archive)
+
+    def test_merge_before_interaction(self):
+        archive = self.archive_failure(
+            patch.object(Interaction.objects, "create", side_effect=IntegrityError)
+        )
+        self.assertIsNone(archive.interaction_id)
+        self.merge_archive(archive)
+
+    def test_merge_before_attachment(self):
+        archive = self.archive_failure(
+            patch.object(FieldFile, "save", side_effect=OSError)
+        )
+        self.assertIsNotNone(archive.interaction_id)
+        self.merge_archive(archive)
+
+    def test_merge_prohibited(self):
+        archive = self.archive_failure(
+            patch.object(FieldFile, "save", side_effect=OSError)
+        )
+        target = Customer.objects.create(user_id=-1, origin=self.customer.origin)
+        Subscription.objects.create(
+            service=Service.objects.create(customer=target),
+            package=self.package,
+            expires=self.sub.expires,
+        )
+        with self.assertRaises(ValidationError):
+            target.merge(self.customer, confirm_migration=True)
+        archive.refresh_from_db()
+        self.assertEqual(archive.customer_id, self.customer.pk)
+        self.assertEqual(archive.interaction.customer_id, self.customer.pk)
+        self.assertIsNotNone(hosted_recurring.management(self.service))
 
     def test_interaction_retry(self):
         archive = self.archive_failure(
@@ -958,27 +1030,109 @@ class RenewalManagementTest(RecurringTestCase):
         self.assertIsNotNone(archive.completed)
         self.assertEqual(len(mail.outbox), count)
 
-    def test_signed_activity(self):
+
+class DisableAllTest(RecurringTestCase):
+    def disable_after(self, state):
         self.setup_renewal()
-        response = post_snapshot(
-            self.client, **{**self.snapshot, "snapshot_at": timezone.now().isoformat()}
+        payment, pending = self.pending_replacement()
+        token = self.client.get(self.url).context["disable_token"]
+        if state is None:
+            for _ in range(2):
+                self.client.post(self.url, {"cancel_renewal": pending})
+        else:
+            Payment.objects.filter(pk=payment.pk).update(state=state)
+        record = HostedRecurringAuthority.objects.get()
+        self.assertEqual(record.source_id, self.parent.pk)
+        with self.settings(
+            HOSTED_CHECKOUT_ENABLED=False,
+            HOSTED_RECURRING_ENABLED=False,
+            HOSTED_RECURRING_ALLOWLIST=set(),
+        ):
+            for _ in range(2):
+                response = self.client.post(
+                    self.url, {"cancel_renewal": token}, follow=True
+                )
+                self.assertContains(response, "Automatic renewal is off.")
+                self.assertNotContains(response, "Renewal settings have changed.")
+        updated = HostedRecurringAuthority.objects.get()
+        self.assertIsNone(updated.source_id)
+        self.assertEqual(updated.generation, record.generation + 1)
+        self.assertEqual(updated.subscription.expires, self.sub.expires)
+        if state is None:
+            self.settle(payment)
+            updated.refresh_from_db()
+            self.assertIsNone(updated.source_id)
+
+    def test_rejected(self):
+        self.disable_after(Payment.REJECTED)
+
+    def test_cancelled(self):
+        self.disable_after(Payment.CANCELLED)
+
+    def test_withdrawn(self):
+        self.disable_after(None)
+
+    def test_removed_draft(self):
+        self.setup_renewal()
+        payment, _ = self.pending_replacement()
+        token = self.client.get(self.url).context["disable_token"]
+        payment.delete()
+        response = self.client.post(
+            self.url, {"cancel_renewal": token + "x"}, follow=True
         )
-        self.assertEqual(response.status_code, 200)
-        self.service.refresh_from_db()
-        self.assertIsNotNone(hosted_recurring.activity(self.service, self.sub))
-        payload = self.service.hosted_snapshot.copy()
-        del payload["recurring_activity"]
-        payload.update(payment_ids=[], administrators=[])
-        child, request = self.prepare()
+        self.assertContains(response, "Renewal settings have changed.")
         self.assertEqual(
-            post_snapshot(
-                self.client, **payload, snapshot_at=timezone.now().isoformat()
-            ).status_code,
-            200,
+            HostedRecurringAuthority.objects.get().source_id, self.parent.pk
         )
-        self.service.refresh_from_db()
-        self.assertIsNone(hosted_recurring.activity(self.service, self.sub))
-        with patch.object(ThePay2Card, "charge_saved_authorization") as charge:
-            submit_renewal(child, request)
-            charge.assert_not_called()
-        self.assertTrue(child.hostedrenewalattempt.withdrawn)
+        self.client.post(self.url, {"cancel_renewal": token})
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_previous_form_after_rejection(self):
+        self.setup_renewal()
+        payment, pending = self.pending_replacement()
+        Payment.objects.filter(pk=payment.pk).update(state=Payment.REJECTED)
+        self.client.post(self.url, {"cancel_renewal": f"all:{pending}"})
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_invalid_token(self):
+        self.setup_renewal()
+        for token in (
+            "all:pending:invalid:1",
+            "all:pending:00000000-0000-0000-0000-000000000000:1",
+            "all:pending:invalid:2",
+        ):
+            response = self.client.post(
+                self.url, {"cancel_renewal": token}, follow=True
+            )
+            self.assertContains(response, "Renewal settings have changed.")
+        self.assertEqual(
+            HostedRecurringAuthority.objects.get().source_id, self.parent.pk
+        )
+
+    def test_disable_all_after_settlement(self):
+        self.setup_renewal()
+        payment, _ = self.pending_replacement()
+        token = self.client.get(self.url).context["disable_token"]
+        self.sub = self.settle(payment)
+        self.client.post(self.url, {"cancel_renewal": token})
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_stale_pending_form(self):
+        self.setup_renewal()
+        payment, token = self.pending_replacement()
+        both = self.client.get(self.url).context["disable_token"]
+        Payment.objects.filter(pk=payment.pk).update(state=Payment.CANCELLED)
+        fresh, _ = self.pending_replacement()
+        for stale in (token, both):
+            response = self.client.post(
+                self.url, {"cancel_renewal": stale}, follow=True
+            )
+            self.assertContains(response, "Renewal settings have changed.")
+        self.assertEqual(
+            HostedRecurringAuthority.objects.get().source_id, self.parent.pk
+        )
+        self.settle(fresh)
+        self.assertEqual(HostedRecurringAuthority.objects.get().source_id, fresh.pk)
+        response = self.client.post(self.url, {"cancel_renewal": both}, follow=True)
+        self.assertContains(response, "Renewal settings have changed.")
+        self.assertEqual(HostedRecurringAuthority.objects.get().source_id, fresh.pk)

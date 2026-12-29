@@ -1621,9 +1621,13 @@ After transfer, owners can withdraw pending consent even when automatic
 renewal is off. Check the payment-specific `withdrawn:<payment UUID>`
 event. Settlement still grants the purchased period. Withdrawing a pending
 replacement leaves the existing authorization active. Use the separate
-disable-all action to cancel both. If settlement wins the race, the pending
-form can disable the exact newly adopted payment. It cannot revoke a later
-replacement or restore an older mandate. Verify both actions in the sandbox
+disable-all action to cancel both. The signed form token identifies the original
+generation and replacement payment. If the replacement is rejected,
+cancelled or withdrawn before submission, disable-all still cancels the
+original authorization. If settlement wins, it disables the exact adopted
+replacement. Neither action restores an older mandate. A different pending
+purchase or newer authorization triggers a warning. Review the current
+state and submit a fresh form if needed. Verify these cases in the sandbox
 with checkout and automatic charges paused.
 
 ### Coordinated deployment and sandbox activation
@@ -1762,6 +1766,14 @@ with checkout and automatic charges paused.
   This command sends no mail. The temporary CRM copy includes private
   message content until archival succeeds. Check `completed` and the CRM
   attachment. A failed archive never postpones the inactivity deadline.
+- An approved customer merge moves pending and completed archives to the
+  surviving customer. Retry by the same event ID. Check that the existing
+  interaction and attachment belong to the survivor. An interrupted merge
+  race can defer archival to the next scheduler pass without consuming a
+  retry. Never resend the notification to repair CRM history.
+  The original checkout identity and mandate evidence remain unchanged.
+  Investigate any authority mismatch before resuming billing. A CRM merge
+  alone does not authorize charges against the surviving customer.
 
 ### Pause and rollback
 

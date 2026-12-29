@@ -2667,10 +2667,23 @@ class HostedSubscriptionTest(FakturaceTestCase):
                 self.assertEqual(service.subscription_set.count(), 1)
 
     def test_renewal_upgrade_downgrade_and_cancellation(self) -> None:
+        self.check_month_end(2027, 28)
+
+    def test_leap_year_renewal_upgrade_downgrade_and_cancellation(self) -> None:
+        self.check_month_end(2028, 29)
+
+    def check_month_end(self, year: int, day: int) -> None:
+        self.enterContext(
+            patch(
+                "django.utils.timezone.now",
+                return_value=datetime(year - 1, 12, 31, 12, tzinfo=UTC),
+            )
+        )
         self.use_website_billing()
         first = self.pay("hosted:10k-m")
         subscription = self.service.subscription_set.get()
-        first_expiry = subscription.expires
+        first_expiry = datetime(year, 1, 31, 12, tzinfo=UTC)
+        self.assertEqual(subscription.expires, first_expiry)
 
         upgrade = Payment.objects.create(
             customer=self.customer,
@@ -2698,15 +2711,14 @@ class HostedSubscriptionTest(FakturaceTestCase):
         )
         process_payment(renewal)
         subscription.refresh_from_db()
-        renewal_expiry = first_expiry + relativedelta(months=1)
-        self.assertEqual(subscription.expires, renewal_expiry)
+        self.assertEqual(subscription.expires, datetime(year, 2, day, 12, tzinfo=UTC))
 
         downgrade = self.pay("hosted:10k-m")
         subscription.refresh_from_db()
         self.assertEqual(subscription.package.name, "hosted:10k-m")
         self.assertEqual(subscription.payment, downgrade)
         # Each purchase adds one calendar month, including across February.
-        self.assertEqual(subscription.expires, renewal_expiry + relativedelta(months=1))
+        self.assertEqual(subscription.expires, datetime(year, 3, day, 12, tzinfo=UTC))
         self.assertEqual(self.service.subscription_set.count(), 1)
 
         self.client.force_login(self.owner)
