@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from django.conf import settings
 from django.core.files.base import ContentFile
+from django.core.signing import BadSignature, Signer
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -30,12 +33,11 @@ from weblate_web.models import (
     Service,
     Subscription,
 )
-from weblate_web.payments.models import Payment
+from weblate_web.payments.models import Customer, Payment
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from decimal import Decimal
-    from uuid import UUID
 
     from weblate_web.payments.backends import Backend
 
@@ -106,27 +108,91 @@ def pending_token(payment: Payment) -> str:
     return f"pending:{payment.pk}:{payment.extra.get('hosted_consent_generation')}"
 
 
+def disable_signer(record: HostedRecurringAuthority) -> Signer:
+    return Signer(salt=f"hosted.disable-all.{record.pk}")
+
+
 def disable_token(record: HostedRecurringAuthority, pending: Payment | None) -> str:
     if pending:
-        return f"all:{pending_token(pending)}"
+        return disable_signer(record).sign(
+            f"all:pending:{pending.pk}:{record.generation}"
+        )
     return str(record.generation)
+
+
+class Revocation(StrEnum):
+    DISABLED = "disabled"
+    WITHDRAWN = "withdrawn"
+    ALREADY_OFF = "already_off"
+    STALE = "stale"
+
+
+def ended_replacement(record: HostedRecurringAuthority, token: str) -> bool:
+    """Match the original mandate after the displayed replacement disappeared."""
+    prefix, _, suffix = token.rpartition(":")
+    if suffix != str(record.generation) or not prefix.startswith("all:pending:"):
+        return False
+    try:
+        pk = UUID(prefix.removeprefix("all:pending:"))
+    except ValueError:
+        return False
+    activation = record.activation
+    payment = Payment.objects.filter(
+        pk=pk,
+        customer_id=activation.customer_id,
+        created__gte=activation.activated_at,
+        extra__hosted_checkout=True,
+        extra__service=activation.service_id,
+        extra__hosted_billing=activation.billing,
+        extra__hosted_consent__in=["m", "y"],
+        repeat=None,
+    ).first()
+    return bool(
+        payment
+        and token == f"all:{pending_token(payment)}"
+        and matches_generation(
+            payment.extra.get("hosted_consent_generation"), record.generation
+        )
+        and (
+            payment.state in {Payment.CANCELLED, Payment.REJECTED}
+            or withdrawn_consent(record, payment)
+        )
+    )
+
+
+def matches_disable(
+    record: HostedRecurringAuthority, payment: Payment | None, token: str
+) -> bool:
+    """Honor the displayed generation even after cleanup of a failed draft."""
+    try:
+        original = disable_signer(record).unsign(token)
+    except BadSignature:
+        # Forms opened before this deployment require existing payment evidence.
+        original = token
+    else:
+        if not payment and original.endswith(f":{record.generation}"):
+            return True
+    if payment:
+        return original == f"all:{pending_token(payment)}"
+    source = record.source
+    if source and source.extra.get("hosted_consent"):
+        adopted = pending_token(source)
+        if original in {adopted, f"all:{adopted}"}:
+            return True
+    return original == str(record.generation) or ended_replacement(record, original)
 
 
 def revoke(
     service: Service, record: HostedRecurringAuthority | None, token: str, actor: int
-) -> bool:
+) -> Revocation:
     """Revoke consent under the service lock shared with transfer and settlement."""
     payment = pending_consent(service)
     if record and record.source:
-        # Settlement or transfer may have adopted the exact payment shown on GET.
-        adopted = pending_token(record.source)
-        if token == disable_token(record, payment) or (
-            not payment
-            and record.source.extra.get("hosted_consent")
-            and token in {adopted, f"all:{adopted}"}
-        ):
+        if matches_disable(record, payment, token):
             change_source(record, None, "owner")
-            return True
+            return Revocation.DISABLED
+        if not payment and ended_replacement(record, f"all:{token}"):
+            return Revocation.WITHDRAWN
     if payment and token == pending_token(payment):
         if record:
             HostedRenewalEvent.objects.create(
@@ -146,8 +212,22 @@ def revoke(
                 payment_id=payment.pk,
                 actor_id=actor,
             )
-        return True
-    return False
+        return Revocation.WITHDRAWN
+    if not payment:
+        if record and not record.source_id:
+            return Revocation.ALREADY_OFF
+        if not record:
+            previous = (
+                HostedConsentRevocation.objects.filter(activation_id=service.pk)
+                .order_by("-generation")
+                .first()
+            )
+            if (
+                previous
+                and token == f"pending:{previous.payment_id}:{previous.generation}"
+            ):
+                return Revocation.ALREADY_OFF
+    return Revocation.STALE
 
 
 def selected(service: Service) -> bool:
@@ -475,12 +555,29 @@ def attempt_delivery(task: Callable[[], None]) -> str:
     return ""
 
 
-@transaction.atomic
 def archive_notice(pk: int, *, scheduled: bool = False) -> None:
+    """Lock the customer before the archive, as in Customer.merge()."""
+    pending = HostedNoticeArchive.objects.filter(pk=pk, completed=None)
+    # A merge may delete the original customer while we wait. Look up the
+    # survivor in a fresh transaction. Further merges defer to the next scan.
+    for _ in range(2):
+        with transaction.atomic():
+            customer_id = pending.values_list("customer_id", flat=True).first()
+            if customer_id is None:
+                return
+            customer = (
+                Customer.objects.select_for_update().filter(pk=customer_id).first()
+            )
+            if customer is None:
+                continue
+            archive = pending.select_for_update().filter(customer=customer).first()
+            if archive:
+                save_archive(archive, scheduled=scheduled)
+                return
+
+
+def save_archive(archive: HostedNoticeArchive, *, scheduled: bool) -> None:
     """Retry CRM persistence without sending or re-rendering customer mail."""
-    archive = HostedNoticeArchive.objects.select_for_update().filter(pk=pk).first()
-    if not archive or archive.completed:
-        return
     if (
         scheduled
         and archive.failures
