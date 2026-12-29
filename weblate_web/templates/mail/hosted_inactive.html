@@ -3,7 +3,7 @@
 {% load i18n %}
 
 {% block content %}
-  <p>{% blocktranslate with days=subscription.service.hosted_snapshot.recurring_activity.notice_days %}Automatic renewal is paused because your workspace appears inactive. If activity does not resume within {{ days }} days, automatic renewal will be disabled. Purchased coverage is unchanged.{% endblocktranslate %}</p>
+  <p>{% blocktranslate count days=subscription.service.hosted_snapshot.recurring_activity.notice_days %}Automatic renewal is paused because your workspace appears inactive. If activity does not resume within {{ days }} day, automatic renewal will be disabled. Purchased coverage is unchanged.{% plural %}Automatic renewal is paused because your workspace appears inactive. If activity does not resume within {{ days }} days, automatic renewal will be disabled. Purchased coverage is unchanged.{% endblocktranslate %}</p>
   {% include "mail/snippets/subscription_info.html" %}
   <a class="button"
      href="{% url 'subscription-hosted' subscription.service.hosted_billing %}">{% translate "Manage renewal" %}</a>

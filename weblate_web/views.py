@@ -2096,11 +2096,15 @@ def subscription_hosted(
             messages.success(
                 request,
                 gettext(
+                    "Pending consent withdrawn. Your existing automatic renewal remains active."
+                )
+                if renewal and renewal.source_id
+                else gettext(
                     "Automatic renewal is off. Your purchased coverage is unchanged."
                 ),
             )
         return redirect("subscription-hosted", billing=billing)
-    pending = None if renewal else hosted_recurring.pending_consent(service)
+    pending = hosted_recurring.pending_consent(service)
     decision = hosted_checkout.authority(service, financial=request.method == "POST")
     if decision.state == "local":
         return hosted_destination(service)
@@ -2110,6 +2114,9 @@ def subscription_hosted(
         or (renewal.subscription if renewal else None),
         "renewal": renewal,
         "pending_consent": pending,
+        "disable_token": hosted_recurring.disable_token(renewal, pending)
+        if renewal
+        else None,
         "pending_token": hosted_recurring.pending_token(pending) if pending else None,
         "can_authorize": hosted_recurring.selected(service),
         "renewal_ready": renewal and hosted_recurring.chargeable(renewal),

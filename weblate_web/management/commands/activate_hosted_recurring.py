@@ -31,6 +31,7 @@ from weblate_web.management.commands.activate_hosted_checkout import (
 )
 from weblate_web.models import (
     HostedCheckoutActivation,
+    HostedNoticeArchive,
     HostedReconstruction,
     HostedRecurringAuthority,
     Service,
@@ -126,6 +127,19 @@ class Command(CheckoutCommand):
                         delivered=None, superseded=None, evidence__has_key="kind"
                     ).values_list("pk", flat=True)
                 ),
+                pending_archives=[
+                    {
+                        "id": archive.pk,
+                        "failures": archive.failures,
+                        "error": archive.last_error,
+                        "retry_at": archive.retry_at.isoformat()
+                        if archive.retry_at
+                        else None,
+                    }
+                    for archive in HostedNoticeArchive.objects.filter(
+                        event__authority=existing, completed=None
+                    )
+                ],
                 notification_failures=[
                     {
                         "id": event.pk,

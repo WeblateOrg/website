@@ -24,16 +24,17 @@
             <p>{% blocktranslate with discount=service.customer.discount.percents %}Your customer discount is {{ discount }}%.{% endblocktranslate %}</p>
           {% endif %}
           {% if pending_consent %}
-            <p>{% translate "You authorized automatic renewal. Automatic charges have not started." %}</p>
+            <p>{% translate "Your purchase includes pending consent for automatic renewal. Withdrawing it will not cancel the purchase." %}</p>
             {% if pending_consent.masked_card %}<p>{{ pending_consent.masked_card }}</p>{% endif %}
             <form method="post">
               {% csrf_token %}
               <button class="button"
                       type="submit"
                       name="cancel_renewal"
-                      value="{{ pending_token }}">{% translate "Disable automatic renewal" %}</button>
+                      value="{{ pending_token }}">{% translate "Withdraw pending consent" %}</button>
             </form>
-          {% elif renewal %}
+          {% endif %}
+          {% if renewal %}
             {% if renewal.source_id %}
               {% if renewal.disable_at %}
                 <p>{% blocktranslate with deadline=renewal.disable_at %}Automatic renewal is paused for inactivity and will be disabled on {{ deadline }} unless activity resumes.{% endblocktranslate %}</p>
@@ -45,10 +46,13 @@
               {% if renewal.source.masked_card %}<p>{{ renewal.source.masked_card }}</p>{% endif %}
               <form method="post">
                 {% csrf_token %}
-                <button class="button"
-                        type="submit"
-                        name="cancel_renewal"
-                        value="{{ renewal.generation }}">{% translate "Disable automatic renewal" %}</button>
+                <button class="button" type="submit" name="cancel_renewal" value="{{ disable_token }}">
+                  {% if pending_consent %}
+                    {% translate "Disable automatic renewal and withdraw pending consent" %}
+                  {% else %}
+                    {% translate "Disable automatic renewal" %}
+                  {% endif %}
+                </button>
               </form>
             {% else %}
               <p>{% translate "Automatic renewal is off." %}</p>

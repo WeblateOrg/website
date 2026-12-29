@@ -214,15 +214,22 @@ def blocking_obligation(
     for item in customer_obligations(
         associations, {service.customer_id}, include_quotes=include_quotes
     ):
-        if current and (
+        own_document = current and (
             item.get("payment") == str(current.pk)
             or (
                 current.draft_invoice
                 and current.draft_invoice.kind == InvoiceKind.DRAFT
                 and item.get("invoice") == str(current.draft_invoice_id)
             )
-        ):
-            continue
+        )
+        if own_document:
+            if (
+                item["responsibility"] == "Hosted"
+                and item["service"] == service.pk
+                and item["billing"] == service.hosted_billing
+            ):
+                continue
+            return item
         if (
             item["responsibility"] == REVIEW.responsibility
             or item["billing"] == service.hosted_billing

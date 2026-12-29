@@ -2698,13 +2698,15 @@ class HostedSubscriptionTest(FakturaceTestCase):
         )
         process_payment(renewal)
         subscription.refresh_from_db()
-        self.assertEqual(subscription.expires, first_expiry + relativedelta(months=1))
+        renewal_expiry = first_expiry + relativedelta(months=1)
+        self.assertEqual(subscription.expires, renewal_expiry)
 
         downgrade = self.pay("hosted:10k-m")
         subscription.refresh_from_db()
         self.assertEqual(subscription.package.name, "hosted:10k-m")
         self.assertEqual(subscription.payment, downgrade)
-        self.assertEqual(subscription.expires, first_expiry + relativedelta(months=2))
+        # Each purchase adds one calendar month, including across February.
+        self.assertEqual(subscription.expires, renewal_expiry + relativedelta(months=1))
         self.assertEqual(self.service.subscription_set.count(), 1)
 
         self.client.force_login(self.owner)

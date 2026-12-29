@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import call, patch
 from uuid import uuid4
 
 from django.contrib.auth.models import User
@@ -32,6 +32,7 @@ from weblate_web.management.commands.recurring_payments import Command as Renew
 from weblate_web.models import (
     HostedCheckoutActivation,
     HostedEntitlementPublication,
+    HostedNoticeArchive,
     HostedRecurringAuthority,
     HostedRenewalAttempt,
     HostedRenewalEvent,
@@ -284,6 +285,35 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
         self.cancel_during_commit(transfer, token)
         self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
 
+    def overlap(self, table, first, second):
+        barrier = Barrier(2, timeout=15)
+
+        def run(action, leader):
+            locked = False
+
+            def synchronize(execute, sql, params, many, context):
+                nonlocal locked
+                if not locked and "FOR UPDATE" in sql and table in sql:
+                    locked = True
+                    if leader:
+                        result = execute(sql, params, many, context)
+                        barrier.wait()
+                        return result
+                    barrier.wait()
+                return execute(sql, params, many, context)
+
+            try:
+                with connection.execute_wrapper(synchronize):
+                    action()
+                self.assertTrue(locked)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(run, first, True), pool.submit(run, second, False)]
+            for job in jobs:
+                job.result()
+
     def test_concurrent_notice(self):
         self.setup_renewal()
         event = HostedRenewalEvent.objects.create(
@@ -291,24 +321,80 @@ class HostedCheckoutConcurrencyTest(TransactionTestCase):
             key=f"reminder:{self.sub.expires.isoformat()}:-2",
             evidence={"kind": "payment_upcoming"},
         )
-        barrier = Barrier(2, timeout=15)
-
-        def deliver(pk):
-            try:
-                barrier.wait()
-                hosted_recurring.deliver_notice(pk)
-            finally:
-                connections.close_all()
-
-        with (
-            patch.object(Subscription, "send_notification") as send,
-            ThreadPoolExecutor(max_workers=2) as pool,
-        ):
-            list(pool.map(deliver, [event.pk, event.pk]))
-        self.assertEqual(send.call_count, 2)
-        send.assert_any_call("payment_upcoming", audience="customer")
+        with patch.object(Subscription, "send_notification") as send:
+            self.overlap(
+                "weblate_web_service",
+                lambda: hosted_recurring.deliver_notice(event.pk),
+                lambda: hosted_recurring.deliver_notice(event.pk),
+            )
+        self.assertEqual(
+            send.call_args_list,
+            [
+                call("payment_upcoming", audience="customer", event_id=event.pk),
+                call("payment_upcoming", audience="admin"),
+            ],
+        )
         event.refresh_from_db()
         self.assertIsNotNone(event.delivered)
+
+    def test_archive_race(self):
+        self.setup_renewal()
+        event = HostedRenewalEvent.objects.create(
+            authority=HostedRecurringAuthority.objects.get(),
+            key="archive",
+            customer_sent=timezone.now(),
+        )
+        HostedNoticeArchive.objects.create(
+            event=event,
+            customer=self.service.customer,
+            details={"subject": "Notice", "attachment": "notice.eml"},
+            message=b"notice",
+        )
+
+        def archive():
+            hosted_recurring.archive_notice(event.pk)
+
+        self.overlap("weblate_web_hostednoticearchive", archive, archive)
+        self.assertIsNotNone(HostedNoticeArchive.objects.get().completed)
+        self.assertEqual(
+            self.service.customer.interaction_set.filter(summary="Notice").count(), 1
+        )
+
+    def race_consent(self, *, settle_first):
+        self.setup_renewal()
+        client = self.clients[0]
+        client.post(self.url, {"cancel_renewal": "1"})
+        version = client.get(self.url).context["version"]
+        client.post(
+            self.url, {"version": version, "plan": "hosted:40k-m", "authorize": "yes"}
+        )
+        self.payment = Payment.objects.get(state=Payment.NEW)
+        self.payment.backend = "thepay2-card"
+        assert self.payment.draft_invoice is not None
+        self.invoice = self.payment.draft_invoice
+        self.accept()
+        token = client.get(self.url).context["pending_token"]
+        self.assertTrue(token)
+
+        def cancel():
+            self.assertEqual(
+                client.post(self.url, {"cancel_renewal": token}).status_code, 302
+            )
+
+        def settle():
+            process_payment(self.payment)
+
+        first, second = (settle, cancel) if settle_first else (cancel, settle)
+        self.overlap("weblate_web_service", first, second)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.state, Payment.PROCESSED)
+        self.assertIsNone(HostedRecurringAuthority.objects.get().source_id)
+
+    def test_revocation_before_settlement(self):
+        self.race_consent(settle_first=False)
+
+    def test_revocation_after_settlement(self):
+        self.race_consent(settle_first=True)
 
     def test_renewal_cancel(self):
         self.setup_renewal()
