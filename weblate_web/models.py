@@ -2669,7 +2669,12 @@ def get_packages() -> Generator[tuple[ServiceCategory, str, str, int, int]]:
 
 
 def sync_packages() -> list[str]:
-    output = []
+    # Service.update_status needs this fallback even for a paid service.
+    _, created = Package.objects.get_or_create(
+        name="community",
+        defaults={"price": 0, "hidden": True, "verbose": "Community support"},
+    )
+    output = ["Created community"] if created else []
     for category, verbose, name, limit, price in get_packages():
         created = False
         try:

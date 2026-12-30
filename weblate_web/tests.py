@@ -8491,6 +8491,22 @@ class HostedPackageMappingTest(SimpleTestCase):
                 package_to_hosted_plan(name)
 
 
+class CommunityPackageTest(TestCase):
+    def test_clean_install(self) -> None:
+        sync_packages()
+        fallback = Package.objects.get(name="community")
+        self.assertTrue(fallback.hidden)
+        self.assertEqual(fallback.price, 0)
+        self.assertEqual(str(fallback), "Community support")
+        fallback.verbose = "Custom community label"
+        fallback.limit_projects = 7
+        fallback.save()
+        self.assertEqual(sync_packages(), [])
+        fallback.refresh_from_db()
+        self.assertEqual(fallback.limit_projects, 7)
+        self.assertEqual(str(fallback), "Custom community label")
+
+
 class CommandsTestCase(FakturaceTestCase):
     def test_sync_legacy_hosted_packages(self) -> None:
         existing = Package.objects.create(name="hosted:medium", price=1)
