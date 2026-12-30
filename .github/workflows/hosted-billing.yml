@@ -1,0 +1,25 @@
+name: Hosted billing
+
+on:
+  pull_request:
+    paths:
+    - .github/workflows/hosted-billing.yml
+    - weblate_web/**/*.py
+    - weblate_web/**/*.html
+    - pyproject.toml
+    - uv.lock
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [contract, smoke]
+    uses: WeblateOrg/hosted/.github/workflows/billing-run.yml@c922cae31a6e47f917d7a4a4eda548f22f76d6ae
+    with:
+      suite: ${{ matrix.suite }}
+      hosted: c922cae31a6e47f917d7a4a4eda548f22f76d6ae
+      website: ${{ github.sha }}

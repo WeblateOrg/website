@@ -1804,3 +1804,17 @@ Only roll back to versions that understand the new ownership and payment
 markers. Older snapshots stop new charges without returning control to
 Hosted. Production needs reviewed provider mandates, sandbox evidence,
 operator monitoring, reconciliation ownership and explicit rollout approval.
+
+## Coordinated verification (step 08)
+
+The Hosted billing workflow runs the contract and lifecycle smoke tests
+on relevant pull requests. Keep the reusable workflow reference and its
+Hosted checkout input pinned to the same reviewed commit. It receives
+read-only access and no secrets.
+
+Before sandbox activation, follow the
+[Hosted integration guide](https://github.com/WeblateOrg/hosted/blob/c922cae31a6e47f917d7a4a4eda548f22f76d6ae/BILLING-TESTS.rst).
+Use Hosted manual dispatch to run the full and compatibility suites with
+the exact website, Hosted and core SHAs. Check the resolved revisions and
+preserve the Step 07 rollback boundary. The simulated provider does not
+verify real mandates, callbacks or deployment credentials.
