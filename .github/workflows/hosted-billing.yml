@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [contract, smoke]
-    uses: WeblateOrg/hosted/.github/workflows/billing-run.yml@c922cae31a6e47f917d7a4a4eda548f22f76d6ae
+    uses: WeblateOrg/hosted/.github/workflows/billing-run.yml@5f507b7e13befb1c0ee4d3858053bd3a7a4b7054
     with:
       suite: ${{ matrix.suite }}
       hosted: c922cae31a6e47f917d7a4a4eda548f22f76d6ae
