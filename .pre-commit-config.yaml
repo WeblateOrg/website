@@ -2,7 +2,7 @@
 # See https://pre-commit.com/hooks.html for more hooks
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v6.0.0
+  rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
   hooks:
   - id: trailing-whitespace
   - id: end-of-file-fixer
@@ -15,21 +15,21 @@ repos:
   - id: pretty-format-json
     args: [--no-sort-keys, --autofix, --no-ensure-ascii]
 - repo: https://github.com/adamchainz/django-upgrade
-  rev: 1.33.0
+  rev: 5ccd385680292c5e5b10bedf0a3e509b5e6e9da8  # frozen: 1.33.0
   hooks:
   - id: django-upgrade
     args: [--target-version, '5.1']
 - repo: https://github.com/adamchainz/djade-pre-commit
-  rev: 1.10.0
+  rev: 9f474ebafbfcc67f1323dbdc8acee975db3c95b2  # frozen: 1.10.0
   hooks:
   - id: djade
     args: [--target-version, '5.1']
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # frozen: v1.38.0
   hooks:
   - id: yamllint
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.8
+  rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # frozen: v0.17.8
   hooks:
   - id: ruff-check
     args:
@@ -41,30 +41,30 @@ repos:
   - id: check-hooks-apply
   - id: check-useless-excludes
 - repo: https://github.com/macisamuele/language-formatters-pre-commit-hooks
-  rev: v2.17.0
+  rev: 1148088ed042353f712bbad97d844d3ccf5b73d9  # frozen: v2.17.0
   hooks:
   - id: pretty-format-yaml
     args: [--autofix, --indent, '2']
 - repo: https://github.com/djlint/djLint
-  rev: v1.56.0
+  rev: 37e0cdee2b0f4adb995272425ac9895dea2a9f20  # frozen: v1.56.0
   hooks:
   - id: djlint-reformat-django
   - id: djlint-django
 - repo: https://github.com/biomejs/pre-commit
-  rev: v2.6.12
+  rev: 99de4085d81af3a663961cefebca004b631fcb10  # frozen: v2.6.12
   hooks:
   - id: biome-check
     additional_dependencies:
     - '@biomejs/biome@2.6.12'
     language: node
 - repo: https://github.com/codespell-project/codespell
-  rev: v2.4.3
+  rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
   hooks:
   - id: codespell
     additional_dependencies:
     - tomli
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.40.0
+  rev: 5cd68003238a7d47422b94d96a5fa492667cc92c  # frozen: 0.40.0
   hooks:
   - id: check-jsonschema
     files: ^weblate_web/templates/funding.json$
@@ -72,40 +72,40 @@ repos:
     - --schemafile
     - https://fundingjson.org/schema/v1.1.0.json
 - repo: https://github.com/zizmorcore/zizmor-pre-commit
-  rev: v1.34.0
+  rev: a8821fe59d8acea05adef9c37bbe982230518200  # frozen: v1.34.0
   hooks:
   - id: zizmor
 - repo: https://github.com/mongodb/kingfisher
-  rev: v2.26.0
+  rev: c280832277de33a77471871111dfe1fccf82e007  # frozen: v2.26.0
   hooks:
   - id: kingfisher-auto-files
     env:
       KINGFISHER_VERSION: v2.26.0
 - repo: https://github.com/shellcheck-py/shellcheck-py
-  rev: v0.12.0.1
+  rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda  # frozen: v0.12.0.1
   hooks:
   - id: shellcheck
     require_serial: true
 - repo: https://github.com/scop/pre-commit-shfmt
-  rev: v3.15.0-1
+  rev: f610ff2b04f2e83e576ee003a985cff981e338fe  # frozen: v3.15.0-1
   hooks:
   - id: shfmt
     args: [--write]
 - repo: https://github.com/rvben/rumdl-pre-commit
-  rev: v0.5.0
+  rev: 4ab15cdfac96532abda83792e6ec5226a485ed9f  # frozen: v0.5.0
   hooks:
   - id: rumdl
   - id: rumdl-fmt
 - repo: https://github.com/kjanat/actionlint
-  rev: v1.17.1
+  rev: 1a9278318c43b72cdf644214128fb0786d210147  # frozen: v1.17
   hooks:
   - id: actionlint
 - repo: https://github.com/abravalheri/validate-pyproject
-  rev: v0.27
+  rev: 82d21874c3242e4dc27bb47641c996902ef64eef  # frozen: v0.27
   hooks:
   - id: validate-pyproject
 - repo: https://github.com/pappasam/toml-sort
-  rev: v0.26.0
+  rev: bb0722c5b9b3f8ca3a7398bb3dcb9b7c26163c16  # frozen: v0.26.0
   hooks:
   - id: toml-sort-fix
 exclude: ^.*\.(svg)|weblate_web/templates/browserconfig.xml|weblate_web/static/vendor/|scripts/yarn/.*|uv\.lock|schemas/thepay/openapi.yaml$
