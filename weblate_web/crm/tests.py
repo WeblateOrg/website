@@ -333,17 +333,21 @@ class CRMInvoiceSearchTestCase(BaseCRMTestCase):
         description: str,
         customer_email: str = "",
         kind: InvoiceKind = InvoiceKind.INVOICE,
+        issue_date: date | None = None,
     ) -> Invoice:
         customer = self.create_customer(customer_name)
         if customer_email:
             customer.email = customer_email
             customer.save(update_fields=["email"])
-        invoice = Invoice.objects.create(
+        invoice = Invoice(
             kind=kind,
             category=ServiceCategory.HOSTING,
             customer=customer,
             currency=Currency.EUR,
         )
+        if issue_date is not None:
+            invoice.issue_date = issue_date
+        invoice.save()
         invoice.invoiceitem_set.create(
             description=description, quantity=1, unit_price=Decimal(100)
         )
@@ -432,10 +436,11 @@ class CRMInvoiceSearchTestCase(BaseCRMTestCase):
                 customer_name="Stale quote customer",
                 description="Renewal offer",
                 kind=InvoiceKind.QUOTE,
+                issue_date=cutoff + timedelta(days=days),
             )
-            Invoice.objects.filter(pk=quote.pk).update(
-                issue_date=cutoff + timedelta(days=days), quote_status=status
-            )
+            if status != QuoteStatus.OPEN:
+                quote.quote_status = status
+                quote.save(update_fields=["quote_status"])
             if converted:
                 Invoice.objects.create(
                     customer=quote.customer,
