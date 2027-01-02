@@ -509,7 +509,7 @@ def hosted_access_denied(request: HttpRequest) -> HttpResponse:
         return redirect_to_login(request.get_full_path())
     return HttpResponseForbidden(
         gettext(
-            "Customer ownership is required. If your Hosted access just changed, retry after synchronization."
+            "You must be an administrator of this customer account. If your Hosted Weblate access just changed, try again after synchronization."
         ),
         content_type="text/plain; charset=utf-8",
     )
@@ -1510,14 +1510,14 @@ def customer_owner(request, pk):
     if "remove" in request.POST:
         owner = get_object_or_404(customer.owners, pk=request.POST.get("owner"))
         if owner == request.user:
-            messages.error(request, gettext("You can not remove yourself."))
+            messages.error(request, gettext("You cannot remove yourself."))
         else:
             with transaction.atomic():
                 customer.owners.remove(owner)
                 customer.interaction_set.create(
                     origin=Interaction.Origin.CUSTOMER_OWNER,
-                    summary="Removed customer owner",
-                    content=f"Removed {owner.email} from customer owners.",
+                    summary="Removed account administrator",
+                    content=f"Removed {owner.email} as an account administrator.",
                     details={
                         "action": "remove",
                         "owner": owner.pk,
@@ -1538,14 +1538,14 @@ def customer_owner(request, pk):
         elif not check_invitation_rate_limit(request.user):
             messages.error(
                 request,
-                gettext("Too many owner invitations. Please try again later."),
+                gettext("Too many administrator invitations. Please try again later."),
             )
         else:
             create_invitation(customer, form.cleaned_data["email"], request.user)
             messages.info(
                 request,
                 gettext(
-                    "If the address is valid, a customer owner invitation has been sent."
+                    "If the address is valid, an invitation to manage this customer account has been sent."
                 ),
             )
     return redirect(reverse("user"))
@@ -1562,7 +1562,9 @@ def customer_owner_invitation(request, token):
         or invitation.expires_at <= timezone.now()
         or not invitation_matches_user(invitation, request.user)
     ):
-        messages.error(request, gettext("This customer owner invitation is invalid."))
+        messages.error(
+            request, gettext("This invitation to manage a customer account is invalid.")
+        )
         return redirect("user")
     if request.method == "POST":
         if accept_invitation(invitation, request.user) is None:
@@ -1571,7 +1573,10 @@ def customer_owner_invitation(request, token):
                 gettext("This invitation is not available for your account."),
             )
         else:
-            messages.success(request, gettext("Customer owner invitation accepted."))
+            messages.success(
+                request,
+                gettext("You are now an administrator of this customer account."),
+            )
         return redirect("user")
     return render(
         request,

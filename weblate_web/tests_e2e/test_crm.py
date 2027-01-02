@@ -1120,12 +1120,12 @@ class TestCrmVisualCoverage:  # pylint: disable=redefined-outer-name
 
         response = page.goto(f"{customer_url}?tab=owners")
 
-        assert_loaded(page, response, "Customer owners tab")
-        assert_customer_tab_selected(page, "Owners")
+        assert_loaded(page, response, "Customer account administrators tab")
+        assert_customer_tab_selected(page, "Account administrators")
         for heading in (
-            "Customer owners",
-            "Pending owner invitations",
-            "Add customer owner",
+            "Customer account administrators",
+            "Pending administrator invitations",
+            "Add account administrator",
         ):
             assert page.get_by_role("heading", name=heading, exact=True).is_visible()
         assert_text_visible(page, crm_data.staff.email)
@@ -1153,7 +1153,7 @@ class TestCrmVisualCoverage:  # pylint: disable=redefined-outer-name
         assert "tab=interactions" in page.url
         assert_text_visible(page, "Manual CRM note", exact=False)
         capture(page, "customer-manual-note")
-        page.get_by_role("link", name="Owners").click()
+        page.get_by_role("link", name="Account administrators").click()
         page.wait_for_load_state("networkidle")
 
         hosted_payload = {

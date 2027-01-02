@@ -24,7 +24,7 @@
             <p>{% blocktranslate with discount=service.customer.discount.percents %}Your customer discount is {{ discount }}%.{% endblocktranslate %}</p>
           {% endif %}
           {% if pending_consent %}
-            <p>{% translate "Your purchase includes pending consent for automatic renewal. Withdrawing it will not cancel the purchase." %}</p>
+            <p>{% translate "Your purchase includes pending consent for automatic renewal. Withdrawing this consent will not cancel the purchase." %}</p>
             {% if pending_consent.masked_card %}<p>{{ pending_consent.masked_card }}</p>{% endif %}
             <form method="post">
               {% csrf_token %}

@@ -1354,16 +1354,11 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
             fulfill_pending_invitations_by_staff(customer, user.email, request.user)
             customer.interaction_set.create(
                 origin=Interaction.Origin.CUSTOMER_OWNER,
-                summary=gettext("Added customer owner"),
-                content=gettext(
-                    "Added %(email)s to customer owners. Hosted user was %(state)s."
-                )
-                % {
-                    "email": context["email"],
-                    "state": gettext("created")
-                    if context["hosted_created"]
-                    else gettext("linked"),
-                },
+                summary="Added account administrator",
+                content=(
+                    f"Added {user.email} as an account administrator. "
+                    f"Hosted user was {'created' if context['hosted_created'] else 'linked'}."
+                ),
                 details={
                     "action": "add",
                     "owner": user.pk,
@@ -1418,7 +1413,8 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
         ) as error:
             messages.error(
                 request,
-                gettext("Could not add customer owner: %(error)s") % {"error": error},
+                gettext("Could not add account administrator: %(error)s")
+                % {"error": error},
             )
             return self.get(request)
 
@@ -1434,7 +1430,7 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
                 messages.warning(
                     request,
                     gettext(
-                        "Added %(email)s to customer owners, but the notification "
+                        "Added %(email)s as an account administrator, but the notification "
                         "could not be sent."
                     )
                     % {"email": email},
@@ -1442,13 +1438,16 @@ class CustomerDetailView(CRMMixin, DetailView[Customer]):  # type: ignore[misc]
             else:
                 messages.success(
                     request,
-                    gettext("Added %(email)s to customer owners and notified them.")
+                    gettext(
+                        "Added %(email)s as an account administrator and notified them."
+                    )
                     % {"email": email},
                 )
         else:
             messages.info(
                 request,
-                gettext("%(email)s is already a customer owner.") % {"email": email},
+                gettext("%(email)s is already an account administrator.")
+                % {"email": email},
             )
         return redirect(self.get_tab_url(customer, "owners"))
 

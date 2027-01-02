@@ -25,7 +25,7 @@
        {% if active_tab == "overview" %}aria-current="page"{% endif %}>{% translate "Overview" %}</a>
     <a href="{{ object.get_absolute_url }}?tab=owners"
        class="{% if active_tab == "owners" %}is-active{% endif %}"
-       {% if active_tab == "owners" %}aria-current="page"{% endif %}>{% translate "Owners" %}</a>
+       {% if active_tab == "owners" %}aria-current="page"{% endif %}>{% translate "Account administrators" %}</a>
     <a href="{{ object.get_absolute_url }}?tab=interactions"
        class="{% if active_tab == "interactions" %}is-active{% endif %}"
        {% if active_tab == "interactions" %}aria-current="page"{% endif %}>{% translate "Interactions" %}</a>
@@ -409,7 +409,7 @@
 
   {% if active_tab == "owners" %}
     <section class="crm-section content">
-      {% translate "Customer owners" as section_title %}
+      {% translate "Customer account administrators" as section_title %}
       {% include "crm/snippets/section_header.html" with section_title=section_title only %}
       {% if customer_owners %}
         <div class="crm-table-wrap">
@@ -434,13 +434,13 @@
           </table>
         </div>
       {% else %}
-        {% translate "No customer owners." as empty_message %}
+        {% translate "No account administrators." as empty_message %}
         {% include "crm/snippets/empty.html" %}
       {% endif %}
     </section>
 
     <section class="crm-section content">
-      {% translate "Pending owner invitations" as section_title %}
+      {% translate "Pending administrator invitations" as section_title %}
       {% include "crm/snippets/section_header.html" with section_title=section_title only %}
       {% if owner_invitations %}
         <div class="crm-table-wrap">
@@ -467,14 +467,14 @@
           </table>
         </div>
       {% else %}
-        {% translate "No pending owner invitations." as empty_message %}
+        {% translate "No pending administrator invitations." as empty_message %}
         {% include "crm/snippets/empty.html" %}
       {% endif %}
     </section>
 
     {% if can_add_customer_owner %}
       <section class="crm-section content">
-        {% translate "Add customer owner" as section_title %}
+        {% translate "Add account administrator" as section_title %}
         {% include "crm/snippets/section_header.html" with section_title=section_title only %}
         <form class="crm-form-panel crm-form-panel--balanced crm-form-panel--compact"
               method="post">
@@ -484,7 +484,7 @@
             <input class="crm-button"
                    type="submit"
                    name="add_customer_owner"
-                   value="{% translate "Add owner" %}">
+                   value="{% translate "Add administrator" %}">
           </div>
         </form>
       </section>

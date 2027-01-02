@@ -1786,6 +1786,35 @@ class CustomerMergeInvitationTestCase(BaseCRMTestCase):
         self.assertEqual(retained.customer, target)
 
 
+class InteractionDisplayTestCase(BaseCRMTestCase):
+    def test_account_administrator_interaction_display(self) -> None:
+        self.client.force_login(
+            User.objects.create_superuser(username="admin", email="admin@example.com")
+        )
+        interaction = self.create_customer().interaction_set.create(
+            origin=Interaction.Origin.CUSTOMER_OWNER,
+            summary="Added customer owner",
+            content="Original audit message",
+            details={
+                "action": "add",
+                "email": "admin@example.com",
+                "hosted_created": False,
+            },
+        )
+
+        response = self.client.get(reverse("admin:CRM_interaction_changelist"))
+        self.assertContains(response, "Added account administrator")
+        self.assertNotContains(response, interaction.summary)
+
+        response = self.client.get(
+            reverse("crm:interaction-detail", args=[interaction.pk])
+        )
+        self.assertContains(
+            response, "Linked an existing Hosted Weblate user for admin@example.com."
+        )
+        self.assertNotContains(response, interaction.content)
+
+
 class CRMTestCase(BaseCRMTestCase):
     user: User
 
@@ -2130,13 +2159,18 @@ class CRMTestCase(BaseCRMTestCase):
             customer=customer, origin=Interaction.Origin.CUSTOMER_OWNER
         )
         self.assertEqual(interaction.origin, Interaction.Origin.CUSTOMER_OWNER)
-        self.assertEqual(interaction.summary, "Added customer owner")
+        self.assertEqual(interaction.summary, "Added account administrator")
+        self.assertEqual(interaction.display_summary, "Added account administrator")
+        self.assertEqual(
+            interaction.primary_content,
+            f"Created a Hosted Weblate user for {user.email}.",
+        )
         self.assertEqual(interaction.details["action"], "add")
         self.assertEqual(interaction.details["owner"], user.pk)
         self.assertTrue(interaction.details["hosted_created"])
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, [user.email])
-        self.assertIn("You were added as an owner", mail.outbox[0].subject)
+        self.assertIn("You are now an account administrator", mail.outbox[0].subject)
         self.assertIn(customer.verbose_name, mail.outbox[0].body)
 
         request_body = responses.calls[0].request.body
@@ -2219,13 +2253,13 @@ class CRMTestCase(BaseCRMTestCase):
         )
         self.assertFalse(
             Interaction.objects.get(
-                customer=customer, summary="Added customer owner"
+                customer=customer, summary="Added account administrator"
             ).details["hosted_created"]
         )
         self.assertTrue(
             Interaction.objects.filter(
                 customer=customer,
-                summary="Customer owner invitation fulfilled by staff",
+                summary="Account administrator invitation fulfilled by staff",
             ).exists()
         )
         invitation.refresh_from_db()
@@ -2500,7 +2534,7 @@ class CRMTestCase(BaseCRMTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(customer.owners.exists())
         self.assertFalse(User.objects.filter(email="broken@example.com").exists())
-        self.assertContains(response, "Could not add customer owner")
+        self.assertContains(response, "Could not add account administrator")
 
     @override_settings(
         HOSTED_USER_CREATE_API="https://hosted.example/users/ensure/",
@@ -2527,7 +2561,7 @@ class CRMTestCase(BaseCRMTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(customer.owners.exists())
         self.assertFalse(User.objects.filter(email="broken@example.com").exists())
-        self.assertContains(response, "Could not add customer owner")
+        self.assertContains(response, "Could not add account administrator")
 
     def test_service(self):
         Package.objects.create(name="community", price=0)
@@ -3115,7 +3149,7 @@ class CRMTestCase(BaseCRMTestCase):
         )
 
         self.assertContains(response, "Legacy manual payment")
-        self.assertContains(response, "Invoice: 2024-0001")
+        self.assertContains(response, "Invoice: 2024-0001\nPayment: 123")
 
     def test_interaction_download_missing_attachment(self):
         customer = self.create_customer()

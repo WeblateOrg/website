@@ -21,6 +21,23 @@ if TYPE_CHECKING:
 CRM_STORAGE = FileSystemStorage(location=settings.CRM_ROOT)
 
 
+ACCOUNT_ADMINISTRATOR_SUMMARIES = {
+    "add": _("Added account administrator"),
+    "remove": _("Removed account administrator"),
+    "invite": _("Invited account administrator"),
+    "skip_existing_owner": _("Skipped account administrator invitation"),
+    "resend_invitation": _("Resent account administrator invitation"),
+    "accept_invitation": _("Account administrator invitation accepted"),
+    "revoke_invitation": _("Revoked account administrator invitation"),
+    "fulfill_invitation_by_staff": _(
+        "Account administrator invitation fulfilled by staff"
+    ),
+    "reconcile_invitations_after_merge": _(
+        "Reconciled account administrator invitations after merge"
+    ),
+}
+
+
 @dataclass(frozen=True)
 class InteractionDetailRow:
     label: object
@@ -45,7 +62,7 @@ class Interaction(models.Model):
         MAINTENANCE_WINDOW = 6, "Maintenance window"
         MANUAL_NOTE = 7, "Manual note"
         QUOTE_STATUS = 8, "Quote status"
-        CUSTOMER_OWNER = 9, "Customer ownership"
+        CUSTOMER_OWNER = 9, _("Account administrators")
         INVOICE_CORRECTION = 10, _("Invoice correction")
         INVOICE_REQUEST = 11, _("Invoice request")
 
@@ -125,7 +142,30 @@ class Interaction(models.Model):
             and self.summary == self.VIES_OUTAGE_INVOICE_ISSUED
         ):
             return str(_("Invoice issued during VIES outage"))
-        return self.summary
+        summary = self.summary
+        if self.origin == self.Origin.CUSTOMER_OWNER:
+            summary = str(
+                ACCOUNT_ADMINISTRATOR_SUMMARIES.get(self.details.get("action"), summary)
+            )
+        return summary
+
+    @property
+    def display_content(self) -> str:
+        if (
+            self.origin == self.Origin.CUSTOMER_OWNER
+            and self.details.get("action") == "add"
+            and self.details.get("email")
+            and self.details.get("hosted_created") is not None
+        ):
+            if self.details["hosted_created"]:
+                return str(
+                    _("Created a Hosted Weblate user for %(email)s.") % self.details
+                )
+            return str(
+                _("Linked an existing Hosted Weblate user for %(email)s.")
+                % self.details
+            )
+        return self.content
 
     @property
     def primary_content(self) -> str:
@@ -140,8 +180,8 @@ class Interaction(models.Model):
             )
         if self.origin == self.Origin.EMAIL:
             return str(self.details.get("subject") or self.summary)
-        if self.content:
-            return self.content.splitlines()[0]
+        if content := self.display_content:
+            return content.splitlines()[0]
         return self.summary
 
     @property

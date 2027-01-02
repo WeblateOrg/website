@@ -1,6 +1,6 @@
 {% load i18n static %}
 
-<div class="line-left">{% translate "Owners" %}</div>
+<div class="line-left">{% translate "Account administrators" %}</div>
 <div class="line-right">
   {% if customer.hosted_workspaces %}
     <p>{% translate "Manage billing access on Hosted Weblate." %}</p>
@@ -15,7 +15,7 @@
     {% endfor %}
   {% else %}
     <p>
-      {% translate "Owners have full control over this customer account, including billing, services, secrets, and other owners. Only add people you trust." %}
+      {% translate "Account administrators have full control over this customer account. They can manage billing, services, and secrets. They can also add or remove other administrators. Only add people you trust." %}
     </p>
     {% for owner in customer_owners|default:customer.ordered_owners %}
       <form id="server_owner_{{ owner.id }}_form"
@@ -29,13 +29,14 @@
           {% if owner == user %}
             <div class="user-img">
               <img src="{% static "img/Shield.png" %}"
-                   title="{% translate "You can not remove yourself" %}"
-                   alt="{% translate "Protected owner" %}">
+                   title="{% translate "You cannot remove yourself" %}"
+                   alt="{% translate "You cannot remove yourself" %}">
             </div>
           {% else %}
             {% csrf_token %}
             <button type="submit" class="user-img">
-              <img src="{% static "img/delete.png" %}" alt="{% translate "Remove owner" %}">
+              <img src="{% static "img/delete.png" %}"
+                   alt="{% translate "Remove administrator" %}">
             </button>
           {% endif %}
         </div>
@@ -73,7 +74,7 @@
              aria-label="{% translate "E-mail" %}" />
       <input type="submit"
              class="button button-med-120 inline border rev"
-             value="{% translate "Invite owner" %}" />
+             value="{% translate "Invite administrator" %}" />
     </form>
   {% endif %}
 </div>

@@ -202,7 +202,7 @@ class HistoricalMigrationTest(TestCase):
         self.client.force_login(self.owner)
         url = reverse("customer-owner", args=[self.customer.pk])
         self.assertIn(
-            "Invite owner",
+            "Invite administrator",
             render_to_string(
                 "snippets/customer-owners.html",
                 {"customer": self.customer, "user": self.owner},
@@ -861,6 +861,12 @@ class HistoricalMigrationTest(TestCase):
         url = reverse("crm:customer-merge", args=[self.customer.pk])
         response = self.client.get(url, {"merge": target.pk})
         self.assertContains(response, "confirm_migration")
+        self.assertContains(response, "Hosted Weblate will stop managing access.")
+        self.assertContains(
+            response,
+            "Account administrators can manage billing, services, and secrets.",
+        )
+        self.assertContains(response, "I confirm the Hosted Weblate migration")
         self.assertContains(response, old.email)
         self.assertContains(response, self.admin.username)
         self.client.post(url, {"merge": target.pk})
