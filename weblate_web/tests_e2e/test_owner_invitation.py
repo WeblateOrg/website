@@ -91,9 +91,9 @@ def test_customer_owner_invitation_flow(page: Page, live_server) -> None:
 
     log_in(page, live_server, owner)
     page.goto(f"{live_server.url}/en/user/")
-    assert_accessibility(page, "Invite owner")
+    assert_accessibility(page, "Invite administrator")
     page.fill('input[name="email"]', invitee.email)
-    page.get_by_role("button", name="Invite owner").click()
+    page.get_by_role("button", name="Invite administrator").click()
     page.wait_for_load_state("networkidle")
 
     invitation = CustomerOwnerInvitation.objects.get(customer=customer)
@@ -117,7 +117,9 @@ def test_customer_owner_invitation_flow(page: Page, live_server) -> None:
 
     log_in(page, live_server, invitee)
     page.goto(invitation_url)
-    assert page.get_by_role("heading", name="Customer owner invitation").is_visible()
+    assert page.get_by_role(
+        "heading", name="Invitation to manage a customer account"
+    ).is_visible()
     assert page.get_by_text("Invitation Customer", exact=True).is_visible()
     assert_accessibility(page, "Accept invitation")
     capture(page, "invitation-confirmation")

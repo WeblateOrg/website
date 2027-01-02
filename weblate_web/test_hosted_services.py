@@ -1155,7 +1155,7 @@ class HostedServiceTest(TestCase):
             draft.en_16931_xml_path.write_bytes(b"<proforma />")
             response = self.client.get(reverse("user"))
         self.assertContains(response, "/access/")
-        self.assertNotContains(response, "Invite owner")
+        self.assertNotContains(response, "Invite administrator")
         self.assertContains(response, draft.filename)
         self.assertContains(response, paid.filename)
         self.assertContains(
@@ -1274,7 +1274,7 @@ class HostedServiceTest(TestCase):
         response = self.client.get(reverse("user"))
         self.assertContains(response, "Manage billing access on Hosted Weblate.")
         self.assertContains(response, ">Hosted billing #42</a>")
-        self.assertNotContains(response, "Invite owner")
+        self.assertNotContains(response, "Invite administrator")
         self.assertNotContains(response, "/access/")
 
     @override("en")

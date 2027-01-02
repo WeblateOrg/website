@@ -143,8 +143,8 @@ def create_invitation(
             )
             customer.interaction_set.create(
                 origin=Interaction.Origin.CUSTOMER_OWNER,
-                summary="Skipped customer owner invitation",
-                content=f"Did not invite existing customer owner {email}.",
+                summary="Skipped account administrator invitation",
+                content=f"Did not invite existing account administrator {email}.",
                 details={
                     "action": "skip_existing_owner",
                     "invitations": [str(pk) for pk in invitation_ids],
@@ -159,8 +159,8 @@ def create_invitation(
         if invitation is not None:
             invitation.expires_at = now + INVITATION_MAX_AGE
             invitation.save(update_fields=("expires_at",))
-            summary = "Resent customer owner invitation"
-            content = f"Resent the customer owner invitation to {email}."
+            summary = "Resent account administrator invitation"
+            content = f"Resent the account administrator invitation to {email}."
             action = "resend_invitation"
         else:
             invitation = customer.owner_invitations.create(
@@ -168,8 +168,8 @@ def create_invitation(
                 invited_by=invited_by,
                 expires_at=now + INVITATION_MAX_AGE,
             )
-            summary = "Invited customer owner"
-            content = f"Invited {email} to become a customer owner."
+            summary = "Invited account administrator"
+            content = f"Invited {email} to become an account administrator."
             action = "invite"
         customer.interaction_set.create(
             origin=Interaction.Origin.CUSTOMER_OWNER,
@@ -243,8 +243,8 @@ def accept_invitation(
         invitation.save(update_fields=("status", "acted_at", "acted_by"))
         invitation.customer.interaction_set.create(
             origin=Interaction.Origin.CUSTOMER_OWNER,
-            summary="Customer owner invitation accepted",
-            content=f"{invitation.email} accepted a customer owner invitation.",
+            summary="Account administrator invitation accepted",
+            content=f"{invitation.email} accepted an account administrator invitation.",
             details={
                 "action": "accept_invitation",
                 "invitation": str(invitation.pk),
@@ -280,8 +280,10 @@ def revoke_invitation(
         invitation.save(update_fields=("status", "acted_at", "acted_by"))
         invitation.customer.interaction_set.create(
             origin=Interaction.Origin.CUSTOMER_OWNER,
-            summary="Revoked customer owner invitation",
-            content=(f"Revoked the customer owner invitation for {invitation.email}."),
+            summary="Revoked account administrator invitation",
+            content=(
+                f"Revoked the account administrator invitation for {invitation.email}."
+            ),
             details={
                 "action": "revoke_invitation",
                 "invitation": str(invitation.pk),
@@ -315,8 +317,8 @@ def fulfill_pending_invitations_by_staff(
     if invitation_ids:
         customer.interaction_set.create(
             origin=Interaction.Origin.CUSTOMER_OWNER,
-            summary="Customer owner invitation fulfilled by staff",
-            content=f"Staff fulfilled the customer owner invitation for {email}.",
+            summary="Account administrator invitation fulfilled by staff",
+            content=f"Staff fulfilled the account administrator invitation for {email}.",
             details={
                 "action": "fulfill_invitation_by_staff",
                 "invitations": [str(pk) for pk in invitation_ids],

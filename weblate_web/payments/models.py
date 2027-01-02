@@ -335,9 +335,11 @@ class Customer(models.Model):
     owners = models.ManyToManyField(
         User,
         blank=True,
+        verbose_name=gettext_lazy("Account administrators"),
         help_text=gettext_lazy(
-            "Owners have full control over the customer account, including billing, "
-            "services, and other owners."
+            "Account administrators have full control over this customer account. "
+            "They can manage billing, services, and secrets. They can also add or "
+            "remove other administrators. Only add people you trust."
         ),
     )
     created = models.DateTimeField(auto_now_add=True)
@@ -766,10 +768,10 @@ class Customer(models.Model):
         )
         self.interaction_set.create(
             origin=Interaction.Origin.CUSTOMER_OWNER,
-            summary="Reconciled customer owner invitations after merge",
+            summary="Reconciled account administrator invitations after merge",
             content=(
-                f"Fulfilled {len(fulfilled)} and revoked {len(revoked)} customer "
-                "owner invitations after merging customers."
+                f"Fulfilled {len(fulfilled)} and revoked {len(revoked)} account "
+                "administrator invitations after merging customers."
             ),
             details={
                 "action": "reconcile_invitations_after_merge",

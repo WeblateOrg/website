@@ -105,7 +105,9 @@ def prepare_merge(
         review = MigrationReview([service], related)
     if bool(review) != confirmed:
         raise ValidationError(
-            gettext("Review the Hosted ownership changes and confirm the migration.")
+            gettext(
+                "Review the changes to account access on Hosted Weblate and confirm the migration."
+            )
         )
     if not review:
         return {}

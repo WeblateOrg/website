@@ -1966,9 +1966,7 @@ class CustomerOwnerAccessTest(UserTestCase):
             self.url, {"email": "missing@example.com"}, follow=True
         )
 
-        confirmation = (
-            "If the address is valid, a customer owner invitation has been sent."
-        )
+        confirmation = "If the address is valid, an invitation to manage this customer account has been sent."
         self.assertContains(existing, confirmation)
         self.assertContains(missing, confirmation)
         self.assertNotContains(existing, "User not found")
@@ -2060,7 +2058,7 @@ class CustomerOwnerAccessTest(UserTestCase):
             self.url, {"email": "blocked@example.com"}, follow=True
         )
 
-        self.assertContains(response, "Too many owner invitations")
+        self.assertContains(response, "Too many administrator invitations")
         self.assertEqual(self.customer.owner_invitations.count(), 10)
 
     def test_invitation_rejects_wrong_or_duplicate_account(self) -> None:
@@ -2144,7 +2142,7 @@ class CustomerOwnerAccessTest(UserTestCase):
         self.assertEqual(self.customer.user_id, self.owner.pk)
         interaction = Interaction.objects.get(customer=self.customer)
         self.assertEqual(interaction.origin, Interaction.Origin.CUSTOMER_OWNER)
-        self.assertEqual(interaction.summary, "Removed customer owner")
+        self.assertEqual(interaction.summary, "Removed account administrator")
         self.assertEqual(interaction.user, peer_owner)
         self.assertEqual(interaction.details["action"], "remove")
         self.assertEqual(interaction.details["owner"], self.owner.pk)
@@ -2220,7 +2218,7 @@ class CustomerOwnerAccessTest(UserTestCase):
             follow=True,
         )
 
-        self.assertContains(response, "You can not remove yourself.")
+        self.assertContains(response, "You cannot remove yourself.")
         self.assertIn(self.owner, self.customer.owners.all())
         self.assertFalse(Interaction.objects.filter(customer=self.customer).exists())
 
@@ -2255,10 +2253,13 @@ class CustomerOwnerAccessTest(UserTestCase):
             {"customer": self.customer, "user": self.owner},
         )
 
-        self.assertIn("Owners", content)
-        self.assertIn("Owners have full control over this customer account", content)
+        self.assertIn("Account administrators", content)
+        self.assertIn(
+            "Account administrators have full control over this customer account",
+            content,
+        )
         self.assertIn("Only add people you trust.", content)
-        self.assertIn("Invite owner", content)
+        self.assertIn("Invite administrator", content)
 
 
 class FakturaceTestCase(UserTestCase):
